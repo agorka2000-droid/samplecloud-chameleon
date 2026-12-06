@@ -30,6 +30,7 @@ endfunction()
 # --- hosting ---
 add_library(scc_host STATIC
     src/host/clap_hosted.cpp
+    src/host/format.cpp
     src/host/fxp.cpp
     src/host/fxp.h
     src/host/hosted_plugin.cpp
@@ -64,3 +65,101 @@ foreach(t scc-scan scc-render)
     scc_set_warnings(${t})
     set_target_properties(${t} PROPERTIES FOLDER tools)
 endforeach()
+
+# --- the plugin ---
+set(SCC_VERSION ${PROJECT_VERSION})
+set(SCC_NAME "SampleCloud Chameleon")
+set(SCC_ID "cloud.sample.chameleon")
+set(SCC_VENDOR "sample.cloud")
+set(SCC_URL "https://sample.cloud")
+# Chameleon signs in with the public OAuth client of SampleCloud Player and shares its credential
+# store, so one sign-in covers both plugins. Modified builds should ask for a client id of their own.
+set(SCC_OAUTH_CLIENT_ID "app_01M936G6Y5F4ZV20508K5Y4NCC" CACHE STRING "sample.cloud OAuth client id")
+set(SCC_TOKEN_STORE_NAME "SampleCloud Player" CACHE STRING "credential store shared with SampleCloud Player")
+string(TIMESTAMP SCC_YEAR "%Y")
+configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
+include(cmake/EmbedFiles.cmake)
+set(SCC_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts)
+scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
+    FontRegular ${SCC_FONT_DIR}/IBMPlexSansCondensed-Regular.ttf
+    FontMedium ${SCC_FONT_DIR}/IBMPlexSansCondensed-Medium.ttf
+    FontSemiBold ${SCC_FONT_DIR}/IBMPlexSansCondensed-SemiBold.ttf)
+
+set(SCC_SOURCES
+    src/chameleon_plugin.cpp
+    src/chameleon_plugin.h
+    src/chameleon_state.cpp
+    src/chameleon_state.h
+    src/cloud_session.cpp
+    src/cloud_session.h
+    src/editor_platform.h
+    src/editor_ui.cpp
+    src/editor_ui.h
+    src/editor_window.h
+    src/embedded_files.h
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
+    src/plugin_entry.cpp
+    src/plugin_entry.h
+    src/plugin_info.h.in
+    src/plugin_registry.cpp
+    src/plugin_registry.h
+    src/product_match.cpp
+    src/product_match.h
+    src/scan_process.cpp
+    src/scan_process.h
+    src/settings.cpp
+    src/settings.h
+    src/theme.cpp
+    src/theme.h)
+if(WIN32)
+    list(APPEND SCC_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp)
+else()
+    message(FATAL_ERROR "SampleCloud Chameleon builds on Windows only for now")
+endif()
+
+add_library(SampleCloudChameleon-impl STATIC ${SCC_SOURCES})
+target_include_directories(SampleCloudChameleon-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(SampleCloudChameleon-impl
+    PUBLIC clap clap-wrapper-extensions scc_host
+    PRIVATE samplecloud::samplecloud nlohmann_json::nlohmann_json scc_imgui)
+if(WIN32)
+    target_link_libraries(SampleCloudChameleon-impl PRIVATE ole32 shell32 uuid windowscodecs)
+    target_compile_definitions(SampleCloudChameleon-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+scc_set_warnings(SampleCloudChameleon-impl)
+set_target_properties(SampleCloudChameleon-impl PROPERTIES FOLDER plugin)
+
+make_clapfirst_plugins(
+    TARGET_NAME SampleCloudChameleon
+    IMPL_TARGET SampleCloudChameleon-impl
+    OUTPUT_NAME "${SCC_NAME}"
+    ENTRY_SOURCE src/clap_entry.cpp
+    BUNDLE_IDENTIFIER "${SCC_ID}"
+    BUNDLE_VERSION "${SCC_VERSION}"
+    COPY_AFTER_BUILD FALSE
+    WINDOWS_FOLDER_VST3 TRUE
+    PLUGIN_FORMATS CLAP VST3
+    ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins")
+# The .vst3 gets the VST3 SDK's base library from clap-wrapper; the .clap needs it for hosting VST3.
+target_link_libraries(SampleCloudChameleon_clap PRIVATE scc_vst3_hosting scc_vst3_base)
+foreach(t SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_all)
+    if(TARGET ${t})
+        set_target_properties(${t} PROPERTIES FOLDER plugin)
+    endif()
+endforeach()
+
+# --- test host ---
+option(SCC_BUILD_TESTS "Build scc-test-host and register the ctests" ON)
+if(SCC_BUILD_TESTS)
+    enable_testing()
+    add_executable(scc-test-host tools/scc_test_host.cpp src/chameleon_state.cpp src/host/format.cpp)
+    target_include_directories(scc-test-host PRIVATE src)
+    target_link_libraries(scc-test-host PRIVATE clap nlohmann_json::nlohmann_json)
+    if(WIN32)
+        target_link_libraries(scc-test-host PRIVATE shell32 ole32 user32 gdi32)
+        target_compile_definitions(scc-test-host PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    endif()
+    scc_set_warnings(scc-test-host)
+    set_target_properties(scc-test-host PROPERTIES FOLDER tools)
+    add_dependencies(scc-test-host SampleCloudChameleon_clap)
+endif()

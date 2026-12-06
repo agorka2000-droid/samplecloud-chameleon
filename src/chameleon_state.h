@@ -1,0 +1,40 @@
+#pragma once
+// What Chameleon saves in a project: which plugin it hosts, which sample.cloud preset was applied
+// last, and the hosted plugin's own state (opaque bytes).
+//
+// Layout: "SCCH", u32 version, u32 JSON size, JSON (UTF-8), u32 blob size, blob; integers little
+// endian. JSON: {"plugin": {format, id, name, vendor, version, path}, "preset": {asset_id, title,
+// product, path}}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
+// plugin is loaded instead of a blob.
+
+#include "host/hosted_plugin.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace scc
+{
+
+struct PresetInfo
+{
+    std::string assetId; ///< sample.cloud asset, empty for a local file
+    std::string title;
+    std::string product; ///< plugin product slug
+    std::string path;    ///< the file it was applied from (UTF-8)
+    bool Empty() const { return title.empty() && path.empty(); }
+};
+
+struct ChameleonState
+{
+    bool hasPlugin = false;
+    host::PluginDesc plugin;
+    PresetInfo preset;
+    std::string applyPresetFile;
+    std::vector<uint8_t> blob; ///< the hosted plugin's state (HostedPlugin::SaveState)
+};
+
+std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s);
+bool ParseChameleonState(const std::vector<uint8_t>& bytes, ChameleonState& out);
+
+} // namespace scc

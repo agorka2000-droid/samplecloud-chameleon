@@ -1,0 +1,95 @@
+#pragma once
+// EditorUi: the Dear ImGui content of Chameleon's window - the top bar, the preset browser and the
+// settings page. The platform EditorWindow owns the ImGui context and makes it current before
+// calling in.
+
+#include "cloud_session.h"
+#include "product_match.h"
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+struct ImFont;
+
+namespace scc
+{
+
+class ChameleonPlugin;
+
+class EditorUi
+{
+public:
+    EditorUi(ChameleonPlugin& plugin, void* nativeWindow);
+
+    /// (Re)builds fonts and style for a DPI scale. Call with the context current, before a frame.
+    void SetupFontsAndStyle(float scale, float rasterizerDensity = 1.0f);
+    /// One ImGui frame (between NewFrame and Render).
+    void Frame();
+    /// Actions that may run a native modal loop (file dialogs) or change the window layout. Call
+    /// after the frame was rendered, never inside it.
+    void RunDeferredActions();
+    /// A preset file dropped onto the window (UTF-8).
+    void OnFileDropped(const std::string& utf8Path);
+    bool TakeTextureDirty() { return false; }
+
+private:
+    enum class Page
+    {
+        Browser,
+        Settings,
+    };
+
+    void ApplyThemeColors();
+    void DrawBar(const CloudSession::View& v, float height);
+    void DrawPluginMenu();
+    void DrawBrowser(const CloudSession::View& v);
+    void DrawSidebar(const CloudSession::View& v, float width);
+    void DrawResults(const CloudSession::View& v);
+    void DrawAccount(const CloudSession::View& v);
+    void DrawStatus(const CloudSession::View& v);
+    void DrawTerms(const CloudSession::View& v);
+    void DrawSettings();
+    void DrawNothingInstalled(const CloudSession::View& v);
+
+    void UpdateInstalled(const CloudSession::View& v);
+    void UpdateSearch(const CloudSession::View& v);
+    void AutoGet(const CloudSession::View& v);
+    void GetPreset(const samplecloud::Asset& a);
+    void StepPreset(const CloudSession::View& v, int dir);
+    void Later(std::function<void()> f) { m_actions.push_back(std::move(f)); }
+
+    ChameleonPlugin& m_plugin;
+    void* m_nativeWindow;
+    float m_scale = 1.0f;
+    ImFont* m_fontRegular = nullptr;
+    ImFont* m_fontSmall = nullptr;
+    ImFont* m_fontTitle = nullptr;
+    ImFont* m_fontLabel = nullptr;
+    const void* m_appliedTheme = nullptr;
+
+    Page m_page = Page::Browser;
+    std::vector<std::function<void()>> m_actions;
+
+    // what is installed and has presets
+    std::vector<InstalledProduct> m_installed;
+    uint64_t m_registryGeneration = ~uint64_t(0);
+    size_t m_productsSeen = ~size_t(0);
+    bool m_productsRequested = false;
+
+    // search
+    char m_query[256] = {};
+    std::string m_productFilter; ///< a product slug; empty = every installed one
+    std::string m_category;      ///< empty = any
+    CloudSession::SearchFilters m_searched;
+    bool m_searchedOnce = false;
+    std::chrono::steady_clock::time_point m_queryChanged{};
+    bool m_queryDirty = false;
+    bool m_autoGetDone = false;
+
+    std::string m_settingsError;
+};
+
+} // namespace scc

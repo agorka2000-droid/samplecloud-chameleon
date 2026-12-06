@@ -2,7 +2,7 @@
 
 #include <atomic>
 
-namespace scp
+namespace scc
 {
 
 const std::vector<Theme>& Themes()
@@ -163,4 +163,4 @@ void UseTheme(const std::string& id)
     g_theme = &Themes().front();
 }
 
-} // namespace scp
+} // namespace scc

@@ -2,7 +2,7 @@
 // own process for every new or changed plugin file, so that a plugin that crashes while it loads
 // takes only the scanner down (and lands on the block list).
 //
-//   scc-scan <clap|vst3> <path>
+//   scc-scan <clap|vst3> <path> [--out <file>]
 //
 // Output: {"ok":true,"plugins":[{"format","path","id","name","vendor","version","url","instrument","features"}]}
 // or {"ok":false,"error":"..."}; exit code 0 / 1.
@@ -12,6 +12,8 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #ifdef _WIN32
@@ -79,9 +81,17 @@ int main(int argc, char** argv)
                                       {"features", p.features}});
     }
     const std::string text = out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-    std::fwrite(text.data(), 1, text.size(), stdout);
-    std::fputc('\n', stdout);
-    std::fflush(stdout);
+    if (argc >= 5 && Arg(3, argv) == "--out")
+    {
+        std::ofstream f(std::filesystem::u8path(Arg(4, argv)), std::ios::binary | std::ios::trunc);
+        f << text;
+    }
+    else
+    {
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+    }
     // Leave without running the plugins' static destructors and module unloading: some crash there,
     // and the answer is already out.
 #ifdef _WIN32

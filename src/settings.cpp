@@ -12,7 +12,7 @@
 namespace fs = std::filesystem;
 namespace sc = samplecloud;
 
-namespace scp
+namespace scc
 {
 
 namespace
@@ -20,7 +20,8 @@ namespace
 std::mutex g_mutex;
 std::optional<Settings> g_cache;
 
-fs::path FilePath() { return sc::LocalLibrary::DefaultRoot().parent_path() / "player.ini"; }
+fs::path FilePath() { return sc::LocalLibrary::DefaultRoot().parent_path() / "chameleon" / "chameleon.ini"; }
+fs::path PlayerFilePath() { return sc::LocalLibrary::DefaultRoot().parent_path() / "player.ini"; }
 
 Settings Load()
 {
@@ -34,11 +35,10 @@ Settings Load()
 
 std::string SerializeSettings(const Settings& s)
 {
-    std::string out = "# SampleCloud Player settings\n";
-    if (!s.libraryRoot.empty()) out += "library=" + s.libraryRoot + "\n";
-    for (const auto& f : s.sampleFolders) out += "folder=" + f + "\n";
+    std::string out = "# SampleCloud Chameleon settings\n";
+    for (const auto& f : s.pluginFolders) out += "plugin_folder=" + f + "\n";
     if (!s.theme.empty()) out += "theme=" + s.theme + "\n";
-    if (!s.midiCcMode.empty()) out += "midi_cc_mode=" + s.midiCcMode + "\n";
+    if (!s.preferFormat.empty()) out += "prefer_format=" + s.preferFormat + "\n";
     return out;
 }
 
@@ -55,14 +55,12 @@ Settings ParseSettings(const std::string& text)
         if (eq == std::string::npos) continue;
         const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
         if (value.empty()) continue;
-        if (key == "library")
-            s.libraryRoot = value;
-        else if (key == "folder")
-            s.sampleFolders.push_back(value);
+        if (key == "plugin_folder")
+            s.pluginFolders.push_back(value);
         else if (key == "theme")
             s.theme = value;
-        else if (key == "midi_cc_mode")
-            s.midiCcMode = value;
+        else if (key == "prefer_format")
+            s.preferFormat = value;
     }
     return s;
 }
@@ -95,10 +93,17 @@ std::string DefaultLibraryRoot() { return sc::PathToUtf8(sc::LocalLibrary::Defau
 
 std::string EffectiveLibraryRoot()
 {
-    const Settings s = GetSettings();
-    return s.libraryRoot.empty() ? DefaultLibraryRoot() : s.libraryRoot;
+    // the library folder SampleCloud Player uses (its setting, else the default)
+    std::ifstream in(PlayerFilePath(), std::ios::binary);
+    std::string line;
+    while (in && std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("library=", 0) == 0 && line.size() > 8) return line.substr(8);
+    }
+    return DefaultLibraryRoot();
 }
 
 std::string SettingsFilePath() { return sc::PathToUtf8(FilePath()); }
 
-} // namespace scp
+} // namespace scc

@@ -1,11 +1,11 @@
 #pragma once
-// CloudSession: the sample.cloud side of one plugin instance. Sign-in, catalog search, the user's
-// library and downloads run on background threads; the editor reads a snapshot (View) under a lock
-// and calls the methods below. A downloaded program is handed to the plugin through
+// CloudSession: the sample.cloud side of one Chameleon instance. Sign-in, the list of plugin
+// products, the preset search and preset downloads run on background threads; the editor reads a
+// snapshot (View) under a lock. A downloaded preset is handed to the plugin through
 // requestMainThread + TakeLoad() on the main thread.
 //
-// All instances in a process share one samplecloud::Client (and the OS credential store), so
-// signing in once signs in every instance and every plugin format.
+// All instances in a process share one samplecloud::Client. Chameleon uses the OAuth client and the
+// credential store of SampleCloud Player, so signing in to one signs in to both.
 
 #include <samplecloud/samplecloud.h>
 
@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-namespace scp
+namespace scc
 {
 
 /// One background thread for one kind of job; a new job replaces one that has not started yet.
@@ -46,6 +46,18 @@ private:
     std::thread m_thread;
 };
 
+/// A synth the catalog has presets for (GET /v1/plugin-products).
+struct PluginProduct
+{
+    std::string id, slug, name, vendor, website;
+    std::vector<std::string> presetFormats;
+    std::vector<std::string> clapIds, vst3ClassIds, vst2Ids;
+    int64_t presetCount = -1;
+};
+
+/// Parses GET /v1/plugin-products (data[]) and the singular-key form older servers stored.
+std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j);
+
 class CloudSession
 {
 public:
@@ -57,95 +69,62 @@ public:
         SignedIn,
     };
 
-    /// What the catalog search asks for. Values are taxonomy values ("drums/kick",
-    /// "character:bright", "ambient"); empty = any.
     struct SearchFilters
     {
         std::string q;
-        std::string instrument;
-        std::string character;
-        std::string genre;
-        bool operator==(const SearchFilters& o) const
-        {
-            return q == o.q && instrument == o.instrument && character == o.character && genre == o.genre;
-        }
+        std::vector<std::string> plugins; ///< product slugs (the installed ones); empty = no search
+        std::string category;             ///< preset category ("Leads"); empty = any
+        bool operator==(const SearchFilters& o) const { return q == o.q && plugins == o.plugins && category == o.category; }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
     };
 
-    /// A filter term, in tree order (subterms follow their parent, one level deeper).
-    struct Term
-    {
-        std::string value;
-        std::string label;
-        int depth = 0;
-    };
-
-    struct ProgramChoice
+    /// A preset to apply, from a download (TakeLoad).
+    struct PresetFile
     {
         std::string path; ///< UTF-8
-        std::string name;
         std::string assetId;
+        std::string title;
+        std::string productSlug;
     };
 
-    /// What the editor shows. Read it only inside Read().
     struct View
     {
         Account account = Account::Checking;
         std::string userName;
-        std::string userCode;        ///< while signing in
-        std::string verificationUrl; ///< while signing in, with the code filled in
-        std::string accountMessage;  ///< last sign-in problem
+        std::string userCode;
+        std::string verificationUrl;
+        std::string accountMessage;
 
-        // catalog search
-        SearchFilters filters; ///< of the search shown (or running)
-        std::vector<Term> instrumentTerms, characterTerms, genreTerms; ///< empty until loaded
-        /// Programs per instrument term for the search without its instrument filter, like the
-        /// web keyboard's tree; allCount: all of them. Empty / -1 until counted.
-        std::map<std::string, int64_t> instrumentCounts;
-        int64_t allCount = -1;
+        // plugin products
+        bool productsLoading = false;
+        bool productsLoaded = false;
+        std::vector<PluginProduct> products;
+        std::string productsError;
+
+        // preset search
+        SearchFilters filters;
         bool searching = false;
         bool searched = false;
         std::vector<samplecloud::Asset> results;
         bool hasMore = false;
         std::string nextCursor;
         int64_t total = -1;
+        std::map<std::string, int64_t> pluginCounts;   ///< presets per product slug (without the category filter)
+        std::map<std::string, int64_t> categoryCounts; ///< presets per category (without the category filter)
         std::string searchError;
 
-        // the user's library
-        bool libraryLoading = false;
-        bool libraryLoaded = false;
-        std::vector<samplecloud::LibraryItem> library;
-        std::string libraryError;
-
-        // get + download
+        // download
         bool installing = false;
         std::string installTitle;
         samplecloud::DownloadProgress progress;
         std::string installMessage;
         bool installFailed = false;
 
-        // terms the user has to accept before the first download
         bool termsNeeded = false;
         std::string termsUrl;
-        samplecloud::Target termsTarget;
-        std::string termsTitle;
-
-        // programs of a downloaded pack, for the user to pick one
-        std::string packTitle;
-        std::vector<ProgramChoice> packPrograms;
-
-        // what sample.cloud says about the loaded program (author, links, license, size)
-        std::string infoAssetId;
-        std::optional<samplecloud::Asset> info;
-        bool infoLoading = false;
-        /// Its cover (its own or its pack's) as a JPEG in the cache, once there; empty if it has none.
-        std::string infoArtPath;
-        /// The cover's main color (0xRRGGBB), -1 if unknown.
-        int64_t infoArtColor = -1;
+        std::string termsAssetId, termsTitle, termsProduct;
     };
 
-    /// requestMainThread: asks the host for a main-thread callback (clap_host::request_callback);
-    /// called from worker threads.
     explicit CloudSession(std::function<void()> requestMainThread);
     ~CloudSession();
     CloudSession(const CloudSession&) = delete;
@@ -161,43 +140,42 @@ public:
     void SignIn();
     void CancelSignIn();
     void SignOut();
+    /// The plugin products: from the cache on disk at once, then fresh from sample.cloud.
+    void LoadProducts();
     void Search(const SearchFilters& filters, bool more);
-    void LoadLibrary();
-    /// Gets the program (or pack) into the user's library, downloads it and loads it.
-    void Get(const samplecloud::Target& target, const std::string& title, bool acceptTerms = false);
+    /// Gets the preset into the user's library, downloads it and hands it over (TakeLoad).
+    void GetPreset(const std::string& assetId, const std::string& title, const std::string& productSlug, bool acceptTerms = false);
     void AcceptTerms();
     void DeclineTerms();
     void CancelInstall();
-    void ClearPackPrograms();
     void ClearInstallMessage();
-    /// Gets the catalog entry of a program into View::info: from the cache on disk at once, then
-    /// fresh from sample.cloud. Cheap to call every frame with the same id.
-    void LoadAssetInfo(const std::string& assetId);
 
-    /// Main thread: a downloaded program to load, as {path, assetId}.
-    std::optional<std::pair<std::string, std::string>> TakeLoad();
+    /// Main thread: a downloaded preset to apply.
+    std::optional<PresetFile> TakeLoad();
 
     static std::string AssetPageUrl(const std::string& assetId);
-    static std::string LibraryRoot();
+    /// Where Chameleon keeps its own files (plugin list, caches).
+    static std::string DataFolder();
 
 private:
     void CheckAccount();
     void Update(const std::function<void(View&)>& f);
     void HandleSignedOutError(const samplecloud::Error& e);
-    void RunGet(samplecloud::Target target, std::string title, bool acceptTerms);
+    void RunGet(std::string assetId, std::string title, std::string productSlug, bool acceptTerms);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
 
     std::mutex m_mutex;
     View m_view;
-    std::optional<std::pair<std::string, std::string>> m_load;
+    std::optional<PresetFile> m_load;
 
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};
+    std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs, m_infoJobs;
+    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs;
 };
 
-} // namespace scp
+} // namespace scc

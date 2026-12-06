@@ -1,5 +1,8 @@
 #include "../editor_platform.h"
 
+#include <functional>
+#include <map>
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -14,7 +17,7 @@
 
 namespace fs = std::filesystem;
 
-namespace scp::platform
+namespace scc::platform
 {
 
 namespace
@@ -47,7 +50,7 @@ fs::path KnownFolder(REFKNOWNFOLDERID id)
 }
 } // namespace
 
-std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& initialUtf8Path)
+std::optional<std::string> PickPresetFile(void* nativeParent, const std::string& initialUtf8Path)
 {
     // The host's UI thread is normally STA already; initialize COM only if it is not.
     const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -56,9 +59,9 @@ std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& in
     IFileOpenDialog* dlg = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
     {
-        const COMDLG_FILTERSPEC filters[] = {{L"SFZ instruments (*.sfz)", L"*.sfz"}, {L"All files (*.*)", L"*.*"}};
+        const COMDLG_FILTERSPEC filters[] = {{L"Presets (*.fxp, *.fxb, *.vstpreset, *.odin)", L"*.fxp;*.fxb;*.vstpreset;*.odin"}, {L"All files (*.*)", L"*.*"}};
         dlg->SetFileTypes(UINT(std::size(filters)), filters);
-        dlg->SetTitle(L"Open SFZ instrument");
+        dlg->SetTitle(L"Open a preset file");
         DWORD opts = 0;
         dlg->GetOptions(&opts);
         dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
@@ -204,4 +207,37 @@ bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vect
     return ok;
 }
 
-} // namespace scp::platform
+namespace
+{
+std::map<UINT_PTR, std::function<void()>>& Timers()
+{
+    static std::map<UINT_PTR, std::function<void()>> timers; // main thread only
+    return timers;
+}
+
+void CALLBACK TimerProc(HWND, UINT, UINT_PTR id, DWORD)
+{
+    auto& timers = Timers();
+    const auto it = timers.find(id);
+    if (it == timers.end()) return;
+    auto fn = it->second; // the callback may stop its own timer
+    fn();
+}
+} // namespace
+
+int StartTimer(unsigned intervalMs, std::function<void()> fn)
+{
+    const UINT_PTR id = SetTimer(nullptr, 0, intervalMs, &TimerProc);
+    if (!id) return 0;
+    Timers()[id] = std::move(fn);
+    return int(id);
+}
+
+void StopTimer(int id)
+{
+    if (!id) return;
+    KillTimer(nullptr, UINT_PTR(id));
+    Timers().erase(UINT_PTR(id));
+}
+
+} // namespace scc::platform

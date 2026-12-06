@@ -1,0 +1,94 @@
+#include "chameleon_state.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cstring>
+
+namespace scc
+{
+
+namespace
+{
+constexpr uint32_t kVersion = 1;
+constexpr size_t kMaxJson = 1u << 20;
+
+void PutU32(std::vector<uint8_t>& out, uint32_t v)
+{
+    for (int i = 0; i < 4; ++i) out.push_back(uint8_t(v >> (8 * i)));
+}
+
+bool GetU32(const std::vector<uint8_t>& in, size_t& pos, uint32_t& v)
+{
+    if (pos + 4 > in.size()) return false;
+    v = 0;
+    for (int i = 0; i < 4; ++i) v |= uint32_t(in[pos + size_t(i)]) << (8 * i);
+    pos += 4;
+    return true;
+}
+
+std::string Str(const nlohmann::json& j, const char* k)
+{
+    const auto it = j.find(k);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+} // namespace
+
+std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
+{
+    nlohmann::json j = nlohmann::json::object();
+    if (s.hasPlugin)
+        j["plugin"] = {{"format", host::FormatName(s.plugin.format)},
+                       {"id", s.plugin.id},
+                       {"name", s.plugin.name},
+                       {"vendor", s.plugin.vendor},
+                       {"version", s.plugin.version},
+                       {"path", s.plugin.path}};
+    if (!s.preset.Empty())
+        j["preset"] = {{"asset_id", s.preset.assetId}, {"title", s.preset.title}, {"product", s.preset.product}, {"path", s.preset.path}};
+    if (!s.applyPresetFile.empty()) j["apply_preset_file"] = s.applyPresetFile;
+    const std::string text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+
+    std::vector<uint8_t> out = {'S', 'C', 'C', 'H'};
+    PutU32(out, kVersion);
+    PutU32(out, uint32_t(text.size()));
+    out.insert(out.end(), text.begin(), text.end());
+    PutU32(out, uint32_t(s.blob.size()));
+    out.insert(out.end(), s.blob.begin(), s.blob.end());
+    return out;
+}
+
+bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
+{
+    out = {};
+    if (in.size() < 16 || std::memcmp(in.data(), "SCCH", 4) != 0) return false;
+    size_t pos = 4;
+    uint32_t version = 0, jsonSize = 0, blobSize = 0;
+    if (!GetU32(in, pos, version) || version < 1 || !GetU32(in, pos, jsonSize) || jsonSize > kMaxJson || pos + jsonSize > in.size()) return false;
+    const std::string text(reinterpret_cast<const char*>(in.data() + pos), jsonSize);
+    pos += jsonSize;
+    if (!GetU32(in, pos, blobSize) || pos + blobSize > in.size()) return false;
+    out.blob.assign(in.begin() + std::ptrdiff_t(pos), in.begin() + std::ptrdiff_t(pos + blobSize));
+
+    const auto j = nlohmann::json::parse(text, nullptr, false);
+    if (!j.is_object()) return false;
+    if (const auto p = j.find("plugin"); p != j.end() && p->is_object())
+    {
+        out.hasPlugin = host::ParseFormat(Str(*p, "format"), out.plugin.format) && !Str(*p, "id").empty();
+        out.plugin.id = Str(*p, "id");
+        out.plugin.name = Str(*p, "name");
+        out.plugin.vendor = Str(*p, "vendor");
+        out.plugin.version = Str(*p, "version");
+        out.plugin.path = Str(*p, "path");
+    }
+    if (const auto p = j.find("preset"); p != j.end() && p->is_object())
+    {
+        out.preset.assetId = Str(*p, "asset_id");
+        out.preset.title = Str(*p, "title");
+        out.preset.product = Str(*p, "product");
+        out.preset.path = Str(*p, "path");
+    }
+    out.applyPresetFile = Str(j, "apply_preset_file");
+    return true;
+}
+
+} // namespace scc

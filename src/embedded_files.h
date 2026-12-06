@@ -3,7 +3,7 @@
 
 #include <cstddef>
 
-namespace scp
+namespace scc
 {
 
 struct EmbeddedFile
@@ -20,4 +20,4 @@ EmbeddedFile FontMedium();
 EmbeddedFile FontSemiBold();
 } // namespace embedded
 
-} // namespace scp
+} // namespace scc

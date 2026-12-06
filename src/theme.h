@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace scp
+namespace scc
 {
 
 struct Theme
@@ -51,4 +51,4 @@ const Theme& Th();
 /// Uses the theme with this id (the default if there is none).
 void UseTheme(const std::string& id);
 
-} // namespace scp
+} // namespace scc
