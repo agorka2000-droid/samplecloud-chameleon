@@ -59,7 +59,7 @@ std::optional<std::string> PickPresetFile(void* nativeParent, const std::string&
     IFileOpenDialog* dlg = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
     {
-        const COMDLG_FILTERSPEC filters[] = {{L"Presets (*.fxp, *.fxb, *.vstpreset, *.odin)", L"*.fxp;*.fxb;*.vstpreset;*.odin"}, {L"All files (*.*)", L"*.*"}};
+        const COMDLG_FILTERSPEC filters[] = {{L"Presets (*.fxp, *.fxb, *.vstpreset, *.odin, *.mlprog, *.sxsnp)", L"*.fxp;*.fxb;*.vstpreset;*.odin;*.mlprog;*.sxsnp"}, {L"All files (*.*)", L"*.*"}};
         dlg->SetFileTypes(UINT(std::size(filters)), filters);
         dlg->SetTitle(L"Open a preset file");
         DWORD opts = 0;

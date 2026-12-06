@@ -37,11 +37,12 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
 - **Applying a preset.** A click gets the preset into your sample.cloud library, downloads it, and,
   if needed, loads the synth it is for (CLAP preferred, see Settings). Then it is applied by the
   first route that fits:
-  1. CLAP `preset-load` with the file (Surge XT CLAP);
+  1. CLAP `preset-load` with the file (Surge XT, Six Sines);
   2. `.vstpreset` through the VST3 SDK's `PresetFile`;
   3. converted to the plugin's state: a VST2 `.fxp` / `.fxb` opaque chunk goes in as is (Surge XT
-     VST3); a JUCE ValueTree preset (`.odin`) is turned into the XML state block JUCE plugins
-     load; anything else goes in as raw bytes.
+     VST3); a JUCE ValueTree preset (`.odin`) or a JUCE XML program (Monique's `.mlprog`) is
+     turned into the XML state block JUCE plugins load; anything else goes in as raw bytes (Six
+     Sines VST3 takes its `.sxsnp` as state).
 - **Audio.** The synth runs in process. Notes, MIDI and the transport go through as MIDI 1.0 events,
   and the synth's stereo output is Chameleon's output. The synth is swapped on the main thread
   under a mutex that the audio thread only try-locks: a swap costs one silent block, never a wait.
@@ -119,8 +120,8 @@ points the plugin at a development server.
   takes the DAW down, as it would without Chameleon.
 - The synth's parameters are not exposed to the DAW (no automation through Chameleon yet).
 - One stereo output, no audio input (instruments only); effects are listed but not offered.
-- The catalog has presets for Surge XT now. Odin 2 is matched, and its `.odin` presets apply, but
-  its preset set is not imported yet.
+- The catalog has the factory presets of Surge XT, Odin 2, Six Sines and Monique, with audio
+  previews. Other synths are matched by their ids but have no presets in the catalog yet.
 
 ## License
 

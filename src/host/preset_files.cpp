@@ -15,6 +15,7 @@ PresetKind PresetKindOf(const std::string& utf8Path)
     if (ext == ".fxp" || ext == ".fxb") return PresetKind::Fxp;
     if (ext == ".vstpreset") return PresetKind::VstPreset;
     if (ext == ".odin") return PresetKind::JuceValueTree;
+    if (ext == ".mlprog") return PresetKind::JuceXml;
     return PresetKind::Other;
 }
 
@@ -43,6 +44,20 @@ bool PresetToState(PresetKind kind, const std::vector<uint8_t>& file, std::vecto
         std::string xml;
         if (!ValueTreeBinaryToXml(file, xml, error)) return false;
         state = XmlToJuceStateBlock(xml);
+        return true;
+    }
+    case PresetKind::JuceXml:
+    {
+        // the file is the XML itself; the state is that XML in copyXmlToBinary form
+        size_t i = 0;
+        if (file.size() >= 3 && file[0] == 0xEF && file[1] == 0xBB && file[2] == 0xBF) i = 3;
+        while (i < file.size() && (file[i] == ' ' || file[i] == '\t' || file[i] == '\r' || file[i] == '\n')) ++i;
+        if (i >= file.size() || file[i] != '<')
+        {
+            error = "not an XML preset";
+            return false;
+        }
+        state = XmlToJuceStateBlock(std::string(file.begin() + std::ptrdiff_t(i), file.end()));
         return true;
     }
     case PresetKind::VstPreset: error = "a .vstpreset is for VST3 plugins"; return false;

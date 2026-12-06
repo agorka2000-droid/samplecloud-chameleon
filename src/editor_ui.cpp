@@ -79,7 +79,7 @@ std::string Lower(std::string s)
 bool IsPresetFile(const std::string& p)
 {
     const std::string ext = Lower(fs::u8path(p).extension().u8string());
-    return ext == ".fxp" || ext == ".fxb" || ext == ".vstpreset" || ext == ".odin" || ext == ".clap-preset";
+    return ext == ".fxp" || ext == ".fxb" || ext == ".vstpreset" || ext == ".odin" || ext == ".mlprog" || ext == ".sxsnp" || ext == ".clap-preset";
 }
 
 /// The preset fields of an asset (GET /v1/assets item, "preset").
@@ -770,7 +770,7 @@ void EditorUi::DrawSettings()
         });
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::TextDisabled(".fxp, .fxb, .vstpreset, .odin; or drop one on the window");
+    ImGui::TextDisabled(".fxp, .fxb, .vstpreset, .odin, .mlprog, .sxsnp; or drop one on the window");
 
     ImGui::Spacing();
     ImGui::PushFont(m_fontLabel);
