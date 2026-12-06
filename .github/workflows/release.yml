@@ -87,7 +87,7 @@ jobs:
         run: |
           $v = '${{ steps.version.outputs.version }}'
           @"
-          Windows x64 build of SampleCloud Chameleon $v: a CLAP and a VST3 instrument that loads the synth a [sample.cloud](https://sample.cloud) preset is for and applies the preset.
+          Windows x64 build of SampleCloud Chameleon ${v}: a CLAP and a VST3 instrument that loads the synth a [sample.cloud](https://sample.cloud) preset is for and applies the preset.
 
           - Download the zip, copy ``SampleCloud Chameleon.clap`` to your CLAP folder and ``SampleCloud Chameleon.vst3`` to ``C:\Program Files\Common Files\VST3`` (see ``INSTALL.txt``).
           - Needs Windows 10 or later, x64, and the synths whose presets you want to use. Browsing and downloading presets needs a free sample.cloud account.
