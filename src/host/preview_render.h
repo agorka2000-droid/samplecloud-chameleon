@@ -17,6 +17,17 @@ namespace scc::host
 /// The phrases: "arp-chord", "chord", "bass", "hits".
 bool IsPreviewPhrase(const std::string& phrase);
 
+/// One note to play: seconds from the start, MIDI note (60 = C4), velocity 1..127.
+struct Note
+{
+    double start = 0.0, length = 0.5;
+    int note = 60;
+    int velocity = 100;
+};
+
+/// The notes of a preview phrase at root.
+std::vector<Note> PhraseNotes(const std::string& phrase, int root);
+
 /// A peak under this (-80 dBFS) means the preset made no sound on the phrase.
 constexpr double kPreviewSilentPeak = 1e-4;
 
@@ -35,6 +46,11 @@ struct PhraseResult
 /// caller is the main thread. cancel (may be null) stops early with what was rendered.
 PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int root, int rate, int block,
                           const std::function<void()>& pump, const std::atomic<bool>* cancel = nullptr);
+
+/// RenderPhrase with any notes: plays them, then the release tail (up to tailMax seconds) as
+/// RenderPhrase does.
+PhraseResult RenderNotes(HostedPlugin& plugin, const std::vector<Note>& notes, int rate, int block,
+                         const std::function<void()>& pump, const std::atomic<bool>* cancel = nullptr, double tailMax = 2.0);
 
 /// A stereo 32-bit float WAV file.
 std::vector<uint8_t> WavFloat32(const std::vector<float>& l, const std::vector<float>& r, int rate);

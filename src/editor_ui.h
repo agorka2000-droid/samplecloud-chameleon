@@ -129,6 +129,7 @@ private:
     UploadForm m_upload;
 
     std::string m_settingsError;
+    int m_mcpPortEdit = 0; ///< the MCP port field while it is edited (0: not yet read)
 };
 
 } // namespace scc

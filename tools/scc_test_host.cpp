@@ -5,11 +5,13 @@
 // --gui shows the editor for a while (SCC_EDITOR_SCREENSHOT=file.bmp saves a frame of it).
 // --params lists Chameleon's parameters (the slots mapped to the synth's); --set-param sends one
 // slot a value with the first notes and reads it back after the render, through the synth.
+// --serve keeps the instance running (audio blocks in real time, the main thread pumped) for a
+// while: with SCC_MCP_PORT and SCC_MCP_TOKEN set, an MCP client can drive it meanwhile.
 //
 //   scc-test-host <Chameleon.clap> [--plugin <clap|vst3> <id> <module path>] [--preset <file>]
 //                 [--load <state file>] [--save <state file>] [--out <wav>] [--seconds <s>]
 //                 [--gui <seconds>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
-//                 [--params] [--set-param <slot> <0..1>]
+//                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>]
 //
 // Exit code 0 when the render is not silent (or with no --out), 1 when it is, 2 on errors.
 
@@ -329,7 +331,7 @@ int main(int argc, char** argv)
     bool listParams = false;
     int setSlot = -1;
     double setValue = 0.0;
-    double seconds = 3.0, guiSeconds = 0.0;
+    double seconds = 3.0, guiSeconds = 0.0, serveSeconds = 0.0;
     int rate = 48000;
     uint32_t block = 256;
     for (size_t i = 2; i < args.size(); ++i)
@@ -352,6 +354,7 @@ int main(int argc, char** argv)
         else if (a == "--rate") rate = std::atoi(next().c_str());
         else if (a == "--block") block = uint32_t(std::atoi(next().c_str()));
         else if (a == "--params") listParams = true;
+        else if (a == "--serve") serveSeconds = std::atof(next().c_str());
         else if (a == "--set-param")
         {
             setSlot = std::atoi(next().c_str());
@@ -433,6 +436,50 @@ int main(int argc, char** argv)
         }
         std::printf("rescans so far: %d\n", g_rescans.load());
         ListParams(plugin, params, listParams ? 5 : 0);
+    }
+
+    if (serveSeconds > 0)
+    {
+        if (!plugin->activate(plugin, double(rate), 1, block))
+        {
+            std::fprintf(stderr, "activate failed\n");
+            return 2;
+        }
+        plugin->start_processing(plugin);
+        std::vector<float> left(block), right(block);
+        float* chans[2] = {left.data(), right.data()};
+        clap_audio_buffer outBuf{};
+        outBuf.data32 = chans;
+        outBuf.channel_count = 2;
+        Events events;
+        clap_process pr{};
+        pr.frames_count = block;
+        pr.audio_outputs = &outBuf;
+        pr.audio_outputs_count = 1;
+        pr.in_events = &events.in;
+        pr.out_events = &kNoOutput;
+        std::printf("serving for %.0f s\n", serveSeconds);
+        const auto start = std::chrono::steady_clock::now();
+        uint64_t done = 0;
+        while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(serveSeconds))
+        {
+            // audio in real time, the main thread in between
+            const double due = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() * rate;
+            while (double(done) < due)
+            {
+                events.notes.clear();
+                events.params.clear();
+                plugin->process(plugin, &pr);
+                pr.steady_time += block;
+                done += block;
+            }
+            PumpMessages(plugin);
+#ifdef _WIN32
+            Sleep(2);
+#endif
+        }
+        plugin->stop_processing(plugin);
+        plugin->deactivate(plugin);
     }
 
     int code = 0;

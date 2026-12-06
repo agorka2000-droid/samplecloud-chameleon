@@ -4,6 +4,7 @@
 #include "editor_platform.h"
 #include "editor_window.h"
 #include "host/preset_files.h"
+#include "mcp/mcp_hub.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
 #include "preview_job.h"
@@ -205,6 +206,7 @@ ChameleonPlugin::ChameleonPlugin(const clap_host* host) : m_host(host)
 ChameleonPlugin::~ChameleonPlugin()
 {
     platform::StopTimer(m_idleTimer);
+    McpHub::Instance().Unregister(this); // its renders end, its calls get an answer
     m_hostParams = nullptr; // no rescans of a plugin the host is destroying
     CloseHostedEditor();
     m_editor.reset();
@@ -225,6 +227,7 @@ bool ChameleonPlugin::Init()
     }
     ++g_instances;
     m_idleTimer = platform::StartTimer(kIdleMs, [this] { Idle(); });
+    McpHub::Instance().Register(this);
     PluginRegistry::Instance().Scan(); // new and changed plugins, in the background
     return true;
 }
@@ -404,9 +407,10 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
         }
     }
     CollectParamChanges(in, frames);
+    host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
+    TakeMcpChanges(edits);
     block.params = m_paramChanges.data();
     block.paramCount = uint32_t(m_paramChanges.size());
-    host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
     block.edits = &edits;
     std::stable_sort(m_events.begin(), m_events.end(), [](const host::MidiEvent& a, const host::MidiEvent& b) { return a.time < b.time; });
     block.events = m_events.data();
@@ -541,8 +545,29 @@ void ChameleonPlugin::ParamsFlush(const clap_input_events* in, const clap_output
     if (!lock.owns_lock() || !m_live) return;
     CollectParamChanges(in, 1);
     host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
+    TakeMcpChanges(edits);
     m_live->FlushParams(m_paramChanges.data(), uint32_t(m_paramChanges.size()), edits);
     EmitEdits(edits, out);
+}
+
+void ChameleonPlugin::TakeMcpChanges(host::EditSink& edits)
+{
+    uint64_t taken = 0;
+    size_t at = 0;
+    for (host::ParamChange c; m_mcpChanges.Pop(c); ++taken)
+    {
+        c.time = 0;
+        if (m_paramChanges.size() < m_paramChanges.capacity()) m_paramChanges.insert(m_paramChanges.begin() + ptrdiff_t(at++), c);
+        for (const Slot& s : m_slots)
+            if (s.mapped && s.id == c.id)
+            {
+                edits.Push({host::ParamEdit::Begin, c.id, c.value});
+                edits.Push({host::ParamEdit::Value, c.id, c.value});
+                edits.Push({host::ParamEdit::End, c.id, c.value});
+                break;
+            }
+    }
+    if (taken) m_mcpApplied.fetch_add(taken);
 }
 
 bool ChameleonPlugin::ParamsGetInfo(uint32_t index, clap_param_info* info)
@@ -852,6 +877,7 @@ void ChameleonPlugin::CancelUpload()
 void ChameleonPlugin::Idle()
 {
     if (m_hosted) m_hosted->Idle();
+    McpHub::Instance().Pump(); // after the synth's idle: a VST3 controller has the latest values then
     if (m_previewJob)
     {
         m_previewJob->Tick();

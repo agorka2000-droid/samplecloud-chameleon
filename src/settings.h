@@ -14,6 +14,11 @@ struct Settings
     std::vector<std::string> pluginFolders; ///< scanned besides the standard CLAP / VST3 folders
     std::string theme;                      ///< Theme id; empty = the default
     std::string preferFormat;               ///< "clap" (default) or "vst3": which to load when both are installed
+
+    // the MCP server (mcp/mcp_server.h): language models drive the hosted synth through it
+    bool mcpEnabled = false;
+    int mcpPort = 8767;
+    std::string mcpToken; ///< bearer token clients send; made on first enable
 };
 
 Settings GetSettings();

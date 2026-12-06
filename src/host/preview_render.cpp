@@ -27,16 +27,42 @@ struct NoteEvent
     double t;
     int note;
     bool on;
+    int velocity;
 };
 
-std::vector<NoteEvent> PhraseEvents(const std::string& phrase, int root, double& lastOff)
+/// Note-ons and note-offs in time order, and when the last note ends.
+std::vector<NoteEvent> NoteEvents(const std::vector<Note>& notes, double& lastOff)
 {
     std::vector<NoteEvent> ev;
-    auto note = [&](double t, int n, double length) {
-        n = std::clamp(root + n, 0, 127);
-        ev.push_back({t, n, true});
-        ev.push_back({t + length, n, false});
-    };
+    for (const auto& n : notes)
+    {
+        const int key = std::clamp(n.note, 0, 127);
+        const double start = std::max(0.0, n.start);
+        ev.push_back({start, key, true, std::clamp(n.velocity, 1, 127)});
+        ev.push_back({start + std::max(0.0, n.length), key, false, 0});
+    }
+    // note-offs before note-ons at the same moment: a repeated note retriggers cleanly
+    std::stable_sort(ev.begin(), ev.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.t != b.t ? a.t < b.t : (!a.on && b.on); });
+    lastOff = 0;
+    for (const auto& e : ev)
+        if (!e.on) lastOff = std::max(lastOff, e.t);
+    return ev;
+}
+
+double Rms(const std::vector<float>& l, const std::vector<float>& r, size_t from, size_t to)
+{
+    if (to <= from) return 0;
+    double s = 0;
+    for (size_t i = from; i < to; ++i) s += double(l[i]) * l[i] + double(r[i]) * r[i];
+    return std::sqrt(s / (2.0 * double(to - from)));
+}
+
+} // namespace
+
+std::vector<Note> PhraseNotes(const std::string& phrase, int root)
+{
+    std::vector<Note> ev;
+    auto note = [&](double t, int n, double length) { ev.push_back({t, length, std::clamp(root + n, 0, 127), kVelocity}); };
     if (phrase == "chord")
     {
         for (int n : kChord) note(0.0, n, 4.0);
@@ -59,28 +85,19 @@ std::vector<NoteEvent> PhraseEvents(const std::string& phrase, int root, double&
         for (int i = 0; i < 8; ++i) note(i * kStep, line[i], kGate);
         for (int n : kChord) note(2.0, n, 2.0);
     }
-    // note-offs before note-ons at the same moment: a repeated note retriggers cleanly
-    std::stable_sort(ev.begin(), ev.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.t != b.t ? a.t < b.t : (!a.on && b.on); });
-    lastOff = 0;
-    for (const auto& e : ev)
-        if (!e.on) lastOff = std::max(lastOff, e.t);
     return ev;
 }
-
-double Rms(const std::vector<float>& l, const std::vector<float>& r, size_t from, size_t to)
-{
-    if (to <= from) return 0;
-    double s = 0;
-    for (size_t i = from; i < to; ++i) s += double(l[i]) * l[i] + double(r[i]) * r[i];
-    return std::sqrt(s / (2.0 * double(to - from)));
-}
-
-} // namespace
 
 bool IsPreviewPhrase(const std::string& phrase) { return phrase == "arp-chord" || phrase == "chord" || phrase == "bass" || phrase == "hits"; }
 
 PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int root, int rate, int block,
                           const std::function<void()>& pump, const std::atomic<bool>* cancel)
+{
+    return RenderNotes(plugin, PhraseNotes(phrase, root), rate, block, pump, cancel, kTailMax);
+}
+
+PhraseResult RenderNotes(HostedPlugin& plugin, const std::vector<Note>& notes, int rate, int block,
+                         const std::function<void()>& pump, const std::atomic<bool>* cancel, double tailMax)
 {
     PhraseResult res;
     std::vector<float> bl(static_cast<size_t>(block)), br(static_cast<size_t>(block));
@@ -97,7 +114,7 @@ PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int r
                 const int64_t at = int64_t(std::llround(pending.front().t * rate));
                 if (at >= start + n) break;
                 const auto& e = pending.front();
-                ev.push_back({uint32_t(std::max<int64_t>(0, at - start)), {uint8_t(e.on ? 0x90 : 0x80), uint8_t(e.note), uint8_t(e.on ? kVelocity : 0)}});
+                ev.push_back({uint32_t(std::max<int64_t>(0, at - start)), {uint8_t(e.on ? 0x90 : 0x80), uint8_t(e.note), uint8_t(e.on ? e.velocity : 0)}});
                 pending.erase(pending.begin());
             }
             ProcessBlock b;
@@ -129,7 +146,7 @@ PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int r
     transportPos = 0;
 
     double lastOff = 0;
-    auto events = PhraseEvents(phrase, root, lastOff);
+    auto events = NoteEvents(notes, lastOff);
     run(size_t(std::llround(lastOff * rate)) + 1, events, true);
 
     const size_t step = size_t(0.1 * rate);
@@ -137,7 +154,7 @@ PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int r
     for (size_t i = 0; i < res.l.size(); i += step) loudest = std::max(loudest, Rms(res.l, res.r, i, std::min(res.l.size(), i + step)));
     const double threshold = std::max(kQuietRms, loudest * kQuietBelow);
     int quiet = 0;
-    for (double tail = 0; tail < kTailMax - 1e-9; tail += 0.1)
+    for (double tail = 0; tail < tailMax - 1e-9; tail += 0.1)
     {
         const size_t from = res.l.size();
         run(step, none, true);

@@ -6,8 +6,9 @@
 #   Dear ImGui    ocornut/imgui (MIT), fetched at configure time; target scc_imgui with this OS' backends
 #   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client; it fetches nlohmann/json (MIT)
 #   miniz         richgel999/miniz (MIT), zlib streams of presets that are compressed (.ff2preset)
+#   cpp-httplib   yhirose/cpp-httplib (MIT), the HTTP server of the MCP server (localhost only)
 #
-# Offline builds: FETCHCONTENT_SOURCE_DIR_VST3SDK / _CLAP-WRAPPER / _IMGUI / _SAMPLECLOUD / _MINIZ pointing at
+# Offline builds: FETCHCONTENT_SOURCE_DIR_VST3SDK / _CLAP-WRAPPER / _IMGUI / _SAMPLECLOUD / _MINIZ / _HTTPLIB pointing at
 # local checkouts, CLAP_SDK_ROOT, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
 
 include_guard(GLOBAL)
@@ -44,11 +45,25 @@ FetchContent_MakeAvailable(samplecloud)
 FetchContent_Declare(miniz
     URL https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
     URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR no-cmake) # sources only
 FetchContent_MakeAvailable(miniz)
 add_library(scc_miniz STATIC ${miniz_SOURCE_DIR}/miniz.c)
 target_include_directories(scc_miniz PUBLIC ${miniz_SOURCE_DIR})
 target_compile_definitions(scc_miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_ARCHIVE_APIS MINIZ_NO_STDIO MINIZ_NO_TIME)
+
+# --- cpp-httplib (one header; the MCP server's HTTP on localhost, no TLS) ---
+FetchContent_Declare(httplib
+    URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.63.0.tar.gz
+    URL_HASH SHA256=44ab42e16926e95f7641d286bc90d739ab1c16886114d7cc5bc7a9f905c5edf8
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR no-cmake) # the header only
+FetchContent_MakeAvailable(httplib)
+add_library(scc_httplib INTERFACE)
+target_include_directories(scc_httplib SYSTEM INTERFACE ${httplib_SOURCE_DIR})
+if(WIN32)
+    target_link_libraries(scc_httplib INTERFACE ws2_32)
+endif()
 
 # --- Dear ImGui ---
 FetchContent_Declare(imgui

@@ -31,6 +31,7 @@ namespace scc
 
 class CloudSession;
 class EditorWindow;
+class McpHub;
 class PreviewJob;
 struct PluginProduct;
 struct PresetUpload;
@@ -173,8 +174,13 @@ private:
     void RestartHosted();
     void CheckLatency();
 
+    /// The MCP server's parameter values into the block (audio thread, or a flush): first in it,
+    /// and the host hears of the ones on a slot.
+    void TakeMcpChanges(host::EditSink& edits);
+
     static ChameleonPlugin* From(const clap_plugin* p) { return static_cast<ChameleonPlugin*>(p->plugin_data); }
     friend struct ChameleonCallbacks;
+    friend class McpHub;
 
     clap_plugin m_plugin{};
     const clap_host* m_host = nullptr;
@@ -241,6 +247,12 @@ private:
     uint32_t m_guiWidth = 0, m_guiHeight = 0;       ///< the window now, physical pixels; 0 = default
     uint32_t m_hostedWidth = 0, m_hostedHeight = 0; ///< the hosted editor's size
     bool m_hostedResizable = false;
+
+    // the MCP server (mcp/mcp_hub.h)
+    uint32_t m_mcpId = 0;                                  ///< this instance's number for MCP clients
+    host::SpscQueue<host::ParamChange, 512> m_mcpChanges; ///< main -> audio: values the model set
+    uint64_t m_mcpPushed = 0;                              ///< main thread: values put in m_mcpChanges
+    std::atomic<uint64_t> m_mcpApplied{0};                 ///< audio thread: values taken from it
 };
 
 } // namespace scc

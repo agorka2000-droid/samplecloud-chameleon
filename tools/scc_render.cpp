@@ -13,10 +13,16 @@
 // instead, the same notes, release tail and fade as SampleCloud's Surge service
 // (SampleCloud deploy/surge/server.py), and prints one JSON line: frames, duration_ms, peak, rms,
 // silent, faded. SampleCloud's import-odin turns that WAV into the preset's preview.
+//
+// With --notes "C3:0:1.5:100,G3:0.5" it plays those notes instead (each NOTE[:start[:length[:velocity]]],
+// seconds; defaults 0, 1, 100) with up to 2 s of release tail. --analyze then prints the sound
+// analysis Chameleon's MCP server returns, and --png <prefix> writes <prefix>-spectrogram.png and
+// <prefix>-spectrum.png.
 
 #include "host/fxp.h"
 #include "host/hosted_plugin.h"
 #include "host/preview_render.h"
+#include "host/sound_analysis.h"
 
 #include <algorithm>
 #include <chrono>
@@ -71,6 +77,44 @@ void Pump(scc::host::HostedPlugin& p)
     p.Idle();
 }
 
+bool ParseNotes(const std::string& text, std::vector<scc::host::Note>& notes)
+{
+    size_t pos = 0;
+    while (pos <= text.size())
+    {
+        const size_t comma = std::min(text.find(',', pos), text.size());
+        std::vector<std::string> f;
+        for (size_t a = pos; a <= comma;)
+        {
+            const size_t b = std::min(text.find(':', a), comma);
+            f.push_back(text.substr(a, b - a));
+            a = b + 1;
+        }
+        scc::host::Note n;
+        n.length = 1.0;
+        if (f.empty() || !scc::host::ParseNoteName(f[0], n.note)) return false;
+        try
+        {
+            if (f.size() > 1 && !f[1].empty()) n.start = std::stod(f[1]);
+            if (f.size() > 2 && !f[2].empty()) n.length = std::stod(f[2]);
+            if (f.size() > 3 && !f[3].empty()) n.velocity = std::stoi(f[3]);
+        }
+        catch (...)
+        {
+            return false;
+        }
+        notes.push_back(n);
+        pos = comma + 1;
+    }
+    return !notes.empty();
+}
+
+void WriteBytes(const std::string& path, const std::vector<uint8_t>& bytes)
+{
+    std::ofstream f(std::filesystem::u8path(path), std::ios::binary);
+    f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+}
+
 void WriteWav(const std::string& path, const std::vector<float>& l, const std::vector<float>& r, int rate)
 {
     const auto bytes = scc::host::WavFloat32(l, r, rate);
@@ -92,12 +136,20 @@ int main(int argc, char** argv)
         return 2;
     }
     const std::string modulePath = args[2];
-    std::string id, preset, out = "scc_render.wav", saveState, loadState, phrase, savePreset;
+    std::string id, preset, out = "scc_render.wav", saveState, loadState, phrase, savePreset, notesText, png;
+    bool analyze = false;
     int rate = 48000, block = 512, root = 48;
     double seconds = 3.0;
-    for (size_t i = 3; i + 1 < args.size(); i += 2)
+    for (size_t i = 3; i < args.size(); i += 2)
     {
         const std::string& k = args[i];
+        if (k == "--analyze")
+        {
+            analyze = true;
+            --i;
+            continue;
+        }
+        if (i + 1 >= args.size()) break;
         const std::string& v = args[i + 1];
         if (k == "--id") id = v;
         else if (k == "--preset") preset = v;
@@ -110,6 +162,14 @@ int main(int argc, char** argv)
         else if (k == "--seconds") seconds = std::stod(v);
         else if (k == "--phrase") phrase = v;
         else if (k == "--root") root = std::stoi(v);
+        else if (k == "--notes") notesText = v;
+        else if (k == "--png") png = v;
+    }
+    std::vector<Note> notes;
+    if (!notesText.empty() && !ParseNotes(notesText, notes))
+    {
+        std::fprintf(stderr, "--notes: NOTE[:start[:length[:velocity]]],...  e.g. C3:0:1.5:100,G3:0.5\n");
+        return 2;
     }
     if (!phrase.empty() && !IsPreviewPhrase(phrase))
     {
@@ -199,6 +259,31 @@ int main(int argc, char** argv)
         plugin->Process(b);
         Pump(*plugin);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    if (!notes.empty())
+    {
+        const PhraseResult r = RenderNotes(*plugin, notes, rate, block, [&] { Pump(*plugin); });
+        plugin->StopProcessing();
+        plugin->Deactivate();
+        WriteWav(out, r.l, r.r, rate);
+        std::printf("rendered %s: %zu frames, peak %.1f dBFS\n", out.c_str(), r.l.size(), 20 * std::log10(std::max(r.peak, 1e-9)));
+        if (analyze) std::printf("%s\n", AnalyzeSound(r.l, r.r, rate, notes).dump(2).c_str());
+        if (!png.empty())
+        {
+            const auto& first = *std::min_element(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
+            const double from = first.start + std::min(0.1, first.length * 0.3);
+            WriteBytes(png + "-spectrogram.png", SpectrogramPng(r.l, r.r, rate));
+            WriteBytes(png + "-spectrum.png", SpectrumPng(r.l, r.r, rate, from, std::min(first.start + first.length, from + 1.0),
+                                                          440.0 * std::pow(2.0, (first.note - 69) / 12.0)));
+            std::printf("pictures: %s-spectrogram.png, %s-spectrum.png\n", png.c_str(), png.c_str());
+        }
+        std::fflush(stdout);
+        plugin.reset();
+#ifdef _WIN32
+        TerminateProcess(GetCurrentProcess(), r.peak < kPreviewSilentPeak ? 3 : 0);
+#endif
+        return 0;
     }
 
     if (!phrase.empty())

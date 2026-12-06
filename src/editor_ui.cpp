@@ -4,6 +4,8 @@
 #include "editor_platform.h"
 #include "editor_window.h"
 #include "embedded_files.h"
+#include "mcp/mcp_hub.h"
+#include "mcp/mcp_server.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
 #include "settings.h"
@@ -1104,6 +1106,57 @@ void EditorUi::DrawSettings()
 
     ImGui::Spacing();
     ImGui::PushFont(m_fontLabel);
+    ImGui::TextDisabled("AI ASSISTANTS (MCP)");
+    ImGui::PopFont();
+    bool mcpChanged = false;
+    if (ImGui::Checkbox("Let AI assistants on this computer design sounds on the hosted synth", &s.mcpEnabled)) mcpChanged = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Starts an MCP server on 127.0.0.1: an assistant that has the token can list and set the synth's parameters,\n"
+                          "render notes and read their analysis, keep snapshots and load another synth.");
+    if (m_mcpPortEdit == 0) m_mcpPortEdit = s.mcpPort;
+    ImGui::SetNextItemWidth(110.0f * m_scale);
+    ImGui::InputInt("Port##mcp", &m_mcpPortEdit, 0, 0);
+    if (ImGui::IsItemDeactivatedAfterEdit())
+    {
+        m_mcpPortEdit = std::clamp(m_mcpPortEdit, 1024, 65535);
+        if (m_mcpPortEdit != s.mcpPort)
+        {
+            s.mcpPort = m_mcpPortEdit;
+            mcpChanged = true;
+        }
+    }
+    if (s.mcpEnabled && !s.mcpToken.empty())
+    {
+        const auto status = mcp::Server::Instance().GetStatus();
+        ImGui::SameLine();
+        if (status.running)
+        {
+            ImGui::TextColored(ColV(Th().ok), "Running at http://127.0.0.1:%d/mcp", status.port);
+            if (status.calls > 0)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%llu calls%s%s", static_cast<unsigned long long>(status.calls), status.lastClient.empty() ? "" : ", last from ",
+                                    status.lastClient.c_str());
+            }
+        }
+        else
+            ImGui::TextColored(ColV(Th().warn), "Not running: %s", status.error.empty() ? "starting" : status.error.c_str());
+        const std::string url = "http://127.0.0.1:" + std::to_string(s.mcpPort) + "/mcp";
+        if (ImGui::Button("Copy the Claude Code command"))
+            ImGui::SetClipboardText(("claude mcp add --transport http chameleon " + url + " --header \"Authorization: Bearer " + s.mcpToken + "\"").c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Copy the token")) ImGui::SetClipboardText(s.mcpToken.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("New token"))
+        {
+            s.mcpToken = mcp::NewToken(); // connected assistants need the new one
+            mcpChanged = true;
+        }
+        ImGui::TextDisabled("Other MCP clients: Streamable HTTP at %s, header \"Authorization: Bearer <token>\".", url.c_str());
+    }
+
+    ImGui::Spacing();
+    ImGui::PushFont(m_fontLabel);
     ImGui::TextDisabled("PLUGIN FOLDERS");
     ImGui::PopFont();
     for (const auto& f : PluginRegistry::Folders(host::Format::Clap)) ImGui::TextDisabled("CLAP  %s", f.c_str());
@@ -1206,7 +1259,8 @@ void EditorUi::DrawSettings()
     ImGui::TextDisabled("%s %s, (c) %s %s. Presets: see each preset's page on sample.cloud for its author and license.", SCC_NAME, SCC_VERSION,
                         SCC_YEAR, SCC_VENDOR);
     if (!m_settingsError.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_settingsError.c_str());
-    if (changed) m_settingsError = SetSettings(s) ? std::string() : "Could not save the settings to " + SettingsFilePath();
+    if (changed || mcpChanged) m_settingsError = SetSettings(s) ? std::string() : "Could not save the settings to " + SettingsFilePath();
+    if (mcpChanged) McpHub::Instance().ApplySettings(); // makes the token on the first enable
     ImGui::EndChild();
 }
 

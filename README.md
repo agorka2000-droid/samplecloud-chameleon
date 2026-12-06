@@ -86,6 +86,44 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
 - **Account.** Chameleon signs in with SampleCloud Player's OAuth client and uses the same credential
   store, so signing in to one signs in to both. Downloads go to the same library.
 
+## AI assistants (MCP)
+
+Chameleon can let an AI assistant on your computer design sounds on the hosted synth. It runs a
+[Model Context Protocol](https://modelcontextprotocol.io) server (Streamable HTTP, JSON responses)
+that an MCP client such as Claude Code connects to. The assistant cannot listen, so Chameleon
+renders notes for it and describes the sound in numbers and pictures.
+
+Turn it on in **Settings → AI assistants (MCP)**. The server listens on `127.0.0.1` only (port
+8767 by default), every request needs the bearer token shown there, and requests whose `Host` or
+`Origin` is not this computer are refused. **Copy the Claude Code command** puts this on the
+clipboard:
+
+```powershell
+claude mcp add --transport http chameleon http://127.0.0.1:8767/mcp --header "Authorization: Bearer <token>"
+```
+
+One server serves every Chameleon instance in the DAW; tools take an optional `instance` number
+(`get_status` lists them; the default is the only one, the one whose editor is open, or the newest).
+
+| Tool | What it does |
+| --- | --- |
+| `get_status` | instances, the synth each hosts, its preset, parameter count, snapshots |
+| `list_synths`, `load_synth` | installed synths; load one into an instance |
+| `list_parameters` | the synth's parameters with values and display text, filtered by `query`, `changed_only`, paged |
+| `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |
+| `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound and returns an analysis, a spectrogram and a spectrum (PNG), and the WAV path |
+| `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
+
+The analysis (`src/host/sound_analysis.h`) has levels and clipping, stereo correlation and width,
+the envelope (attack, decay, sustain, release, a level curve), and for the first note: the
+fundamental and its error in cents, harmonics 1–16, odd/even balance, centroid, rolloff, flatness,
+energy per band, the strongest peaks with note names, and brightness over time. The spectrogram is
+time × log frequency (20 Hz–20 kHz, a line at every C), 90 dB of range.
+
+Changes the assistant makes go to the synth the DAW plays, like turning its knobs: the project keeps
+them, the host hears of the ones on an automation slot, and `snapshot restore` takes them back.
+Renders use a separate instance at 48 kHz, so they never disturb the DAW's audio.
+
 ## Download
 
 Windows x64 builds are on the [Releases](https://github.com/agorka2000-droid/samplecloud-chameleon/releases)
@@ -97,7 +135,8 @@ publishes them (`.github/workflows/release.yml`).
 ## Building
 
 Windows, Visual Studio 2022, CMake 3.21+. The dependencies are fetched at configure time: the VST3
-SDK 3.8.0 (MIT), clap-wrapper 0.18.0, Dear ImGui 1.91.9b, samplecloud-cpp and nlohmann/json.
+SDK 3.8.0 (MIT), clap-wrapper 0.18.0, Dear ImGui 1.91.9b, samplecloud-cpp, nlohmann/json, miniz 3.0.2
+and cpp-httplib 0.63.0.
 
 ```powershell
 cmake -S . -B build
@@ -133,7 +172,20 @@ Other tools:
 - `scc-render <clap|vst3> <module> [--preset f] [--save-state f] [--load-state f] [--save-preset f]`
   hosts any synth directly and renders a WAV. `--save-preset` writes the file Upload would send. With `--phrase arp-chord|chord|bass|hits --root N` it plays
   sample.cloud's preview phrase instead and prints the result as JSON; SampleCloud renders the Odin 2
-  previews of its catalog this way.
+  previews of its catalog this way. `--notes "C3:0:1.5:100,G3:0.5"` plays those notes instead
+  (`NOTE[:start[:length[:velocity]]]`), `--analyze` prints the MCP render analysis and
+  `--png <prefix>` writes its spectrogram and spectrum.
+
+The MCP server without a DAW: `--serve <seconds>` keeps scc-test-host running (audio in real time,
+the main thread pumped), and `SCC_MCP_PORT` with `SCC_MCP_TOKEN` (16+ characters) start the server
+whatever the settings say, without changing them. `tools/mcp_client.py` then runs a list of tool
+calls against it and saves the pictures:
+
+```powershell
+$env:SCC_MCP_PORT = "8799"; $env:SCC_MCP_TOKEN = "a-test-token-of-some-length"
+Start-Process build\Release\scc-test-host.exe -ArgumentList '"build\plugins\CLAP\Release\SampleCloud Chameleon.clap" --plugin clap org.surge-synth-team.OB-Xf "C:\Program Files\Common Files\CLAP\Surge Synth Team\OB-Xf.clap" --serve 60'
+python tools\mcp_client.py 8799 $env:SCC_MCP_TOKEN out calls.json   # calls.json: [["get_status", {}], ["render", {"notes": ["C3"]}]]
+```
 
 Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
 `SCC_EDITOR_PAGE=settings` opens the settings page. `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
@@ -152,7 +204,8 @@ points the plugin at a development server.
 | `src/cloud_session.*` | sign-in, plugin products, preset search, downloads and uploads (background threads) |
 | `src/preview_job.*`, `src/host/preview_render.*` | the preview of an uploaded preset: a second synth instance plays the catalog's phrase |
 | `src/editor_ui.*`, `src/win32/` | the ImGui editor and its Win32 / Direct3D 11 window |
-| `tools/` | `scc-test-host`, `scc-scan`, `scc-render` |
+| `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |
+| `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py` |
 
 ## Known limits (milestone 1)
 

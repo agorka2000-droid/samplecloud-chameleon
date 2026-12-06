@@ -62,6 +62,7 @@ jobs:
             'samplecloud-cpp' = 'build/_deps/samplecloud-src'
             'nlohmann-json'   = 'build/_deps/nlohmann_json-src'
             'miniz'           = 'build/_deps/miniz-src'
+            'cpp-httplib'     = 'build/_deps/httplib-src'
             'ibm-plex'        = 'resources/fonts'
           }
           foreach ($d in $deps.GetEnumerator()) {

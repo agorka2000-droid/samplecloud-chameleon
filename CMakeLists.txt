@@ -43,9 +43,11 @@ add_library(scc_host STATIC
     src/host/preset_files.h
     src/host/preview_render.cpp
     src/host/preview_render.h
+    src/host/sound_analysis.cpp
+    src/host/sound_analysis.h
     src/host/vst3_hosted.cpp)
 target_include_directories(scc_host PUBLIC src)
-target_link_libraries(scc_host PUBLIC clap PRIVATE scc_vst3_hosting scc_miniz nlohmann_json::nlohmann_json)
+target_link_libraries(scc_host PUBLIC clap nlohmann_json::nlohmann_json PRIVATE scc_vst3_hosting scc_miniz)
 if(WIN32)
     target_compile_definitions(scc_host PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 else()
@@ -100,6 +102,10 @@ set(SCC_SOURCES
     src/editor_window.h
     src/embedded_files.h
     ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
+    src/mcp/mcp_hub.cpp
+    src/mcp/mcp_hub.h
+    src/mcp/mcp_server.cpp
+    src/mcp/mcp_server.h
     src/plugin_entry.cpp
     src/plugin_entry.h
     src/plugin_info.h.in
@@ -125,9 +131,9 @@ add_library(SampleCloudChameleon-impl STATIC ${SCC_SOURCES})
 target_include_directories(SampleCloudChameleon-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(SampleCloudChameleon-impl
     PUBLIC clap clap-wrapper-extensions scc_host
-    PRIVATE samplecloud::samplecloud nlohmann_json::nlohmann_json scc_imgui)
+    PRIVATE samplecloud::samplecloud nlohmann_json::nlohmann_json scc_imgui scc_httplib)
 if(WIN32)
-    target_link_libraries(SampleCloudChameleon-impl PRIVATE ole32 shell32 uuid windowscodecs)
+    target_link_libraries(SampleCloudChameleon-impl PRIVATE ole32 shell32 uuid windowscodecs bcrypt)
     target_compile_definitions(SampleCloudChameleon-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
 scc_set_warnings(SampleCloudChameleon-impl)
