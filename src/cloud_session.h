@@ -100,6 +100,7 @@ public:
         bool productsLoaded = false;
         std::vector<PluginProduct> products;
         std::string productsError;
+        bool productsRetryable = false; ///< productsError may pass on its own (network, 5xx, 429)
 
         // preset search
         SearchFilters filters;
@@ -112,6 +113,8 @@ public:
         std::map<std::string, int64_t> pluginCounts;   ///< presets per product slug (without the category filter)
         std::map<std::string, int64_t> categoryCounts; ///< presets per category (without the category filter)
         std::string searchError;
+        bool searchRetryable = false;
+        bool searchErrorMore = false; ///< the failed request was "show more", not a new search
 
         // download
         bool installing = false;
@@ -119,6 +122,7 @@ public:
         samplecloud::DownloadProgress progress;
         std::string installMessage;
         bool installFailed = false;
+        bool installRetryable = false; ///< RetryInstall may help
 
         bool termsNeeded = false;
         std::string termsUrl;
@@ -149,6 +153,8 @@ public:
     void DeclineTerms();
     void CancelInstall();
     void ClearInstallMessage();
+    /// GetPreset again with what the last one asked for (after installFailed).
+    void RetryInstall();
 
     /// Main thread: a downloaded preset to apply.
     std::optional<PresetFile> TakeLoad();
@@ -169,6 +175,12 @@ private:
     std::mutex m_mutex;
     View m_view;
     std::optional<PresetFile> m_load;
+    struct GetRequest
+    {
+        std::string assetId, title, productSlug;
+        bool acceptTerms = false;
+    };
+    std::optional<GetRequest> m_lastGet; ///< under m_mutex
 
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};

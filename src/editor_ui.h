@@ -61,6 +61,21 @@ private:
     void StepPreset(const CloudSession::View& v, int dir);
     void Later(std::function<void()> f) { m_actions.push_back(std::move(f)); }
 
+    /// The wait before a Retry button for a failed request turns on: 5 s after the first failure,
+    /// twice that after each further one in a row (at most 30 s), so nobody hammers a server that
+    /// is down. A request that goes through resets it.
+    struct RetryWait
+    {
+        bool failed = false;  ///< the error was on screen in the last frame
+        bool pending = false; ///< Retry was clicked: its failure is counted already
+        int failures = 0;     ///< in a row
+        std::chrono::steady_clock::time_point since{};
+    };
+    /// Every frame: failed = a retryable error is on screen, busy = the request is running.
+    static void TrackRetry(RetryWait& w, bool failed, bool busy);
+    /// "Retry in N s" (disabled) while waiting, then "Retry"; true when clicked.
+    bool RetryButton(const char* id, RetryWait& w);
+
     ChameleonPlugin& m_plugin;
     void* m_nativeWindow;
     float m_scale = 1.0f;
@@ -89,6 +104,7 @@ private:
     std::chrono::steady_clock::time_point m_queryChanged{};
     bool m_queryDirty = false;
     bool m_autoGetDone = false;
+    RetryWait m_searchRetry, m_productsRetry, m_installRetry;
 
     std::string m_settingsError;
 };

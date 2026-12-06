@@ -254,6 +254,9 @@ void EditorUi::Frame()
     // A copy, so that nothing below holds the session's lock (its calls take it too).
     CloudSession::View v;
     cloud.Read([&](const CloudSession::View& x) { v = x; });
+    TrackRetry(m_searchRetry, !v.searchError.empty() && v.searchRetryable, v.searching);
+    TrackRetry(m_productsRetry, !v.productsError.empty() && v.productsRetryable, v.productsLoading);
+    TrackRetry(m_installRetry, v.installFailed && v.installRetryable, v.installing);
     UpdateInstalled(v);
     DrawBar(v, barH);
     if (io.DisplaySize.y > barH + 4.0f) // not the Plugin view, where only the bar is ours
@@ -267,6 +270,45 @@ void EditorUi::Frame()
     UpdateSearch(v);
     AutoGet(v);
     ImGui::End();
+}
+
+void EditorUi::TrackRetry(RetryWait& w, bool failed, bool busy)
+{
+    if (failed && !busy && (!w.failed || w.pending))
+    {
+        // a new failure; after Retry it can come back before a frame showed it gone
+        if (!w.pending) ++w.failures;
+        w.pending = false;
+        w.since = std::chrono::steady_clock::now();
+    }
+    else if (!failed && !busy)
+    {
+        w.failures = 0; // gone through, or nothing failed
+        w.pending = false;
+    }
+    w.failed = failed;
+}
+
+bool EditorUi::RetryButton(const char* id, RetryWait& w)
+{
+    const int waitS = std::min(30, 5 << std::min(std::max(w.failures - 1, 0), 3));
+    const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - w.since).count();
+    const int left = waitS - int(elapsed);
+    char label[64];
+    if (left > 0)
+        std::snprintf(label, sizeof label, "Retry in %d s###retry%s", left, id);
+    else
+        std::snprintf(label, sizeof label, "Retry###retry%s", id);
+    ImGui::BeginDisabled(left > 0);
+    const bool clicked = ImGui::SmallButton(label) && left <= 0;
+    ImGui::EndDisabled();
+    if (clicked)
+    {
+        ++w.failures; // if this attempt fails too, the next wait is longer
+        w.pending = true;
+        w.since = std::chrono::steady_clock::now();
+    }
+    return clicked;
 }
 
 void EditorUi::UpdateInstalled(const CloudSession::View& v)
@@ -528,7 +570,15 @@ void EditorUi::DrawNothingInstalled(const CloudSession::View& v)
         }
     }
     if (v.productsLoading && v.products.empty()) ImGui::TextDisabled("Loading the list...");
-    if (!v.productsError.empty()) ImGui::TextColored(ColV(Th().error), "%s", v.productsError.c_str());
+    if (!v.productsError.empty())
+    {
+        ImGui::TextColored(ColV(Th().error), "%s", v.productsError.c_str());
+        if (v.productsRetryable)
+        {
+            ImGui::SameLine();
+            if (RetryButton("products", m_productsRetry)) m_plugin.Cloud().LoadProducts();
+        }
+    }
     ImGui::Spacing();
     ImGui::TextWrapped("Installed one in a folder Chameleon does not look in? Add the folder in Settings.");
     if (ImGui::Button("Scan again")) PluginRegistry::Instance().Scan(true, true);
@@ -633,7 +683,18 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     if (v.searching && v.results.empty())
         ImGui::TextDisabled("Searching...");
     else if (!v.searchError.empty())
+    {
         ImGui::TextColored(ColV(Th().error), "%s", v.searchError.c_str());
+        if (v.searchRetryable)
+        {
+            ImGui::SameLine();
+            if (RetryButton("search", m_searchRetry))
+            {
+                if (!v.productsError.empty() && v.productsRetryable) m_plugin.Cloud().LoadProducts();
+                m_plugin.Cloud().Search(m_searched, v.searchErrorMore);
+            }
+        }
+    }
     else if (v.searched && v.results.empty())
         ImGui::TextDisabled("No presets found");
 
@@ -697,6 +758,11 @@ void EditorUi::DrawStatus(const CloudSession::View& v)
     if (v.installFailed && !v.installMessage.empty())
     {
         ImGui::TextColored(ColV(Th().error), "%s", v.installMessage.c_str());
+        if (v.installRetryable)
+        {
+            ImGui::SameLine();
+            if (RetryButton("install", m_installRetry)) m_plugin.Cloud().RetryInstall();
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("OK##clear")) m_plugin.Cloud().ClearInstallMessage();
         return;

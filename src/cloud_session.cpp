@@ -86,7 +86,23 @@ std::string Friendly(const sc::Error& e)
     if (e.Is("not_available")) return "This is not available for download";
     if (e.Is("revoked")) return "Access to this was revoked";
     if (e.Is("library_locked")) return "The library folder is busy (another download is running)";
+    if (e.status >= 500) return "sample.cloud is not answering right now (HTTP " + std::to_string(e.status) + ")";
+    if (e.status == 429) return "Too many requests to sample.cloud, wait a little";
     return e.message.empty() ? e.ToString() : e.message;
+}
+
+/// An error that may pass if the same request is made again a bit later: no answer, a server
+/// error (the API restarting during a deploy answers 502), too many requests, a broken download.
+bool Retryable(const sc::Error& e)
+{
+    switch (e.kind)
+    {
+    case sc::Error::Kind::Network:
+    case sc::Error::Kind::Parse: // a proxy's HTML error page instead of JSON
+    case sc::Error::Kind::Checksum: return true;
+    case sc::Error::Kind::Api: return e.status == 0 || e.status == 408 || e.status == 429 || e.status >= 500;
+    default: return false;
+    }
 }
 
 std::string JsonString(const nlohmann::json& j, const char* key)
@@ -291,6 +307,7 @@ void CloudSession::LoadProducts()
     Update([](View& v) {
         v.productsLoading = true;
         v.productsError.clear();
+        v.productsRetryable = false;
     });
     m_productJobs.Post([this] {
         const auto cache = ProductsCachePath();
@@ -334,8 +351,13 @@ void CloudSession::LoadProducts()
                 v.products = BuiltInProducts();
                 v.productsLoaded = true;
             }
-            if (status != 404) v.productsError = Friendly(r.error());
-            else m_legacyServer = true; // no plugin products: no list filter either
+            if (status != 404)
+            {
+                v.productsError = Friendly(r.error());
+                v.productsRetryable = Retryable(r.error());
+            }
+            else
+                m_legacyServer = true; // no plugin products: no list filter either
         });
     });
 }
@@ -348,6 +370,8 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         v.filters = filters;
         v.searching = true;
         v.searchError.clear();
+        v.searchRetryable = false;
+        v.searchErrorMore = false;
     });
     m_searchJobs.Post([this, filters, more, cursor] {
         if (filters.plugins.empty())
@@ -382,6 +406,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             int64_t total = 0;
             std::map<std::string, int64_t> pluginCounts, categoryCounts;
             std::string error;
+            bool retryable = false;
             for (const auto& p : filters.plugins)
             {
                 sc::AssetQuery one = q;
@@ -392,6 +417,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 if (!r)
                 {
                     error = Friendly(r.error());
+                    retryable = Retryable(r.error());
                     break;
                 }
                 const int64_t n = r->total ? *r->total : int64_t(r->items.size());
@@ -413,6 +439,10 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 if (!error.empty())
                 {
                     v.searchError = error;
+                    v.searchRetryable = retryable;
+                    v.results.clear();
+                    v.hasMore = false;
+                    v.total = -1;
                     return;
                 }
                 v.results = std::move(items);
@@ -443,6 +473,15 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             if (!page)
             {
                 v.searchError = Friendly(page.error());
+                v.searchRetryable = Retryable(page.error());
+                v.searchErrorMore = more;
+                if (!more)
+                {
+                    // not the last search's presets under this one's error
+                    v.results.clear();
+                    v.hasMore = false;
+                    v.total = -1;
+                }
                 return;
             }
             if (!more) v.results.clear();
@@ -467,9 +506,14 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
 void CloudSession::GetPreset(const std::string& assetId, const std::string& title, const std::string& productSlug, bool acceptTerms)
 {
     m_cancelInstall = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_lastGet = GetRequest{assetId, title, productSlug, acceptTerms};
+    }
     Update([&](View& v) {
         v.installing = true;
         v.installFailed = false;
+        v.installRetryable = false;
         v.installTitle = title;
         v.installMessage = "Getting " + title + "...";
         v.progress = {};
@@ -480,10 +524,11 @@ void CloudSession::GetPreset(const std::string& assetId, const std::string& titl
 
 void CloudSession::RunGet(std::string assetId, std::string title, std::string productSlug, bool acceptTerms)
 {
-    auto fail = [&](const std::string& msg) {
+    auto fail = [&](const std::string& msg, bool retryable) {
         Update([&](View& v) {
             v.installing = false;
             v.installFailed = true;
+            v.installRetryable = retryable;
             v.installMessage = msg;
         });
     };
@@ -506,7 +551,7 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
             return;
         }
         HandleSignedOutError(e);
-        fail(Friendly(e));
+        fail(Friendly(e), Retryable(e));
         return;
     }
 
@@ -518,14 +563,16 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
     if (!installed)
     {
         HandleSignedOutError(installed.error());
-        fail(Friendly(installed.error()));
+        fail(Friendly(installed.error()), Retryable(installed.error()));
         return;
     }
     const std::filesystem::path file = installed->MainFile();
     if (file.empty() || !installed->report.failures.empty())
     {
-        fail(installed->report.failures.empty() ? title + " was downloaded but its file is missing"
-                                                 : "Could not download " + title + ": " + Friendly(installed->report.failures[0].error));
+        if (installed->report.failures.empty())
+            fail(title + " was downloaded but its file is missing", false);
+        else
+            fail("Could not download " + title + ": " + Friendly(installed->report.failures[0].error), Retryable(installed->report.failures[0].error));
         return;
     }
     Update([&](View& v) {
@@ -566,7 +613,18 @@ void CloudSession::ClearInstallMessage()
     Update([](View& v) {
         v.installMessage.clear();
         v.installFailed = false;
+        v.installRetryable = false;
     });
+}
+
+void CloudSession::RetryInstall()
+{
+    std::optional<GetRequest> last;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        last = m_lastGet;
+    }
+    if (last) GetPreset(last->assetId, last->title, last->productSlug, last->acceptTerms);
 }
 
 std::optional<CloudSession::PresetFile> CloudSession::TakeLoad()
