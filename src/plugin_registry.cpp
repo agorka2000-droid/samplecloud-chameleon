@@ -1,6 +1,7 @@
 #include "plugin_registry.h"
 
 #include "cloud_session.h"
+#include "host/module_loader.h"
 #include "plugin_info.h"
 #include "scan_process.h"
 #include "settings.h"
@@ -78,9 +79,10 @@ std::vector<std::string> SplitPathList(const std::string& s)
     return out;
 }
 
-/// The file whose size and time say whether a module changed: the binary inside a VST3 bundle.
+/// The file whose size and time say whether a module changed: the binary inside a bundle.
 fs::path StampFile(const fs::path& module, host::Format format)
 {
+    if (format == host::Format::Clap) return fs::u8path(host::ClapBinaryPath(module.u8string()));
     if (format == host::Format::Vst3 && fs::is_directory(module))
     {
 #ifdef _WIN32

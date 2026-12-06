@@ -18,6 +18,22 @@
 namespace scc::host
 {
 
+std::string ClapBinaryPath(const std::string& utf8Path)
+{
+    namespace fs = std::filesystem;
+    const fs::path p = fs::u8path(utf8Path);
+    std::error_code ec;
+    if (!fs::is_directory(p, ec)) return utf8Path;
+#ifdef _WIN32
+    const fs::path bin = p / "Contents" / "x86_64-win" / p.filename();
+#elif defined(__APPLE__)
+    return utf8Path; // a macOS bundle is opened as a bundle
+#else
+    const fs::path bin = p / "Contents" / "x86_64-linux" / p.filename();
+#endif
+    return fs::exists(bin, ec) ? bin.u8string() : utf8Path;
+}
+
 void* LoadModule(const std::string& utf8Path, std::string& error)
 {
 #ifdef _WIN32

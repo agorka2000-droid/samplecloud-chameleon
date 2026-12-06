@@ -42,7 +42,9 @@ const ClapModule* OpenClapModule(const std::string& path, std::string& error)
     auto it = modules.find(path);
     if (it != modules.end()) return &it->second;
 
-    void* lib = LoadModule(path, error);
+    // a bundle folder: its binary is loaded, and clap_entry.init gets the binary's path too
+    const std::string binary = ClapBinaryPath(path);
+    void* lib = LoadModule(binary, error);
     if (!lib) return nullptr;
     auto* entry = static_cast<const clap_plugin_entry*>(ModuleSymbol(lib, "clap_entry"));
     if (!entry)
@@ -55,7 +57,7 @@ const ClapModule* OpenClapModule(const std::string& path, std::string& error)
         error = "unsupported CLAP version";
         return nullptr;
     }
-    if (!entry->init(path.c_str()))
+    if (!entry->init(binary.c_str()))
     {
         error = "the plugin's clap_entry.init failed";
         return nullptr;

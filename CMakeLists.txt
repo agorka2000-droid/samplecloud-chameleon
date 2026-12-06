@@ -45,7 +45,7 @@ add_library(scc_host STATIC
     src/host/preview_render.h
     src/host/vst3_hosted.cpp)
 target_include_directories(scc_host PUBLIC src)
-target_link_libraries(scc_host PUBLIC clap PRIVATE scc_vst3_hosting)
+target_link_libraries(scc_host PUBLIC clap PRIVATE scc_vst3_hosting scc_miniz nlohmann_json::nlohmann_json)
 if(WIN32)
     target_compile_definitions(scc_host PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 else()

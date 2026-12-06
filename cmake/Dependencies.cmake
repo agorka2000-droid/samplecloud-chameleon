@@ -5,8 +5,9 @@
 #   clap-wrapper  free-audio/clap-wrapper (MIT), fetched at configure time; it downloads the CLAP SDK (MIT)
 #   Dear ImGui    ocornut/imgui (MIT), fetched at configure time; target scc_imgui with this OS' backends
 #   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client; it fetches nlohmann/json (MIT)
+#   miniz         richgel999/miniz (MIT), zlib streams of presets that are compressed (.ff2preset)
 #
-# Offline builds: FETCHCONTENT_SOURCE_DIR_VST3SDK / _CLAP-WRAPPER / _IMGUI / _SAMPLECLOUD pointing at
+# Offline builds: FETCHCONTENT_SOURCE_DIR_VST3SDK / _CLAP-WRAPPER / _IMGUI / _SAMPLECLOUD / _MINIZ pointing at
 # local checkouts, CLAP_SDK_ROOT, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
 
 include_guard(GLOBAL)
@@ -38,6 +39,16 @@ FetchContent_Declare(samplecloud
     GIT_REPOSITORY https://github.com/agorka2000-droid/samplecloud-cpp.git
     GIT_TAG 0a944e29abb0bbe4988d63654ebb0940f928564a)
 FetchContent_MakeAvailable(samplecloud)
+
+# --- miniz (the amalgamated release: miniz.c + miniz.h) ---
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+    SOURCE_SUBDIR no-cmake) # sources only
+FetchContent_MakeAvailable(miniz)
+add_library(scc_miniz STATIC ${miniz_SOURCE_DIR}/miniz.c)
+target_include_directories(scc_miniz PUBLIC ${miniz_SOURCE_DIR})
+target_compile_definitions(scc_miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_ARCHIVE_APIS MINIZ_NO_STDIO MINIZ_NO_TIME)
 
 # --- Dear ImGui ---
 FetchContent_Declare(imgui
@@ -100,7 +111,7 @@ target_compile_options(scc_vst3_base PUBLIC $<IF:$<CONFIG:Debug>,-DDEVELOPMENT=1
 target_compile_features(scc_vst3_base PUBLIC cxx_std_17)
 set_target_properties(scc_vst3_base PROPERTIES UNITY_BUILD FALSE)
 
-foreach(t scc_imgui scc_vst3_hosting scc_vst3_base samplecloud nlohmann_json)
+foreach(t scc_imgui scc_miniz scc_vst3_hosting scc_vst3_base samplecloud nlohmann_json)
     if(TARGET ${t})
         get_target_property(type ${t} TYPE)
         if(NOT type STREQUAL "INTERFACE_LIBRARY")

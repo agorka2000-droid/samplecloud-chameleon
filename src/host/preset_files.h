@@ -16,12 +16,15 @@ enum class PresetKind
     JuceValueTree, ///< a JUCE ValueTree in binary form (Odin 2's .odin): state as XML
     JuceXml,       ///< the XML a JUCE plugin keeps as its state (Monique's .mlprog)
     ClapState,     ///< .clap-preset: a CLAP plugin's saved state (HostedPlugin::SavePreset)
+    Firefly2,      ///< .ff2preset: Firefly Synth 2's patch, its state without the instance's own parts
     Other,         ///< anything else: offered to the plugin as its state
 };
 
 PresetKind PresetKindOf(const std::string& utf8Path);
 
-/// For Fxp (chunk), JuceValueTree, JuceXml and Other: the bytes to hand the plugin as its state.
+/// For Fxp (chunk), JuceValueTree, JuceXml, Firefly2 and Other: the bytes to hand the plugin as its state.
+/// Two chunks are reshaped on the way: an OB-Xf program (.fxp, a single program where the state wants
+/// it inside <program>) and a Firefly Synth 2 patch (the state also needs the theme and GUI fields).
 /// False with error when the file cannot become state (a VST2 parameter list, a broken file).
 bool PresetToState(PresetKind kind, const std::vector<uint8_t>& file, std::vector<uint8_t>& state, std::string& error);
 

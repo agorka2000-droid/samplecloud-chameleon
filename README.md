@@ -41,8 +41,10 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
   1. CLAP `preset-load` with the file (Surge XT, Six Sines);
   2. `.vstpreset` through the VST3 SDK's `PresetFile`;
   3. converted to the plugin's state: a VST2 `.fxp` / `.fxb` opaque chunk goes in as is (Surge XT
-     VST3); a JUCE ValueTree preset (`.odin`) or a JUCE XML program (Monique's `.mlprog`) is
-     turned into the XML state block JUCE plugins load; anything else goes in as raw bytes (Six
+     VST3), except an OB-Xf program, which is put inside the `<program>` element its state has; a
+     JUCE ValueTree preset (`.odin`) or a JUCE XML program (Monique's `.mlprog`) is turned into the
+     XML state block JUCE plugins load; a Firefly Synth 2 patch (`.ff2preset`, zlib-packed JSON)
+     gets the theme and GUI fields its state loader wants; anything else goes in as raw bytes (Six
      Sines VST3 takes its `.sxsnp` as state).
 - **Audio.** The synth runs in process. Notes, MIDI and the transport go through as MIDI 1.0 events,
   and the synth's stereo output is Chameleon's output. The synth is swapped on the main thread
@@ -164,7 +166,8 @@ points the plugin at a development server.
 - An uploaded `.clap-preset` applies only to the CLAP build of its synth, and a `.vstpreset` only to
   the VST3 build: Chameleon loads that build for it, whatever Settings prefer, and says the synth
   is not installed when only the other build is.
-- The catalog has the factory presets of Surge XT, Odin 2, Six Sines and Monique, with audio
+- The catalog has the factory presets of Surge XT, Odin 2, Six Sines, Monique, OB-Xf and Firefly
+  Synth 2, with audio
   previews. Other synths are matched by their ids but have no presets in the catalog yet.
 
 ## License

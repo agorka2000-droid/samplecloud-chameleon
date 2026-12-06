@@ -61,6 +61,7 @@ jobs:
             'imgui'           = 'build/_deps/imgui-src'
             'samplecloud-cpp' = 'build/_deps/samplecloud-src'
             'nlohmann-json'   = 'build/_deps/nlohmann_json-src'
+            'miniz'           = 'build/_deps/miniz-src'
             'ibm-plex'        = 'resources/fonts'
           }
           foreach ($d in $deps.GetEnumerator()) {
