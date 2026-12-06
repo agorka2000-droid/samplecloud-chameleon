@@ -89,7 +89,9 @@ Other tools:
 
 - `scc-scan <clap|vst3> <module>` lists a module's plugin classes as JSON (what the scanner does).
 - `scc-render <clap|vst3> <module> [--preset f] [--save-state f] [--load-state f]` hosts any synth
-  directly and renders a WAV.
+  directly and renders a WAV. With `--phrase arp-chord|chord|bass|hits --root N` it plays
+  sample.cloud's preview phrase instead and prints the result as JSON; SampleCloud renders the Odin 2
+  previews of its catalog this way.
 
 Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
 `SCC_EDITOR_PAGE=settings` opens the settings page. `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
