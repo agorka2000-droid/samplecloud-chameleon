@@ -53,7 +53,8 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
   - When a synth loads, its first 128 automatable parameters take slots 1–128; the rest show as
     "Unassigned N".
   - Touching a knob in the synth's editor that has no slot yet gives it the first free one, and
-    the status line says which.
+    the status line says which. The DAW hears that first touch too, so a DAW that learns
+    parameters from edits (Live's Configure, "last touched" in others) picks the knob up at once.
   - When the synth or a preset changes, only the slot names and values change: CLAP `rescan`
     with INFO and VALUES, VST3 `kParamTitlesChanged` through clap-wrapper.
   - Automation from the DAW goes to the synth at the sample it is set for, and the synth's editor

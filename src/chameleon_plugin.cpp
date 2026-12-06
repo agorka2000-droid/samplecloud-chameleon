@@ -459,6 +459,46 @@ void ChameleonPlugin::CollectParamChanges(const clap_input_events* in, uint32_t 
 
 void ChameleonPlugin::EmitEdits(const host::EditSink& edits, const clap_output_events* out)
 {
+    auto pushValue = [out](uint32_t slot, double value) {
+        clap_event_param_value ev{};
+        ev.header = {sizeof(ev), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        ev.param_id = slot;
+        ev.note_id = -1;
+        ev.port_index = -1;
+        ev.channel = -1;
+        ev.key = -1;
+        ev.value = value;
+        out->try_push(out, &ev.header);
+    };
+    auto pushGesture = [out](uint32_t slot, bool begin) {
+        clap_event_param_gesture ev{};
+        ev.header = {sizeof(ev), 0, CLAP_CORE_EVENT_SPACE_ID, uint16_t(begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END), 0};
+        ev.param_id = slot;
+        out->try_push(out, &ev.header);
+    };
+    // removes id from the unmapped gestures still open; true when it was there
+    auto closeGesture = [this](uint32_t id) {
+        for (uint32_t i = 0; i < m_openCount; ++i)
+            if (m_openGestures[i] == id)
+            {
+                m_openGestures[i] = m_openGestures[--m_openCount];
+                return true;
+            }
+        return false;
+    };
+
+    // Knobs that got a slot after their first touch: that touch never reached the host, so it
+    // hears it now. A DAW that learns parameters from edits (Live's Configure) then picks the knob
+    // up on the first touch. A gesture still going on is left open: its end comes as usual.
+    for (Assigned a; out && m_assigned.Pop(a);)
+    {
+        if (a.slot >= kSlots || !m_slots[a.slot].mapped) continue;
+        const bool open = closeGesture(m_slots[a.slot].id);
+        pushGesture(a.slot, true);
+        pushValue(a.slot, ToSlot(m_slots[a.slot], a.value));
+        if (!open) pushGesture(a.slot, false);
+    }
+
     for (uint32_t i = 0; i < edits.count; ++i)
     {
         const host::ParamEdit& e = edits.data[i];
@@ -471,31 +511,22 @@ void ChameleonPlugin::EmitEdits(const host::EditSink& edits, const clap_output_e
             }
         if (slot == kSlots)
         {
-            // a knob with no slot yet: the main thread gives it one, later edits reach the host
+            // a knob with no slot yet: the main thread gives it one (AssignTouched)
+            if (e.kind == host::ParamEdit::Begin)
+            {
+                closeGesture(e.id); // once, however many begins
+                if (m_openCount < m_openGestures.size()) m_openGestures[m_openCount++] = e.id;
+            }
+            else if (e.kind == host::ParamEdit::End)
+                closeGesture(e.id);
             if (e.kind != host::ParamEdit::End && e.id != m_lastTouched && m_touched.Push(e.id)) m_lastTouched = e.id;
             continue;
         }
         if (!out) continue;
         if (e.kind == host::ParamEdit::Value)
-        {
-            clap_event_param_value ev{};
-            ev.header = {sizeof(ev), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
-            ev.param_id = slot;
-            ev.note_id = -1;
-            ev.port_index = -1;
-            ev.channel = -1;
-            ev.key = -1;
-            ev.value = ToSlot(m_slots[slot], e.value);
-            out->try_push(out, &ev.header);
-        }
+            pushValue(slot, ToSlot(m_slots[slot], e.value));
         else
-        {
-            clap_event_param_gesture ev{};
-            ev.header = {sizeof(ev), 0, CLAP_CORE_EVENT_SPACE_ID,
-                         uint16_t(e.kind == host::ParamEdit::Begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END), 0};
-            ev.param_id = slot;
-            out->try_push(out, &ev.header);
-        }
+            pushGesture(slot, e.kind == host::ParamEdit::Begin);
     }
 }
 
@@ -626,6 +657,10 @@ void ChameleonPlugin::AssignTouched(uint32_t id)
         *free = Slot{true, p.id, p.min, p.max, p.steps};
     }
     Rescan(CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
+    // tell the host about the touch that assigned it (EmitEdits): in the next process or flush
+    double plain = 0.0;
+    if (m_hosted && m_hosted->GetParamValue(p.id, plain) && m_assigned.Push({uint32_t(free - m_slots.begin()), plain}) && m_hostParams)
+        m_hostParams->request_flush(m_host);
     SetStatus(p.name + " can be automated now (parameter " + std::to_string(free - m_slots.begin() + 1) + ")", false);
     MarkDirty();
 }

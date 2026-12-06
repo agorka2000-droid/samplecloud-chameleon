@@ -199,6 +199,15 @@ private:
     std::vector<host::ParamEdit> m_editStore;          ///< audio thread
     host::SpscQueue<uint32_t, 256> m_touched;          ///< audio -> main: unmapped parameters touched
     uint32_t m_lastTouched = UINT32_MAX;               ///< audio thread
+    /// A touched parameter that just got a slot, with the synth's value then (plain).
+    struct Assigned
+    {
+        uint32_t slot = 0;
+        double value = 0.0;
+    };
+    host::SpscQueue<Assigned, 64> m_assigned;          ///< main -> audio: the host hears of these touches
+    std::array<uint32_t, 16> m_openGestures{};         ///< audio thread: unmapped parameters mid-gesture
+    uint32_t m_openCount = 0;                          ///< audio thread
     std::atomic<int> m_hostedParamsChanged{0};         ///< 1: values, 2: the list or names
 
     std::atomic<bool> m_dirtyFromHosted{false};
