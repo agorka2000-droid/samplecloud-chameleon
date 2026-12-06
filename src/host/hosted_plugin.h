@@ -1,0 +1,139 @@
+#pragma once
+// HostedPlugin: one third-party plugin (CLAP or VST3) running inside SampleCloud Chameleon.
+//
+// Threads: everything except the "audio thread" section runs on the main (UI) thread. The audio
+// thread section runs on whatever thread calls it, one call at a time, never at the same time as
+// Activate / Deactivate.
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace scc::host
+{
+
+enum class Format
+{
+    Clap,
+    Vst3,
+};
+
+const char* FormatName(Format f); ///< "clap", "vst3"
+bool ParseFormat(const std::string& s, Format& out);
+
+/// One plugin class in a module file, as the scanner found it.
+struct PluginDesc
+{
+    Format format = Format::Clap;
+    std::string path;    ///< the module: .clap file, .vst3 bundle folder or file (UTF-8)
+    std::string id;      ///< CLAP plugin id, or the VST3 class id as 32 uppercase hex digits
+    std::string name;
+    std::string vendor;
+    std::string version;
+    std::string url;
+    bool instrument = false; ///< a synth / sampler (CLAP "instrument", VST3 "Instrument" subcategory)
+    std::vector<std::string> features; ///< CLAP features or VST3 subcategories, as the plugin says
+};
+
+/// A MIDI 1.0 message for the plugin, at a frame of the block.
+struct MidiEvent
+{
+    uint32_t time = 0;
+    uint8_t data[3] = {0, 0, 0};
+};
+
+/// The host's transport for one block.
+struct Transport
+{
+    bool valid = false;
+    bool playing = false;
+    bool recording = false;
+    double tempo = 120.0;
+    double songPosBeats = 0.0; ///< quarter notes from the start
+    double barStartBeats = 0.0;
+    int32_t timeSigNum = 4, timeSigDenom = 4;
+    bool looping = false;
+    double loopStartBeats = 0.0, loopEndBeats = 0.0;
+    int64_t samplePos = 0;
+};
+
+struct ProcessBlock
+{
+    uint32_t frames = 0;
+    float* out[2] = {nullptr, nullptr}; ///< stereo output, filled (or zeroed) by Process
+    const MidiEvent* events = nullptr;  ///< sorted by time
+    uint32_t eventCount = 0;
+    Transport transport;
+};
+
+class HostedPlugin
+{
+public:
+    virtual ~HostedPlugin() = default;
+
+    const PluginDesc& Desc() const { return m_desc; }
+
+    // ---- main thread ----
+    virtual bool Activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames) = 0;
+    virtual void Deactivate() = 0;
+    virtual bool IsActive() const = 0;
+    /// Latency in samples (valid while active).
+    virtual uint32_t Latency() = 0;
+
+    /// The plugin's whole state, opaque bytes in a layout of this host (per format).
+    virtual bool SaveState(std::vector<uint8_t>& out) = 0;
+    virtual bool LoadState(const std::vector<uint8_t>& data) = 0;
+
+    /// Applies a preset file the way this plugin takes it (preset-load, a VST2 chunk, a .vstpreset).
+    /// error: a short reason for the user when it fails.
+    virtual bool LoadPresetFile(const std::string& utf8Path, std::string& error) = 0;
+    /// How the last preset got in: "preset-load", "state" or "vstpreset" (diagnostics).
+    const std::string& PresetRoute() const { return m_presetRoute; }
+
+    /// Main-thread work the plugin asked for (callbacks, timers). Call often (every ~16 ms).
+    virtual void Idle() = 0;
+
+    // ---- editor (main thread) ----
+    virtual bool HasEditor() = 0;
+    /// Opens the plugin's editor as a child of parent (HWND on Windows); width / height: its size
+    /// in physical pixels.
+    virtual bool OpenEditor(void* parent, uint32_t& width, uint32_t& height) = 0;
+    virtual void CloseEditor() = 0;
+    virtual bool EditorOpen() const = 0;
+    /// The parent got a new size; the plugin may adjust it (both in/out). False if it cannot resize.
+    virtual bool ResizeEditor(uint32_t& width, uint32_t& height) = 0;
+    virtual bool EditorResizable() = 0;
+
+    /// The plugin wants its editor to have a new size (physical pixels). Main thread.
+    std::function<void(uint32_t, uint32_t)> onEditorResize;
+    /// The plugin changed something that is saved with its state (a knob in its editor). Any thread.
+    std::function<void()> onStateDirty;
+    /// The plugin needs a restart (latency or ports changed): deactivate and activate again. Any thread.
+    std::function<void()> onRestartRequested;
+
+    // ---- audio thread ----
+    virtual void StartProcessing() = 0;
+    virtual void StopProcessing() = 0;
+    virtual void Process(const ProcessBlock& block) = 0;
+
+protected:
+    PluginDesc m_desc;
+    std::string m_presetRoute;
+};
+
+/// Loads and instantiates a plugin (not active yet). nullptr and error on failure.
+std::unique_ptr<HostedPlugin> LoadPlugin(const PluginDesc& desc, std::string& error);
+
+/// Lists the plugin classes in a module file. Used by the out-of-process scanner: a module that
+/// crashes takes only the scanner down.
+std::vector<PluginDesc> DescribeModule(Format format, const std::string& utf8Path, std::string& error);
+
+// CLAP and VST3 implementations (clap_hosted.cpp, vst3_hosted.cpp).
+std::unique_ptr<HostedPlugin> LoadClapPlugin(const PluginDesc& desc, std::string& error);
+std::unique_ptr<HostedPlugin> LoadVst3Plugin(const PluginDesc& desc, std::string& error);
+std::vector<PluginDesc> DescribeClapModule(const std::string& utf8Path, std::string& error);
+std::vector<PluginDesc> DescribeVst3Module(const std::string& utf8Path, std::string& error);
+
+} // namespace scc::host

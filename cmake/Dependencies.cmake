@@ -1,0 +1,110 @@
+# Third-party code of SampleCloud Chameleon.
+#
+#   VST3 SDK      steinbergmedia/vst3sdk (MIT since 3.8), fetched at configure time; used both to host
+#                 VST3 plugins and, through clap-wrapper, to build Chameleon's own .vst3
+#   clap-wrapper  free-audio/clap-wrapper (MIT), fetched at configure time; it downloads the CLAP SDK (MIT)
+#   Dear ImGui    ocornut/imgui (MIT), fetched at configure time; target scc_imgui with this OS' backends
+#   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client; it fetches nlohmann/json (MIT)
+#
+# Offline builds: FETCHCONTENT_SOURCE_DIR_VST3SDK / _CLAP-WRAPPER / _IMGUI / _SAMPLECLOUD pointing at
+# local checkouts, CLAP_SDK_ROOT, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
+
+include_guard(GLOBAL)
+include(FetchContent)
+
+# --- VST3 SDK (the same tree for hosting and for clap-wrapper) ---
+FetchContent_Declare(vst3sdk
+    GIT_REPOSITORY https://github.com/steinbergmedia/vst3sdk.git
+    GIT_TAG v3.8.0_build_66
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES base public.sdk pluginterfaces cmake
+    SOURCE_SUBDIR no-cmake) # sources only: the SDK's own CMake project is not built
+FetchContent_MakeAvailable(vst3sdk)
+set(VST3_SDK_ROOT "${vst3sdk_SOURCE_DIR}" CACHE PATH "VST3 SDK" FORCE)
+set(SCC_VST3 "${VST3_SDK_ROOT}")
+
+# --- clap-wrapper (+ CLAP SDK) ---
+set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES ON CACHE BOOL "Download the CLAP SDK at configure time")
+set(CLAP_WRAPPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CLAP_WRAPPER_CXX_STANDARD 17)
+FetchContent_Declare(clap-wrapper
+    GIT_REPOSITORY https://github.com/free-audio/clap-wrapper.git
+    GIT_TAG v0.18.0
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(clap-wrapper)
+
+# --- samplecloud-cpp (+ nlohmann/json) ---
+FetchContent_Declare(samplecloud
+    GIT_REPOSITORY https://github.com/agorka2000-droid/samplecloud-cpp.git
+    GIT_TAG f7a8e566a2d5d057161ed52044f64f122e14fc74)
+FetchContent_MakeAvailable(samplecloud)
+
+# --- Dear ImGui ---
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.91.9b
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(imgui)
+
+add_library(scc_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
+target_include_directories(scc_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_features(scc_imgui PUBLIC cxx_std_17)
+if(WIN32)
+    target_sources(scc_imgui PRIVATE
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+    target_link_libraries(scc_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
+endif()
+
+# --- VST3 SDK libraries for hosting ---
+# scc_vst3_hosting: the SDK's host helpers. Linked everywhere the host code runs.
+add_library(scc_vst3_hosting STATIC
+    ${SCC_VST3}/public.sdk/source/vst/hosting/connectionproxy.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/eventlist.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/hostclasses.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/module.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/parameterchanges.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/plugprovider.cpp
+    ${SCC_VST3}/public.sdk/source/vst/hosting/processdata.cpp
+    ${SCC_VST3}/public.sdk/source/vst/vstpresetfile.cpp)
+if(WIN32)
+    target_sources(scc_vst3_hosting PRIVATE ${SCC_VST3}/public.sdk/source/vst/hosting/module_win32.cpp)
+elseif(APPLE)
+    target_sources(scc_vst3_hosting PRIVATE ${SCC_VST3}/public.sdk/source/vst/hosting/module_mac.mm)
+else()
+    target_sources(scc_vst3_hosting PRIVATE ${SCC_VST3}/public.sdk/source/vst/hosting/module_linux.cpp)
+endif()
+target_include_directories(scc_vst3_hosting PUBLIC ${SCC_VST3})
+target_compile_options(scc_vst3_hosting PUBLIC $<IF:$<CONFIG:Debug>,-DDEVELOPMENT=1,-DRELEASE=1>)
+target_compile_features(scc_vst3_hosting PUBLIC cxx_std_17)
+set_target_properties(scc_vst3_hosting PROPERTIES UNITY_BUILD FALSE)
+
+# scc_vst3_base: the SDK's base library, as clap-wrapper's base-sdk-vst3 has it but without the
+# plugin-side entry points (DllMain, GetPluginFactory). For the tools and Chameleon's .clap; the
+# .vst3 gets these from base-sdk-vst3, which clap-wrapper links into it.
+file(GLOB SCC_VST3_BASE_SOURCES
+    ${SCC_VST3}/base/source/*.cpp
+    ${SCC_VST3}/base/thread/source/*.cpp
+    ${SCC_VST3}/public.sdk/source/common/*.cpp
+    ${SCC_VST3}/pluginterfaces/base/*.cpp)
+add_library(scc_vst3_base STATIC ${SCC_VST3_BASE_SOURCES}
+    ${SCC_VST3}/public.sdk/source/vst/vstinitiids.cpp
+    ${SCC_VST3}/public.sdk/source/vst/utility/stringconvert.cpp)
+target_include_directories(scc_vst3_base PUBLIC ${SCC_VST3})
+target_compile_options(scc_vst3_base PUBLIC $<IF:$<CONFIG:Debug>,-DDEVELOPMENT=1,-DRELEASE=1>)
+target_compile_features(scc_vst3_base PUBLIC cxx_std_17)
+set_target_properties(scc_vst3_base PROPERTIES UNITY_BUILD FALSE)
+
+foreach(t scc_imgui scc_vst3_hosting scc_vst3_base samplecloud nlohmann_json)
+    if(TARGET ${t})
+        get_target_property(type ${t} TYPE)
+        if(NOT type STREQUAL "INTERFACE_LIBRARY")
+            set_target_properties(${t} PROPERTIES FOLDER external)
+        endif()
+    endif()
+endforeach()
