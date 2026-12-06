@@ -163,3 +163,32 @@ if(SCC_BUILD_TESTS)
     set_target_properties(scc-test-host PROPERTIES FOLDER tools)
     add_dependencies(scc-test-host SampleCloudChameleon_clap)
 endif()
+
+# ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)
+if(SCC_BUILD_TESTS AND WIN32)
+    file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}/Programs/Common" SCC_USER_COMMON)
+    file(TO_CMAKE_PATH "$ENV{CommonProgramFiles}" SCC_SYSTEM_COMMON)
+    find_file(SCC_SURGE_CLAP "Surge XT.clap" PATHS "${SCC_USER_COMMON}/CLAP" "${SCC_SYSTEM_COMMON}/CLAP" NO_DEFAULT_PATH)
+    find_path(SCC_SURGE_DATA "patches_factory" PATHS "${SCC_USER_COMMON}/SurgeXTData" "$ENV{ProgramData}/Surge XT" NO_DEFAULT_PATH)
+    find_file(SCC_ODIN_VST3 "Odin2.vst3" PATHS "${SCC_USER_COMMON}/VST3" "${SCC_SYSTEM_COMMON}/VST3" NO_DEFAULT_PATH)
+    set(SCC_CLAP "$<TARGET_FILE:SampleCloudChameleon_clap>")
+    set(SCC_OUT "${CMAKE_BINARY_DIR}/test-out")
+    file(MAKE_DIRECTORY "${SCC_OUT}")
+    if(SCC_SURGE_CLAP AND SCC_SURGE_DATA)
+        add_test(NAME surge_clap_preset COMMAND scc-test-host ${SCC_CLAP}
+            --plugin clap org.surge-synth-team.surge-xt "${SCC_SURGE_CLAP}"
+            --preset "${SCC_SURGE_DATA}/patches_factory/Basses/Attacky.fxp"
+            --out "${SCC_OUT}/surge_clap.wav" --save "${SCC_OUT}/surge_clap.state")
+        add_test(NAME surge_clap_restore COMMAND scc-test-host ${SCC_CLAP}
+            --load "${SCC_OUT}/surge_clap.state" --out "${SCC_OUT}/surge_clap_restored.wav")
+        set_tests_properties(surge_clap_restore PROPERTIES DEPENDS surge_clap_preset)
+    endif()
+    if(SCC_ODIN_VST3)
+        add_test(NAME odin_vst3_init COMMAND scc-test-host ${SCC_CLAP}
+            --plugin vst3 ABCDEF019182FAEB574157414F44494E "${SCC_ODIN_VST3}"
+            --out "${SCC_OUT}/odin_vst3.wav" --save "${SCC_OUT}/odin_vst3.state")
+        add_test(NAME odin_vst3_restore COMMAND scc-test-host ${SCC_CLAP}
+            --load "${SCC_OUT}/odin_vst3.state" --out "${SCC_OUT}/odin_vst3_restored.wav")
+        set_tests_properties(odin_vst3_restore PROPERTIES DEPENDS odin_vst3_init)
+    endif()
+endif()
