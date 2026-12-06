@@ -15,6 +15,7 @@ enum class PresetKind
     VstPreset,     ///< .vstpreset: component and controller state of a VST3 plugin
     JuceValueTree, ///< a JUCE ValueTree in binary form (Odin 2's .odin): state as XML
     JuceXml,       ///< the XML a JUCE plugin keeps as its state (Monique's .mlprog)
+    ClapState,     ///< .clap-preset: a CLAP plugin's saved state (HostedPlugin::SavePreset)
     Other,         ///< anything else: offered to the plugin as its state
 };
 

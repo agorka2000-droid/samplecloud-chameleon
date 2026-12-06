@@ -16,9 +16,10 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
 
 ```
  DAW ──► Chameleon (CLAP / VST3) ──► hosted synth (CLAP or VST3, in process)
-            │  top bar: synth ▾  ◀ ▶ preset   [Presets] [Synth] [Settings]
+            │  top bar: synth ▾  ◀ ▶ preset   [Upload] [Presets] [Synth] [Settings]
             │  Presets: synths you have × categories × search  (GET /v1/assets?kind=preset&plugin=…)
             │  Synth:   the hosted synth's own editor, in a child window under the bar
+            │  Upload:  the synth's current sound to your sample.cloud profile (POST /v1/me/presets/uploads)
             └─ project state: which synth, which preset, the synth's own state
 ```
 
@@ -68,6 +69,18 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
   then the synth's own state. When a project names a synth that is not installed (or does not
   load), Chameleon stays silent, says so in the bar, and **saves that state back unchanged**, so
   the project is not lost on a machine without the synth.
+- **Uploading a preset.** Upload saves the hosted synth's current sound as a preset file: a
+  `.vstpreset` for a VST3 synth, and for a CLAP synth a `.clap-preset`, the state as the synth saved
+  it (CLAP has no preset file of its own; Chameleon applies one as state, never through
+  `preset-load`). A second instance of the synth applies that file, which proves it brings the
+  sound back, and plays the catalog's preview phrase on a thread of its own (the category picks the
+  phrase and note; 48 kHz float WAV). The form asks for a title, category, tags, description,
+  license, and whether to publish now; the preset is private until published. The author credit
+  is asked once and saved to the account; after that it is shown read-only, with a button to the
+  account page where it changes. sample.cloud checks the file, levels the preview and makes the
+  preset (SampleCloud `docs/user-presets.md`). Uploads need the `presets:write` scope: Chameleon
+  asks for it when it signs in (and signs in without it on a server that does not offer it), and a
+  sign-in from before asks the user to sign in again.
 - **Account.** Chameleon signs in with SampleCloud Player's OAuth client and uses the same credential
   store, so signing in to one signs in to both. Downloads go to the same library.
 
@@ -107,8 +120,8 @@ then reads it back through the synth after the render.
 Other tools:
 
 - `scc-scan <clap|vst3> <module>` lists a module's plugin classes as JSON (what the scanner does).
-- `scc-render <clap|vst3> <module> [--preset f] [--save-state f] [--load-state f]` hosts any synth
-  directly and renders a WAV. With `--phrase arp-chord|chord|bass|hits --root N` it plays
+- `scc-render <clap|vst3> <module> [--preset f] [--save-state f] [--load-state f] [--save-preset f]`
+  hosts any synth directly and renders a WAV. `--save-preset` writes the file Upload would send. With `--phrase arp-chord|chord|bass|hits --root N` it plays
   sample.cloud's preview phrase instead and prints the result as JSON; SampleCloud renders the Odin 2
   previews of its catalog this way.
 
@@ -126,7 +139,8 @@ points the plugin at a development server.
 | `src/chameleon_plugin.*` | the CLAP plugin: audio, swapping the hosted synth, state, GUI size |
 | `src/plugin_registry.*`, `src/scan_process.*` | finding installed plugins, the out-of-process scan |
 | `src/product_match.*` | installed plugins ↔ sample.cloud plugin products |
-| `src/cloud_session.*` | sign-in, plugin products, preset search and downloads (background threads) |
+| `src/cloud_session.*` | sign-in, plugin products, preset search, downloads and uploads (background threads) |
+| `src/preview_job.*`, `src/host/preview_render.*` | the preview of an uploaded preset: a second synth instance plays the catalog's phrase |
 | `src/editor_ui.*`, `src/win32/` | the ImGui editor and its Win32 / Direct3D 11 window |
 | `tools/` | `scc-test-host`, `scc-scan`, `scc-render` |
 
@@ -139,6 +153,9 @@ points the plugin at a development server.
 - Slots are continuous 0–1 parameters with a default of 0: a DAW cannot know a synth's steps or
   defaults when it reads the list. The text shown for a value is the synth's own.
 - One stereo output, no audio input (instruments only); effects are listed but not offered.
+- An uploaded `.clap-preset` applies only to the CLAP build of its synth, and a `.vstpreset` only to
+  the VST3 build: Chameleon loads that build for it, whatever Settings prefer, and says the synth
+  is not installed when only the other build is.
 - The catalog has the factory presets of Surge XT, Odin 2, Six Sines and Monique, with audio
   previews. Other synths are matched by their ids but have no presets in the catalog yet.
 

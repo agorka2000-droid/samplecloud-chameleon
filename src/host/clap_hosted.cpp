@@ -266,10 +266,18 @@ public:
         return m_extState->load(m_plugin, &s.api);
     }
 
+    bool SavePreset(std::vector<uint8_t>& out, std::string& extension) override
+    {
+        // CLAP has no preset file of its own: a .clap-preset is the state as the plugin saved it
+        extension = ".clap-preset";
+        return SaveState(out) && !out.empty();
+    }
+
     bool LoadPresetFile(const std::string& path, std::string& error) override
     {
         m_presetError.clear();
-        if (m_extPresetLoad && m_extPresetLoad->from_location(m_plugin, CLAP_PRESET_DISCOVERY_LOCATION_FILE, path.c_str(), nullptr))
+        // a saved state is only for the plugin's state, not for its own preset loader
+        if (PresetKindOf(path) != PresetKind::ClapState && m_extPresetLoad && m_extPresetLoad->from_location(m_plugin, CLAP_PRESET_DISCOVERY_LOCATION_FILE, path.c_str(), nullptr))
         {
             m_presetRoute = "preset-load";
             error = m_presetError;

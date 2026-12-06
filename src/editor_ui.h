@@ -40,6 +40,7 @@ private:
     {
         Browser,
         Settings,
+        Upload, ///< the hosted synth's current sound to the user's sample.cloud profile
     };
 
     void ApplyThemeColors();
@@ -48,10 +49,15 @@ private:
     void DrawBrowser(const CloudSession::View& v);
     void DrawSidebar(const CloudSession::View& v, float width);
     void DrawResults(const CloudSession::View& v);
-    void DrawAccount(const CloudSession::View& v);
+    /// The sign-in prompt; why: what signing in is for ("apply presets").
+    void DrawAccount(const CloudSession::View& v, const char* why = "apply presets");
     void DrawStatus(const CloudSession::View& v);
     void DrawTerms(const CloudSession::View& v);
     void DrawSettings();
+    void DrawUpload(const CloudSession::View& v);
+    void DrawUploadForm(const CloudSession::View& v);
+    void OpenUpload();
+    void SubmitUpload(const CloudSession::View& v);
     void DrawNothingInstalled(const CloudSession::View& v);
 
     void UpdateInstalled(const CloudSession::View& v);
@@ -104,7 +110,23 @@ private:
     std::chrono::steady_clock::time_point m_queryChanged{};
     bool m_queryDirty = false;
     bool m_autoGetDone = false;
-    RetryWait m_searchRetry, m_productsRetry, m_installRetry;
+    RetryWait m_searchRetry, m_productsRetry, m_installRetry, m_uploadConfigRetry, m_uploadRetry;
+
+    /// The upload form (Page::Upload).
+    struct UploadForm
+    {
+        char title[128] = {};
+        char description[2048] = {};
+        char tags[256] = {};
+        char author[96] = {};
+        int category = -1; ///< index into UploadConfig::categories; -1: not chosen
+        int license = 0;
+        bool makePublic = false;
+        bool rights = false;
+        bool authorFilled = false; ///< author[] got the suggestion from the config
+        std::string error;
+    };
+    UploadForm m_upload;
 
     std::string m_settingsError;
 };

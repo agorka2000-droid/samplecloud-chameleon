@@ -16,6 +16,7 @@ PresetKind PresetKindOf(const std::string& utf8Path)
     if (ext == ".vstpreset") return PresetKind::VstPreset;
     if (ext == ".odin") return PresetKind::JuceValueTree;
     if (ext == ".mlprog") return PresetKind::JuceXml;
+    if (ext == ".clap-preset") return PresetKind::ClapState;
     return PresetKind::Other;
 }
 
@@ -61,6 +62,7 @@ bool PresetToState(PresetKind kind, const std::vector<uint8_t>& file, std::vecto
         return true;
     }
     case PresetKind::VstPreset: error = "a .vstpreset is for VST3 plugins"; return false;
+    case PresetKind::ClapState:
     case PresetKind::Other: state = file; return true;
     }
     return false;

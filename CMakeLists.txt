@@ -41,6 +41,8 @@ add_library(scc_host STATIC
     src/host/module_loader.h
     src/host/preset_files.cpp
     src/host/preset_files.h
+    src/host/preview_render.cpp
+    src/host/preview_render.h
     src/host/vst3_hosted.cpp)
 target_include_directories(scc_host PUBLIC src)
 target_link_libraries(scc_host PUBLIC clap PRIVATE scc_vst3_hosting)
@@ -103,6 +105,8 @@ set(SCC_SOURCES
     src/plugin_info.h.in
     src/plugin_registry.cpp
     src/plugin_registry.h
+    src/preview_job.cpp
+    src/preview_job.h
     src/product_match.cpp
     src/product_match.h
     src/scan_process.cpp

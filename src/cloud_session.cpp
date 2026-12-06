@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <random>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -105,6 +107,18 @@ bool Retryable(const sc::Error& e)
     }
 }
 
+/// The default scopes of samplecloud-cpp and the one preset uploads need.
+const char* const kScopesWithUploads = "profile:read catalog:read library:read library:write downloads presets:write";
+
+std::string RandomKey()
+{
+    static const char* hex = "0123456789abcdef";
+    std::random_device rd;
+    std::string s;
+    for (int i = 0; i < 32; ++i) s += hex[rd() & 15];
+    return s;
+}
+
 std::string JsonString(const nlohmann::json& j, const char* key)
 {
     const auto it = j.find(key);
@@ -191,6 +205,7 @@ CloudSession::~CloudSession()
     m_cancelSignIn = true;
     m_cancelInstall = true;
     m_installJobs.Stop();
+    m_uploadJobs.Stop();
     m_accountJobs.Stop();
     m_productJobs.Stop();
     m_searchJobs.Stop();
@@ -253,7 +268,9 @@ void CloudSession::SignIn()
         v.accountMessage.clear();
     });
     m_accountJobs.Post([this] {
-        auto da = m_client->StartDeviceAuthorization();
+        // the right to upload presets too; a server that does not offer it yet refuses the scope
+        auto da = m_client->StartDeviceAuthorization(kScopesWithUploads);
+        if (!da && da.error().Is("invalid_scope")) da = m_client->StartDeviceAuthorization();
         if (!da)
         {
             Update([&](View& v) {
@@ -625,6 +642,234 @@ void CloudSession::RetryInstall()
         last = m_lastGet;
     }
     if (last) GetPreset(last->assetId, last->title, last->productSlug, last->acceptTerms);
+}
+
+// --- preset upload -------------------------------------------------------------------------------
+
+UploadConfig ParseUploadConfig(const nlohmann::json& j)
+{
+    UploadConfig c;
+    c.authorName = JsonString(j, "author_name");
+    c.accountName = JsonString(j, "account_name");
+    c.emailVerified = j.value("email_verified", false);
+    c.profileUrl = JsonString(j, "profile_url");
+    c.accountUrl = JsonString(j, "account_url");
+    if (const auto it = j.find("categories"); it != j.end() && it->is_array())
+        for (const auto& x : *it)
+            if (x.is_object() && !JsonString(x, "name").empty())
+                c.categories.push_back({JsonString(x, "name"), JsonString(x, "phrase"), x.value("root", 48)});
+    if (const auto it = j.find("licenses"); it != j.end() && it->is_array())
+        for (const auto& x : *it)
+            if (x.is_object() && !JsonString(x, "slug").empty())
+                c.licenses.push_back({JsonString(x, "slug"), JsonString(x, "title"), JsonString(x, "summary"), JsonString(x, "url")});
+    if (const auto it = j.find("limits"); it != j.end() && it->is_object())
+    {
+        const auto& l = *it;
+        c.quotaBytes = l.value("quota_bytes", int64_t(0));
+        c.usedBytes = l.value("used_bytes", int64_t(0));
+        c.uploadsPerDay = l.value("uploads_per_day", int64_t(0));
+        c.uploadsToday = l.value("uploads_today", int64_t(0));
+        c.titleChars = l.value("title_chars", int64_t(100));
+        c.descriptionChars = l.value("description_chars", int64_t(2000));
+        c.maxTags = l.value("tags", int64_t(10));
+    }
+    return c;
+}
+
+void CloudSession::LoadUploadConfig()
+{
+    Update([](View& v) {
+        v.uploadConfigLoading = true;
+        v.uploadConfigError.clear();
+        v.uploadConfigRetryable = false;
+        v.uploadNeedsSignIn = false;
+    });
+    m_uploadJobs.Post([this] {
+        int status = 0;
+        auto r = m_client->Call("GET", "/v1/me/presets/upload-config", {}, nullptr, sc::Client::Auth::Required, {}, &status);
+        if (!r) HandleSignedOutError(r.error());
+        Update([&](View& v) {
+            v.uploadConfigLoading = false;
+            if (r)
+            {
+                v.uploadConfig = ParseUploadConfig(*r);
+                v.uploadConfigLoaded = true;
+                return;
+            }
+            // signed out: the sign-in prompt is the answer, and the config loads again after it
+            if (r.error().kind == sc::Error::Kind::NotSignedIn) return;
+            // a sign-in from before uploads existed has no presets:write
+            if (r.error().status == 403) v.uploadNeedsSignIn = true;
+            else if (r.error().status == 404) v.uploadConfigError = "sample.cloud does not take preset uploads yet";
+            else
+            {
+                v.uploadConfigError = Friendly(r.error());
+                v.uploadConfigRetryable = Retryable(r.error());
+            }
+        });
+    });
+}
+
+void CloudSession::SignInForUploads()
+{
+    m_cancelSignIn = true;
+    Update([](View& v) {
+        v.uploadNeedsSignIn = false;
+        v.uploadConfigLoaded = false;
+    });
+    m_accountJobs.Post([this] { (void)m_client->SignOut(); });
+    SignIn();
+}
+
+void CloudSession::UploadPreset(PresetUpload upload)
+{
+    auto job = std::make_shared<PresetUpload>(std::move(upload));
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_lastUpload = job;
+        m_view.uploading = true;
+        m_view.uploadDone = false;
+        m_view.uploadError.clear();
+        m_view.uploadRetryable = false;
+        m_view.uploadStage = "Starting the upload...";
+        m_view.uploadedAssetId.clear();
+        m_view.uploadedPageUrl.clear();
+    }
+    m_uploadJobs.Post([this, job] { RunUpload(*job); });
+}
+
+void CloudSession::RetryUpload()
+{
+    std::shared_ptr<PresetUpload> last;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        last = m_lastUpload;
+    }
+    if (last) UploadPreset(*last);
+}
+
+void CloudSession::ClearUpload()
+{
+    Update([](View& v) {
+        v.uploadDone = false;
+        v.uploadError.clear();
+        v.uploadRetryable = false;
+        v.uploadStage.clear();
+    });
+}
+
+void CloudSession::RunUpload(const PresetUpload& u)
+{
+    auto stage = [&](const char* s) { Update([&](View& v) { v.uploadStage = s; }); };
+    auto fail = [&](std::string msg, bool retryable) {
+        Update([&](View& v) {
+            v.uploading = false;
+            v.uploadError = std::move(msg);
+            v.uploadRetryable = retryable;
+            v.uploadStage.clear();
+        });
+    };
+    auto failWith = [&](const sc::Error& e) {
+        HandleSignedOutError(e);
+        if (e.status == 403 && e.code == "http_403")
+        {
+            Update([](View& v) { v.uploadNeedsSignIn = true; });
+            return fail("Sign in again to allow uploads from Chameleon", false);
+        }
+        fail(Friendly(e), Retryable(e));
+    };
+
+    // the first credit goes to the account (409: it was set meanwhile, on the site)
+    if (!u.setAuthorName.empty())
+    {
+        stage("Saving your author name...");
+        int status = 0;
+        auto r = m_client->Call("PUT", "/v1/me/author-name", {}, {{"author_name", u.setAuthorName}}, sc::Client::Auth::Required, {}, &status);
+        if (!r && r.error().status != 409) return failWith(r.error());
+        Update([&](View& v) {
+            if (v.uploadConfig.authorName.empty()) v.uploadConfig.authorName = u.setAuthorName;
+        });
+    }
+
+    stage("Uploading...");
+    nlohmann::json body = {
+        {"preset", {{"filename", u.filename}, {"size_bytes", u.preset.size()}, {"sha256", sc::Sha256::Hex(u.preset.data(), u.preset.size())}}},
+        {"plugin", {{"format", u.pluginFormat}, {"id", u.pluginId}, {"name", u.pluginName}, {"vendor", u.pluginVendor}, {"version", u.pluginVersion}}},
+        {"metadata",
+         {{"title", u.title},
+          {"description", u.description},
+          {"category", u.category},
+          {"tags", u.tags},
+          {"license", u.license},
+          {"public", u.makePublic},
+          {"phrase", u.phrase},
+          {"root", u.root}}},
+        {"rights", true},
+    };
+    if (!u.previewWav.empty())
+        body["preview"] = {{"size_bytes", u.previewWav.size()}, {"sha256", sc::Sha256::Hex(u.previewWav.data(), u.previewWav.size())}};
+    auto created = m_client->Call("POST", "/v1/me/presets/uploads", {}, body, sc::Client::Auth::Required, RandomKey());
+    if (!created) return failWith(created.error());
+    const std::string id = JsonString(*created, "id");
+    if (id.empty()) return fail("sample.cloud gave an unexpected answer", true);
+
+    if (!m_transport) m_transport = sc::MakeDefaultTransport();
+    if (const auto files = created->find("files"); files != created->end() && files->is_array())
+        for (const auto& f : *files)
+        {
+            const std::string role = JsonString(f, "role");
+            const auto& bytes = role == "preview" ? u.previewWav : u.preset;
+            sc::HttpRequest rq;
+            rq.method = "PUT";
+            rq.url = JsonString(f, "put_url");
+            rq.timeoutSeconds = 60;
+            if (const auto h = f.find("headers"); h != f.end() && h->is_object())
+                for (const auto& [k, val] : h->items())
+                    if (val.is_string()) rq.headers.emplace_back(k, val.get<std::string>());
+            rq.body.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            auto put = m_transport->Send(rq);
+            if (!put) return fail("Cannot reach sample.cloud (" + put.error().message + ")", true);
+            if (!put->IsSuccess()) return fail("The upload was refused (HTTP " + std::to_string(put->status) + ")", put->status >= 500);
+        }
+
+    stage("Checking the preset...");
+    auto done = m_client->Call("POST", "/v1/me/presets/uploads/" + id + "/complete", {}, nlohmann::json::object(), sc::Client::Auth::Required);
+    if (!done) return failWith(done.error());
+
+    // the worker checks the file and levels the preview: seconds, more when the queue is busy
+    stage("sample.cloud is making the preset...");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(3);
+    while (std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        auto st = m_client->Call("GET", "/v1/me/presets/uploads/" + id, {}, nullptr, sc::Client::Auth::Required);
+        if (!st)
+        {
+            if (Retryable(st.error())) continue;
+            return failWith(st.error());
+        }
+        const std::string s = JsonString(*st, "status");
+        if (s == "failed")
+        {
+            const std::string why = JsonString(*st, "error");
+            return fail(why.empty() ? "sample.cloud could not take this preset" : "sample.cloud could not take this preset: " + why, false);
+        }
+        if (s == "ready")
+        {
+            Update([&](View& v) {
+                v.uploading = false;
+                v.uploadDone = true;
+                v.uploadStage.clear();
+                v.uploadedAssetId = JsonString(*st, "asset_id");
+                v.uploadedPageUrl = JsonString(*st, "page_url");
+                v.uploadedPublic = u.makePublic;
+                v.uploadConfig.uploadsToday += 1;
+                v.uploadConfig.usedBytes += int64_t(u.preset.size() + u.previewWav.size());
+            });
+            return;
+        }
+    }
+    fail("sample.cloud is taking long: the preset will show up in your account when it is ready", false);
 }
 
 std::optional<CloudSession::PresetFile> CloudSession::TakeLoad()

@@ -58,6 +58,48 @@ struct PluginProduct
 /// Parses GET /v1/plugin-products (data[]) and the singular-key form older servers stored.
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j);
 
+/// What the preset upload form offers (GET /v1/me/presets/upload-config).
+struct UploadConfig
+{
+    std::string authorName;  ///< the credit set in the account; empty: not set, the form asks once
+    std::string accountName; ///< suggested for the first credit
+    bool emailVerified = false;
+    std::string profileUrl, accountUrl;
+    struct Category
+    {
+        std::string name, phrase; ///< phrase: what the preview plays (host::IsPreviewPhrase)
+        int root = 48;
+    };
+    std::vector<Category> categories;
+    struct License
+    {
+        std::string slug, title, summary, url;
+    };
+    std::vector<License> licenses;
+    int64_t quotaBytes = 0, usedBytes = 0;
+    int64_t uploadsPerDay = 0, uploadsToday = 0;
+    int64_t titleChars = 100, descriptionChars = 2000, maxTags = 10;
+};
+
+/// Parses GET /v1/me/presets/upload-config.
+UploadConfig ParseUploadConfig(const nlohmann::json& j);
+
+/// One preset for UploadPreset: the file, its preview and what the user filled in.
+struct PresetUpload
+{
+    std::vector<uint8_t> preset;
+    std::string filename;            ///< with the extension of its format (.vstpreset, .clap-preset)
+    std::vector<uint8_t> previewWav; ///< empty: none (the preset made no sound)
+    std::string pluginFormat;        ///< "clap" or "vst3"
+    std::string pluginId, pluginName, pluginVendor, pluginVersion;
+    std::string title, description, category, license;
+    std::vector<std::string> tags;
+    std::string phrase; ///< what the preview played
+    int root = 48;
+    bool makePublic = false;
+    std::string setAuthorName; ///< non-empty: the first credit, saved to the account before the upload
+};
+
 class CloudSession
 {
 public:
@@ -124,6 +166,21 @@ public:
         bool installFailed = false;
         bool installRetryable = false; ///< RetryInstall may help
 
+        // preset upload
+        bool uploadConfigLoading = false;
+        bool uploadConfigLoaded = false;
+        UploadConfig uploadConfig;
+        std::string uploadConfigError;
+        bool uploadConfigRetryable = false;
+        bool uploadNeedsSignIn = false; ///< the sign-in predates uploads (no presets:write): sign in again
+        bool uploading = false;
+        std::string uploadStage; ///< what the upload is doing now
+        bool uploadDone = false;
+        std::string uploadError;
+        bool uploadRetryable = false;
+        std::string uploadedAssetId, uploadedPageUrl;
+        bool uploadedPublic = false;
+
         bool termsNeeded = false;
         std::string termsUrl;
         std::string termsAssetId, termsTitle, termsProduct;
@@ -156,6 +213,17 @@ public:
     /// GetPreset again with what the last one asked for (after installFailed).
     void RetryInstall();
 
+    /// What the upload form needs (categories, licenses, the user's credit).
+    void LoadUploadConfig();
+    /// Signs out and in again, asking for the right to upload presets.
+    void SignInForUploads();
+    /// Saves the credit if asked, uploads the file and its preview and waits until sample.cloud has
+    /// made the preset; the View says how it went.
+    void UploadPreset(PresetUpload upload);
+    /// UploadPreset again with the same preset (after uploadError).
+    void RetryUpload();
+    void ClearUpload();
+
     /// Main thread: a downloaded preset to apply.
     std::optional<PresetFile> TakeLoad();
 
@@ -168,6 +236,7 @@ private:
     void Update(const std::function<void(View&)>& f);
     void HandleSignedOutError(const samplecloud::Error& e);
     void RunGet(std::string assetId, std::string title, std::string productSlug, bool acceptTerms);
+    void RunUpload(const PresetUpload& upload);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
@@ -181,13 +250,15 @@ private:
         bool acceptTerms = false;
     };
     std::optional<GetRequest> m_lastGet; ///< under m_mutex
+    std::shared_ptr<PresetUpload> m_lastUpload; ///< under m_mutex
+    std::shared_ptr<samplecloud::HttpTransport> m_transport; ///< for the signed upload URLs
 
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};
     std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs;
+    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs;
 };
 
 } // namespace scc

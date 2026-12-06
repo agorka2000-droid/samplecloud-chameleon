@@ -257,12 +257,16 @@ void EditorUi::Frame()
     TrackRetry(m_searchRetry, !v.searchError.empty() && v.searchRetryable, v.searching);
     TrackRetry(m_productsRetry, !v.productsError.empty() && v.productsRetryable, v.productsLoading);
     TrackRetry(m_installRetry, v.installFailed && v.installRetryable, v.installing);
+    TrackRetry(m_uploadConfigRetry, !v.uploadConfigError.empty() && v.uploadConfigRetryable, v.uploadConfigLoading);
+    TrackRetry(m_uploadRetry, !v.uploadError.empty() && v.uploadRetryable, v.uploading);
     UpdateInstalled(v);
     DrawBar(v, barH);
     if (io.DisplaySize.y > barH + 4.0f) // not the Plugin view, where only the bar is ours
     {
         if (m_page == Page::Settings)
             DrawSettings();
+        else if (m_page == Page::Upload)
+            DrawUpload(v);
         else
             DrawBrowser(v);
     }
@@ -419,7 +423,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::SameLine();
 
     // the preset: arrows and its title (or the last status)
-    const float rightW = 300.0f * m_scale;
+    const float rightW = 380.0f * m_scale;
     ImGui::SetCursorPosY(y);
     bool stepPrev = ImGui::ArrowButton("##prev", ImGuiDir_Left);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous preset in the list");
@@ -456,8 +460,15 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     // right side: the view, settings
     const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin;
     const float bw = 70.0f * m_scale;
-    float x = w - ImGui::GetStyle().WindowPadding.x - (bw * 2 + 4.0f * m_scale) - 84.0f * m_scale - 8.0f * m_scale;
+    const float uw = 70.0f * m_scale;
+    float x = w - ImGui::GetStyle().WindowPadding.x - (bw * 2 + 4.0f * m_scale) - 84.0f * m_scale - 8.0f * m_scale - uw - 8.0f * m_scale;
     ImGui::SetCursorPos(ImVec2(x, y));
+    ImGui::BeginDisabled(!m_plugin.Hosted());
+    if (ToggleButton("Upload", !pluginView && m_page == Page::Upload, ImVec2(uw, 0))) OpenUpload();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(m_plugin.Hosted() ? "Upload the synth's current sound to your sample.cloud profile" : "Load a synth first");
+    ImGui::SameLine(0, 8.0f * m_scale);
     if (ToggleButton("Presets", !pluginView && m_page == Page::Browser, ImVec2(bw, 0)))
     {
         m_page = Page::Browser;
@@ -638,7 +649,7 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float)
     }
 }
 
-void EditorUi::DrawAccount(const CloudSession::View& v)
+void EditorUi::DrawAccount(const CloudSession::View& v, const char* why)
 {
     using A = CloudSession::Account;
     if (v.account == A::SignedIn || v.account == A::Checking) return;
@@ -663,7 +674,7 @@ void EditorUi::DrawAccount(const CloudSession::View& v)
     else
     {
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Sign in to sample.cloud to apply presets (free).");
+        ImGui::Text("Sign in to sample.cloud to %s (free).", why);
         ImGui::SameLine();
         if (AccentButton("Sign in")) m_plugin.Cloud().SignIn();
         if (!v.accountMessage.empty()) ImGui::TextColored(ColV(Th().error), "%s", v.accountMessage.c_str());
@@ -805,6 +816,242 @@ void EditorUi::DrawTerms(const CloudSession::View& v)
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+}
+
+// =====================================================================================
+// Upload
+// =====================================================================================
+
+void EditorUi::OpenUpload()
+{
+    m_page = Page::Upload;
+    Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
+    CloudSession& cloud = m_plugin.Cloud();
+    bool busy = false, done = false;
+    cloud.Read([&](const CloudSession::View& v) {
+        busy = v.uploading;
+        done = v.uploadDone;
+    });
+    if (busy || m_plugin.UploadPreparing()) return; // show how it goes
+    if (done) cloud.ClearUpload();
+    // a fresh form for the current sound; the choices of the last upload stay
+    const std::string title = !m_plugin.Preset().title.empty() ? m_plugin.Preset().title : m_plugin.Hosted()->Desc().name + " patch";
+    std::snprintf(m_upload.title, sizeof m_upload.title, "%s", title.c_str());
+    m_upload.description[0] = 0;
+    m_upload.rights = false;
+    m_upload.error.clear();
+    cloud.LoadUploadConfig();
+}
+
+void EditorUi::SubmitUpload(const CloudSession::View& v)
+{
+    const UploadConfig& c = v.uploadConfig;
+    PresetUpload u;
+    u.title = m_upload.title;
+    while (!u.title.empty() && u.title.back() == ' ') u.title.pop_back();
+    u.description = m_upload.description;
+    const auto& cat = c.categories[size_t(m_upload.category)];
+    u.category = cat.name;
+    u.license = c.licenses[size_t(m_upload.license)].slug;
+    u.makePublic = m_upload.makePublic;
+    // tags: comma separated, trimmed, lower case, no repeats
+    std::string t;
+    auto addTag = [&] {
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        size_t a = 0;
+        while (a < t.size() && t[a] == ' ') ++a;
+        t = Lower(t.substr(a));
+        if (!t.empty() && t.size() <= 40 && int64_t(u.tags.size()) < c.maxTags && std::find(u.tags.begin(), u.tags.end(), t) == u.tags.end())
+            u.tags.push_back(t);
+        t.clear();
+    };
+    for (const char* p = m_upload.tags; *p; ++p)
+        if (*p == ',') addTag();
+        else t += *p;
+    addTag();
+    if (c.authorName.empty())
+    {
+        u.setAuthorName = m_upload.author;
+        while (!u.setAuthorName.empty() && u.setAuthorName.back() == ' ') u.setAuthorName.pop_back();
+    }
+    m_upload.error.clear();
+    std::string error;
+    if (!m_plugin.StartUpload(std::move(u), cat.phrase, cat.root, error)) m_upload.error = error;
+}
+
+void EditorUi::DrawUpload(const CloudSession::View& v)
+{
+    using A = CloudSession::Account;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::SetCursorPos(ImVec2(st.WindowPadding.x, ImGui::GetCursorPosY() + st.WindowPadding.y));
+    ImGui::BeginChild("##upload", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    ImGui::PushTextWrapPos(std::min(ImGui::GetContentRegionAvail().x, 620.0f * m_scale));
+
+    ImGui::PushFont(m_fontTitle);
+    ImGui::TextUnformatted("Upload to your sample.cloud profile");
+    ImGui::PopFont();
+    auto* hosted = m_plugin.Hosted();
+    if (hosted) ImGui::TextDisabled("The current sound of %s (%s), with a preview Chameleon plays.", hosted->Desc().name.c_str(), FormatLabel(hosted->Desc().format));
+    ImGui::Spacing();
+
+    // after a new sign-in, the form needs its config again
+    if (v.account == A::SignedIn && !v.uploadConfigLoaded && !v.uploadConfigLoading && v.uploadConfigError.empty() && !v.uploadNeedsSignIn)
+        m_plugin.Cloud().LoadUploadConfig();
+
+    if (!hosted)
+        ImGui::TextDisabled("Load a synth first.");
+    else if (v.account == A::SignedOut || v.account == A::SigningIn)
+        DrawAccount(v, "upload presets");
+    else if (v.uploadNeedsSignIn)
+    {
+        ImGui::TextWrapped("Your sign-in is from before uploads existed. Sign in again and allow Chameleon to upload presets.");
+        if (AccentButton("Sign in again")) m_plugin.Cloud().SignInForUploads();
+    }
+    else if (v.uploadConfigLoading || v.account == A::Checking)
+        ImGui::TextDisabled("Loading...");
+    else if (!v.uploadConfigError.empty())
+    {
+        ImGui::TextColored(ColV(Th().error), "%s", v.uploadConfigError.c_str());
+        if (v.uploadConfigRetryable && RetryButton("uploadConfig", m_uploadConfigRetry)) m_plugin.Cloud().LoadUploadConfig();
+    }
+    else if (v.uploadConfigLoaded)
+    {
+        if (m_plugin.UploadPreparing())
+        {
+            ImGui::TextUnformatted("Rendering the preview...");
+            if (ImGui::Button("Cancel##preview")) m_plugin.CancelUpload();
+        }
+        else if (v.uploading)
+            ImGui::TextUnformatted(v.uploadStage.c_str());
+        else if (v.uploadDone)
+        {
+            ImGui::TextColored(ColV(Th().accentText), "Uploaded.");
+            ImGui::TextWrapped("%s", v.uploadedPublic ? "It is published: in the catalog and on your profile."
+                                                      : "It is private: only you see it. Publish it on sample.cloud when it is ready.");
+            if (!v.uploadedPageUrl.empty() && AccentButton("Open on sample.cloud")) Later([url = v.uploadedPageUrl] { platform::OpenUrl(url.c_str()); });
+            ImGui::SameLine();
+            if (ImGui::Button(v.uploadedPublic ? "Your profile" : "Your presets"))
+                Later([url = v.uploadedPublic ? v.uploadConfig.profileUrl : v.uploadConfig.accountUrl] { platform::OpenUrl(url.c_str()); });
+            ImGui::SameLine();
+            if (ImGui::Button("Upload another")) OpenUpload();
+        }
+        else
+            DrawUploadForm(v);
+
+        if (!m_plugin.UploadPrepareError().empty() && !v.uploading && !v.uploadDone)
+            ImGui::TextColored(ColV(Th().error), "%s", m_plugin.UploadPrepareError().c_str());
+        if (!v.uploadError.empty())
+        {
+            ImGui::TextColored(ColV(Th().error), "%s", v.uploadError.c_str());
+            if (v.uploadRetryable && RetryButton("upload", m_uploadRetry)) m_plugin.Cloud().RetryUpload();
+            if (v.uploadNeedsSignIn && AccentButton("Sign in again")) m_plugin.Cloud().SignInForUploads();
+        }
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+}
+
+void EditorUi::DrawUploadForm(const CloudSession::View& v)
+{
+    const UploadConfig& c = v.uploadConfig;
+    const float fieldW = std::min(ImGui::GetContentRegionAvail().x, 520.0f * m_scale);
+    auto label = [&](const char* text) {
+        ImGui::Spacing();
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextDisabled("%s", text);
+        ImGui::PopFont();
+    };
+    if (!c.emailVerified)
+    {
+        ImGui::TextWrapped("Confirm your email address on sample.cloud first: uploads need it.");
+        if (ImGui::Button("Open your account")) Later([url = c.accountUrl] { platform::OpenUrl(url.c_str()); });
+        return;
+    }
+    if (m_upload.license >= int(c.licenses.size())) m_upload.license = 0;
+    if (m_upload.category >= int(c.categories.size())) m_upload.category = -1;
+    if (!m_upload.authorFilled && c.authorName.empty())
+    {
+        std::snprintf(m_upload.author, sizeof m_upload.author, "%s", c.accountName.c_str());
+        m_upload.authorFilled = true;
+    }
+
+    label("TITLE");
+    ImGui::SetNextItemWidth(fieldW);
+    ImGui::InputText("##title", m_upload.title, size_t(std::min<int64_t>(int64_t(sizeof m_upload.title), c.titleChars + 1)));
+
+    label("CATEGORY");
+    ImGui::SetNextItemWidth(fieldW * 0.5f);
+    if (ImGui::BeginCombo("##category", m_upload.category < 0 ? "Choose..." : c.categories[size_t(m_upload.category)].name.c_str()))
+    {
+        for (int i = 0; i < int(c.categories.size()); ++i)
+            if (ImGui::Selectable(c.categories[size_t(i)].name.c_str(), i == m_upload.category)) m_upload.category = i;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("sets what the preview plays");
+
+    label("TAGS");
+    ImGui::SetNextItemWidth(fieldW);
+    ImGui::InputTextWithHint("##tags", "warm, analog, evolving", m_upload.tags, sizeof m_upload.tags);
+
+    label("DESCRIPTION");
+    ImGui::InputTextMultiline("##description", m_upload.description, size_t(std::min<int64_t>(int64_t(sizeof m_upload.description), c.descriptionChars + 1)),
+                              ImVec2(fieldW, ImGui::GetTextLineHeight() * 4.0f + ImGui::GetStyle().FramePadding.y * 2));
+
+    label("LICENSE");
+    ImGui::SetNextItemWidth(fieldW * 0.5f);
+    if (!c.licenses.empty() && ImGui::BeginCombo("##license", c.licenses[size_t(m_upload.license)].title.c_str()))
+    {
+        for (int i = 0; i < int(c.licenses.size()); ++i)
+            if (ImGui::Selectable(c.licenses[size_t(i)].title.c_str(), i == m_upload.license)) m_upload.license = i;
+        ImGui::EndCombo();
+    }
+    if (!c.licenses.empty() && !c.licenses[size_t(m_upload.license)].summary.empty())
+        ImGui::TextDisabled("%s", c.licenses[size_t(m_upload.license)].summary.c_str());
+
+    label("AUTHOR");
+    ImGui::SetNextItemWidth(fieldW * 0.5f);
+    if (c.authorName.empty())
+    {
+        ImGui::InputText("##author", m_upload.author, sizeof m_upload.author);
+        ImGui::SameLine();
+        ImGui::TextDisabled("saved to your account for every upload");
+    }
+    else
+    {
+        char shown[96];
+        std::snprintf(shown, sizeof shown, "%s", c.authorName.c_str());
+        ImGui::BeginDisabled();
+        ImGui::InputText("##authorSet", shown, sizeof shown, ImGuiInputTextFlags_ReadOnly);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        // the account page's profile section: where the credit is changed
+        const std::string account = c.accountUrl.substr(0, c.accountUrl.find('#')) + "#public-profile";
+        if (ImGui::Button("Change on sample.cloud")) Later([account] { platform::OpenUrl(account.c_str()); });
+    }
+
+    ImGui::Spacing();
+    ImGui::Checkbox("Make it public now", &m_upload.makePublic);
+    ImGui::SameLine();
+    ImGui::TextDisabled(m_upload.makePublic ? "in the catalog and on your profile" : "only you see it until you publish it");
+    ImGui::Checkbox("I made this preset or may share it under this license", &m_upload.rights);
+
+    if (c.quotaBytes > 0)
+        ImGui::TextDisabled("%s of %s used, %lld of %lld uploads today", FormatSize(c.usedBytes).c_str(), FormatSize(c.quotaBytes).c_str(),
+                            static_cast<long long>(c.uploadsToday), static_cast<long long>(c.uploadsPerDay));
+
+    std::string title = m_upload.title;
+    while (!title.empty() && title.back() == ' ') title.pop_back();
+    const bool authorOk = !c.authorName.empty() || m_upload.author[0] != 0;
+    const bool ready = !title.empty() && m_upload.category >= 0 && !c.licenses.empty() && m_upload.rights && authorOk;
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!ready);
+    if (AccentButton("Upload##submit", ImVec2(120.0f * m_scale, 0))) SubmitUpload(v);
+    ImGui::EndDisabled();
+    if (!ready && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", title.empty() ? "Give it a title" : m_upload.category < 0 ? "Choose a category" : !authorOk ? "Fill in the author name"
+                                                                                                             : "Confirm you may share it");
+    if (!m_upload.error.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_upload.error.c_str());
 }
 
 // =====================================================================================

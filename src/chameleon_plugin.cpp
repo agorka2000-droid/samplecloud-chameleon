@@ -3,8 +3,10 @@
 #include "cloud_session.h"
 #include "editor_platform.h"
 #include "editor_window.h"
+#include "host/preset_files.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
+#include "preview_job.h"
 #include "product_match.h"
 #include "settings.h"
 
@@ -14,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 namespace scc
 {
@@ -205,6 +208,7 @@ ChameleonPlugin::~ChameleonPlugin()
     m_hostParams = nullptr; // no rescans of a plugin the host is destroying
     CloseHostedEditor();
     m_editor.reset();
+    m_previewJob.reset(); // its synth instance and render thread
     UnloadHosted();
     m_cloud.reset();
     if (--g_instances == 0) PluginRegistry::Instance().Shutdown();
@@ -777,9 +781,92 @@ bool ChameleonPlugin::ApplyPreset(const PresetInfo& preset, std::string& error)
     return true;
 }
 
+bool ChameleonPlugin::StartUpload(PresetUpload form, const std::string& phrase, int root, std::string& error)
+{
+    m_uploadPrepareError.clear();
+    if (!m_hosted)
+    {
+        error = "Load a synth first";
+        return false;
+    }
+    if (UploadPreparing())
+    {
+        error = "An upload is being prepared already";
+        return false;
+    }
+    std::string ext;
+    if (!m_hosted->SavePreset(form.preset, ext))
+    {
+        error = m_hosted->Desc().name + " did not save its current sound";
+        return false;
+    }
+    if (form.preset.size() > 8u * 1024 * 1024)
+    {
+        error = "The preset is larger than 8 MB, the most sample.cloud takes";
+        return false;
+    }
+    // a file name from the title: what people get when they download it
+    std::string base;
+    for (const char c : form.title)
+        base += (std::strchr("<>:\"/\\|?*", c) || static_cast<unsigned char>(c) < 32) ? '_' : c;
+    while (!base.empty() && (base.back() == ' ' || base.back() == '.')) base.pop_back();
+    if (base.empty()) base = "Preset";
+    form.filename = base + ext;
+    const auto& d = m_hosted->Desc();
+    form.pluginFormat = host::FormatName(d.format);
+    form.pluginId = d.id;
+    form.pluginName = d.name;
+    form.pluginVendor = d.vendor;
+    form.pluginVersion = d.version;
+    form.phrase = phrase;
+    form.root = root;
+
+    // the preview comes from the saved file, so it also shows the file brings the sound back
+    std::error_code ec;
+    const auto dir = std::filesystem::u8path(CloudSession::DataFolder()) / "upload";
+    std::filesystem::create_directories(dir, ec);
+    const auto path = dir / ("preset" + ext);
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(form.preset.data()), std::streamsize(form.preset.size()));
+        if (!f)
+        {
+            error = "Cannot write the preset file (" + path.u8string() + ")";
+            return false;
+        }
+    }
+    if (!m_previewJob) m_previewJob = std::make_unique<PreviewJob>();
+    if (!m_previewJob->Start(d, path.u8string(), phrase, root, error)) return false;
+    m_pendingUpload = std::make_unique<PresetUpload>(std::move(form));
+    return true;
+}
+
+bool ChameleonPlugin::UploadPreparing() const { return m_previewJob && m_previewJob->Running(); }
+
+void ChameleonPlugin::CancelUpload()
+{
+    if (m_previewJob) m_previewJob->Cancel();
+    m_pendingUpload.reset();
+}
+
 void ChameleonPlugin::Idle()
 {
     if (m_hosted) m_hosted->Idle();
+    if (m_previewJob)
+    {
+        m_previewJob->Tick();
+        if (auto r = m_previewJob->Take(); r && m_pendingUpload)
+        {
+            auto up = std::move(m_pendingUpload);
+            if (!r->error.empty())
+                m_uploadPrepareError = r->error == "cancelled" ? std::string() : "The preview could not be made: " + r->error;
+            else
+            {
+                up->previewWav = std::move(r->wav); // empty when the preset made no sound on the phrase
+                Cloud().UploadPreset(std::move(*up));
+            }
+        }
+    }
     if (m_restartFromHosted.exchange(false)) RestartHosted();
     if (m_dirtyFromHosted.exchange(false)) MarkDirty();
     if (const int changed = m_hostedParamsChanged.exchange(0))
@@ -808,15 +895,28 @@ void ChameleonPlugin::Idle()
     std::vector<PluginProduct> products;
     m_cloud->Read([&](const CloudSession::View& v) { products = v.products; });
     const auto product = std::find_if(products.begin(), products.end(), [&](const PluginProduct& p) { return p.slug == info.product; });
-    const bool hostedFits = m_hosted && (product == products.end() || PluginIsProduct(m_hosted->Desc(), *product));
+    // a .vstpreset is for the VST3 build of a synth, a .clap-preset (an uploaded CLAP state) for the CLAP one
+    const host::PresetKind kind = host::PresetKindOf(info.path);
+    const char* needs = kind == host::PresetKind::VstPreset ? "vst3" : kind == host::PresetKind::ClapState ? "clap" : nullptr;
+    host::Format needFormat = host::Format::Clap;
+    if (needs) host::ParseFormat(needs, needFormat);
+    const bool formatFits = !needs || (m_hosted && m_hosted->Desc().format == needFormat);
+    const bool hostedFits = m_hosted && formatFits && (product == products.end() || PluginIsProduct(m_hosted->Desc(), *product));
     std::string error;
     if (!hostedFits && product != products.end())
     {
         const auto installed = MatchInstalled({*product}, PluginRegistry::Instance().Plugins(false));
-        const host::PluginDesc* pick = installed.empty() ? nullptr : PickPlugin(installed.front(), GetSettings().preferFormat);
+        const host::PluginDesc* pick = installed.empty() ? nullptr : PickPlugin(installed.front(), needs ? needs : GetSettings().preferFormat);
         if (!pick)
         {
             SetStatus(product->name + " is not installed on this computer", true);
+            return;
+        }
+        if (needs && pick->format != needFormat)
+        {
+            SetStatus(std::string("This preset needs the ") + (needFormat == host::Format::Vst3 ? "VST3" : "CLAP") + " build of " + product->name +
+                          ", which is not installed",
+                      true);
             return;
         }
         if (!LoadHosted(*pick, error)) return;

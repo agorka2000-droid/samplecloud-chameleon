@@ -31,7 +31,9 @@ namespace scc
 
 class CloudSession;
 class EditorWindow;
+class PreviewJob;
 struct PluginProduct;
+struct PresetUpload;
 
 class ChameleonPlugin
 {
@@ -87,6 +89,17 @@ public:
 
     /// How many slots stand for a synth parameter now (for the editor).
     uint32_t MappedSlots() const;
+
+    /// Uploads the hosted synth's current sound to the user's sample.cloud profile: saves it as a
+    /// preset file, renders its preview with a second instance (phrase and root from the category),
+    /// then hands both with the form to CloudSession::UploadPreset. False and error when the preset
+    /// cannot be saved or the preview cannot start.
+    bool StartUpload(PresetUpload form, const std::string& phrase, int root, std::string& error);
+    /// The preview is being rendered (before CloudSession takes over).
+    bool UploadPreparing() const;
+    /// Why the last StartUpload stopped before CloudSession took it (empty: it did not).
+    const std::string& UploadPrepareError() const { return m_uploadPrepareError; }
+    void CancelUpload();
 
 private:
     explicit ChameleonPlugin(const clap_host* host);
@@ -215,6 +228,11 @@ private:
 
     std::unique_ptr<CloudSession> m_cloud;
     int m_idleTimer = 0;
+
+    // preset upload: the preview being rendered, and the upload waiting for it
+    std::unique_ptr<PreviewJob> m_previewJob;
+    std::unique_ptr<PresetUpload> m_pendingUpload;
+    std::string m_uploadPrepareError;
 
     // gui
     std::unique_ptr<EditorWindow> m_editor;

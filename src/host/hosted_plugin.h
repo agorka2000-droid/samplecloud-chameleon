@@ -163,6 +163,9 @@ public:
     /// The plugin's whole state, opaque bytes in a layout of this host (per format).
     virtual bool SaveState(std::vector<uint8_t>& out) = 0;
     virtual bool LoadState(const std::vector<uint8_t>& data) = 0;
+    /// The plugin's current sound as a preset file another host can apply: a .vstpreset for VST3,
+    /// the plugin's own saved state (.clap-preset) for CLAP. extension: with the dot.
+    virtual bool SavePreset(std::vector<uint8_t>& out, std::string& extension) = 0;
 
     /// Applies a preset file the way this plugin takes it (preset-load, a VST2 chunk, a .vstpreset).
     /// error: a short reason for the user when it fails.

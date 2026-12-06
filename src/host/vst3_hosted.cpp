@@ -329,6 +329,15 @@ public:
         return SetComponentState(comp, ctrlSize ? &ctrl : nullptr);
     }
 
+    bool SavePreset(std::vector<uint8_t>& out, std::string& extension) override
+    {
+        auto s = owned(new MemoryStream());
+        if (!PresetFile::savePreset(s, FUID::fromTUID(m_uid.data()), m_component, m_controller)) return false;
+        out.assign(reinterpret_cast<const uint8_t*>(s->getData()), reinterpret_cast<const uint8_t*>(s->getData()) + s->getSize());
+        extension = ".vstpreset";
+        return !out.empty();
+    }
+
     bool LoadPresetFile(const std::string& path, std::string& error) override
     {
         std::vector<uint8_t> bytes, state;
