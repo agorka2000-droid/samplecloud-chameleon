@@ -117,6 +117,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     // Development aids for screenshots from the test host: a page, a theme (not saved).
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "settings") == 0) m_page = Page::Settings;
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
+    if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
 }
 
 void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
@@ -278,6 +279,12 @@ void EditorUi::UpdateInstalled(const CloudSession::View& v)
     if (!m_productFilter.empty() &&
         std::none_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_productFilter; }))
         m_productFilter.clear();
+    if (!m_devProductFilter.empty() &&
+        std::any_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_devProductFilter; }))
+    {
+        m_productFilter = m_devProductFilter;
+        m_devProductFilter.clear();
+    }
 }
 
 void EditorUi::UpdateSearch(const CloudSession::View& v)

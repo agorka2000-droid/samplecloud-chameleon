@@ -82,6 +82,7 @@ private:
     // search
     char m_query[256] = {};
     std::string m_productFilter; ///< a product slug; empty = every installed one
+    std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched
     std::string m_category;      ///< empty = any
     CloudSession::SearchFilters m_searched;
     bool m_searchedOnce = false;

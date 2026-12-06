@@ -95,8 +95,9 @@ Other tools:
 
 Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
 `SCC_EDITOR_PAGE=settings` opens the settings page. `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
-ImGui frame (`SCC_EDITOR_SCREENSHOT_FRAME` picks which one). `SCC_EDITOR_GET=n` gets the n-th search
-result. `SAMPLECLOUD_API` points the plugin at a development server.
+ImGui frame (`SCC_EDITOR_SCREENSHOT_FRAME` picks which one). `SCC_EDITOR_SYNTH=<slug>` picks a synth
+in the sidebar (`odin-2`), and `SCC_EDITOR_GET=n` gets the n-th search result. `SAMPLECLOUD_API`
+points the plugin at a development server.
 
 ## Layout
 
