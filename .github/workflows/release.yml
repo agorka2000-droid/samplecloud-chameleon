@@ -1,0 +1,98 @@
+# Builds the Windows CLAP and VST3 of SampleCloud Chameleon. A tag v<version> (the version in
+# CMakeLists.txt) publishes them as a GitHub release; a manual run only keeps them as a workflow
+# artifact.
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(SampleCloudChameleon VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          if (-not $v) { throw "no version in CMakeLists.txt" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "tag $env:GITHUB_REF_NAME does not match the version in CMakeLists.txt ($v)"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSCC_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $name = "SampleCloud-Chameleon-$v-windows-x64"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
+          Copy-Item "build/plugins/CLAP/Release/SampleCloud Chameleon.clap" $dir
+          Copy-Item -Recurse "build/plugins/VST3/SampleCloud Chameleon.vst3" $dir
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, TRADEMARKS.md $dir
+          @"
+          SampleCloud Chameleon $v for Windows x64
+
+          Copy "SampleCloud Chameleon.clap" to %LOCALAPPDATA%\Programs\Common\CLAP
+          (or C:\Program Files\Common Files\CLAP), and the folder "SampleCloud Chameleon.vst3"
+          to C:\Program Files\Common Files\VST3. Then rescan plugins in your DAW.
+
+          More: https://github.com/${{ github.repository }}#readme
+          "@ | Set-Content -Encoding utf8 "$dir/INSTALL.txt"
+          # the license texts of what the binaries are built from (THIRD_PARTY_NOTICES.md)
+          $deps = [ordered]@{
+            'vst3sdk'         = 'build/_deps/vst3sdk-src'
+            'clap-wrapper'    = 'build/_deps/clap-wrapper-src'
+            'clap'            = 'build/_deps/clap-wrapper-build/cpm/clap'
+            'imgui'           = 'build/_deps/imgui-src'
+            'samplecloud-cpp' = 'build/_deps/samplecloud-src'
+            'nlohmann-json'   = 'build/_deps/nlohmann_json-src'
+            'ibm-plex'        = 'resources/fonts'
+          }
+          foreach ($d in $deps.GetEnumerator()) {
+            $f = Get-ChildItem -File -Path $d.Value -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|OFL)' } | Select-Object -First 1
+            if (-not $f) { throw "no license file for $($d.Key) in $($d.Value)" }
+            Copy-Item $f.FullName "$dir/licenses/$($d.Key)-$($f.Name)"
+          }
+          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$name.zip").Hash.ToLower()
+          "$hash  $name.zip" | Set-Content -Encoding ascii "dist/$name.zip.sha256"
+          Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SampleCloud-Chameleon-${{ steps.version.outputs.version }}-windows-x64
+          path: dist/*.zip*
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          @"
+          Windows x64 build of SampleCloud Chameleon $v: a CLAP and a VST3 instrument that loads the synth a [sample.cloud](https://sample.cloud) preset is for and applies the preset.
+
+          - Download the zip, copy ``SampleCloud Chameleon.clap`` to your CLAP folder and ``SampleCloud Chameleon.vst3`` to ``C:\Program Files\Common Files\VST3`` (see ``INSTALL.txt``).
+          - Needs Windows 10 or later, x64, and the synths whose presets you want to use. Browsing and downloading presets needs a free sample.cloud account.
+          - The binaries are not code-signed. ``.sha256`` has the checksum of the zip.
+          - Early version: Windows only, tested with Surge XT and Odin 2.
+          "@ | Set-Content -Encoding utf8 notes.md
+          gh release create "$env:GITHUB_REF_NAME" (Get-ChildItem dist -File).FullName `
+            --title "SampleCloud Chameleon $v" --notes-file notes.md --prerelease

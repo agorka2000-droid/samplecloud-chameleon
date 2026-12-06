@@ -84,6 +84,14 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
 - **Account.** Chameleon signs in with SampleCloud Player's OAuth client and uses the same credential
   store, so signing in to one signs in to both. Downloads go to the same library.
 
+## Download
+
+Windows x64 builds are on the [Releases](https://github.com/agorka2000-droid/samplecloud-chameleon/releases)
+page: a zip with `SampleCloud Chameleon.clap`, `SampleCloud Chameleon.vst3` and the license texts.
+Copy the `.clap` to `%LOCALAPPDATA%\Programs\Common\CLAP` and the `.vst3` folder to
+`C:\Program Files\Common Files\VST3`. The builds are not code-signed. A tag `v<version>` builds and
+publishes them (`.github/workflows/release.yml`).
+
 ## Building
 
 Windows, Visual Studio 2022, CMake 3.21+. The dependencies are fetched at configure time: the VST3
