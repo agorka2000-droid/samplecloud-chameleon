@@ -46,6 +46,13 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
     if (!s.preset.Empty())
         j["preset"] = {{"asset_id", s.preset.assetId}, {"title", s.preset.title}, {"product", s.preset.product}, {"path", s.preset.path}};
     if (!s.applyPresetFile.empty()) j["apply_preset_file"] = s.applyPresetFile;
+    if (!s.params.empty())
+    {
+        // trailing free slots left out
+        size_t n = s.params.size();
+        while (n > 0 && s.params[n - 1] < 0) --n;
+        j["params"] = std::vector<int64_t>(s.params.begin(), s.params.begin() + std::ptrdiff_t(n));
+    }
     const std::string text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     std::vector<uint8_t> out = {'S', 'C', 'C', 'H'};
@@ -88,6 +95,11 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
         out.preset.path = Str(*p, "path");
     }
     out.applyPresetFile = Str(j, "apply_preset_file");
+    if (const auto p = j.find("params"); p != j.end() && p->is_array())
+    {
+        for (const auto& v : *p) out.params.push_back(v.is_number_integer() ? v.get<int64_t>() : -1);
+        if (out.params.empty()) out.params.push_back(-1); // saved with no slot mapped: not the default mapping
+    }
     return true;
 }
 

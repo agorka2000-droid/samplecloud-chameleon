@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 #include <mutex>
 #include <thread>
 
@@ -108,10 +109,27 @@ struct InEvents
     }
 };
 
+/// The plugin's output events: its parameter edits go to sink, the rest is dropped.
 struct OutEvents
 {
+    EditSink* sink = nullptr;
     clap_output_events api{this, &Push};
-    static bool Push(const clap_output_events*, const clap_event_header*) { return true; }
+    static bool Push(const clap_output_events* l, const clap_event_header* h)
+    {
+        auto* self = static_cast<OutEvents*>(l->ctx);
+        if (!self->sink || !h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+        if (h->type == CLAP_EVENT_PARAM_VALUE)
+        {
+            const auto* e = reinterpret_cast<const clap_event_param_value*>(h);
+            self->sink->Push({ParamEdit::Value, e->param_id, e->value});
+        }
+        else if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || h->type == CLAP_EVENT_PARAM_GESTURE_END)
+        {
+            const auto* e = reinterpret_cast<const clap_event_param_gesture*>(h);
+            self->sink->Push({h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ? ParamEdit::Begin : ParamEdit::End, e->param_id, 0.0});
+        }
+        return true;
+    }
 };
 
 struct VectorOStream
@@ -161,6 +179,9 @@ public:
         };
         m_host.request_process = [](const clap_host*) {};
         m_host.request_callback = [](const clap_host* h) { Self(h)->m_callbackRequested = true; };
+        // room for events before the first activation too (FlushParams while inactive)
+        m_eventStore.reserve(4096);
+        m_in.list.reserve(4097);
     }
 
     ~ClapHosted() override
@@ -210,6 +231,11 @@ public:
         m_maxFrames = std::max<uint32_t>(maxFrames, 1);
         AllocateBuffers();
         if (!m_plugin->activate(m_plugin, sampleRate, std::max<uint32_t>(minFrames, 1), m_maxFrames)) return false;
+        // the cookies the audio thread passes back with parameter events: the list cannot change
+        // while the plugin is active
+        m_cookies.clear();
+        if (m_extParams)
+            for (const auto& [id, cookie] : ParamCookies()) m_cookies[id] = cookie;
         m_active = true;
         return true;
     }
@@ -276,6 +302,63 @@ public:
                 }
         }
     }
+
+    // ---- parameters ----
+
+    std::vector<ParamInfo> Params() override
+    {
+        std::vector<ParamInfo> out;
+        if (!m_extParams) return out;
+        const uint32_t n = m_extParams->count(m_plugin);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            clap_param_info info{};
+            if (!m_extParams->get_info(m_plugin, i, &info)) continue;
+            if (!(info.flags & CLAP_PARAM_IS_AUTOMATABLE) || (info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY))) continue;
+            ParamInfo p;
+            p.id = info.id;
+            p.name = info.name;
+            p.min = info.min_value;
+            p.max = info.max_value;
+            p.def = info.default_value;
+            if (info.flags & CLAP_PARAM_IS_STEPPED) p.steps = uint32_t(std::max(0.0, std::round(info.max_value - info.min_value)));
+            out.push_back(std::move(p));
+        }
+        return out;
+    }
+
+    bool GetParamValue(uint32_t id, double& value) override { return m_extParams && m_extParams->get_value(m_plugin, id, &value); }
+
+    bool ParamToText(uint32_t id, double value, std::string& out) override
+    {
+        char buf[256] = {};
+        if (!m_extParams || !m_extParams->value_to_text(m_plugin, id, value, buf, sizeof(buf))) return false;
+        out = buf;
+        return true;
+    }
+
+    bool ParamFromText(uint32_t id, const std::string& text, double& value) override
+    {
+        return m_extParams && m_extParams->text_to_value(m_plugin, id, text.c_str(), &value);
+    }
+
+    void FlushParams(const ParamChange* changes, uint32_t count, EditSink& edits) override
+    {
+        m_flushRequested = false;
+        if (!m_extParams) return;
+        m_eventStore.clear();
+        m_in.list.clear();
+        for (uint32_t i = 0; i < count && m_eventStore.size() < m_eventStore.capacity(); ++i)
+        {
+            m_eventStore.push_back(ParamEvent(changes[i], 0));
+            m_in.list.push_back(&m_eventStore.back().header);
+        }
+        m_out.sink = &edits;
+        m_extParams->flush(m_plugin, &m_in.api, &m_out.api);
+        m_out.sink = nullptr;
+    }
+
+    bool WantsFlush() override { return m_flushRequested; }
 
     // ---- editor ----
 
@@ -380,8 +463,13 @@ public:
             if (m_eventStore.size() == m_eventStore.capacity()) break; // never allocate here
             m_eventStore.push_back(ev);
         }
+        for (uint32_t i = 0; i < b.paramCount && m_eventStore.size() < m_eventStore.capacity(); ++i)
+            if (b.params[i].time < frames) m_eventStore.push_back(ParamEvent(b.params[i], b.params[i].time));
         if (m_transportValid) m_in.list.push_back(&m_transport.header);
         for (auto& ev : m_eventStore) m_in.list.push_back(&ev.header);
+        // notes and parameter changes arrive as two sorted lists: one list, by time
+        std::stable_sort(m_in.list.begin(), m_in.list.end(), [](const clap_event_header* a, const clap_event_header* b) { return a->time < b->time; });
+        m_flushRequested = false;
 
         clap_process p{};
         p.steady_time = m_steadyTime;
@@ -393,7 +481,9 @@ public:
         p.audio_outputs_count = uint32_t(m_outPorts.size());
         p.in_events = &m_in.api;
         p.out_events = &m_out.api;
+        m_out.sink = b.edits;
         const clap_process_status st = m_plugin->process(m_plugin, &p);
+        m_out.sink = nullptr;
         m_steadyTime += frames;
         if (st == CLAP_PROCESS_ERROR || m_outPorts.empty())
         {
@@ -417,7 +507,35 @@ private:
         clap_event_header header;
         clap_event_note note;
         clap_event_midi midi;
+        clap_event_param_value param;
     };
+
+    Event ParamEvent(const ParamChange& c, uint32_t time) const
+    {
+        Event ev{};
+        ev.param.header = {sizeof(clap_event_param_value), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        ev.param.param_id = c.id;
+        const auto cookie = m_cookies.find(c.id);
+        ev.param.cookie = cookie == m_cookies.end() ? nullptr : cookie->second;
+        ev.param.note_id = -1;
+        ev.param.port_index = -1;
+        ev.param.channel = -1;
+        ev.param.key = -1;
+        ev.param.value = c.value;
+        return ev;
+    }
+
+    std::vector<std::pair<clap_id, void*>> ParamCookies() const
+    {
+        std::vector<std::pair<clap_id, void*>> out;
+        const uint32_t n = m_extParams->count(m_plugin);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            clap_param_info info{};
+            if (m_extParams->get_info(m_plugin, i, &info)) out.emplace_back(info.id, info.cookie);
+        }
+        return out;
+    }
 
     struct Timer
     {
@@ -526,9 +644,13 @@ private:
         static const clap_host_note_ports notePorts{
             [](const clap_host*) -> uint32_t { return CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI; },
             [](const clap_host*, uint32_t) {}};
-        static const clap_host_params params{[](const clap_host*, clap_param_rescan_flags) {},
+        static const clap_host_params params{[](const clap_host* host, clap_param_rescan_flags flags) {
+                                                 auto* self = Self(host);
+                                                 if (self->onParamsChanged)
+                                                     self->onParamsChanged((flags & (CLAP_PARAM_RESCAN_ALL | CLAP_PARAM_RESCAN_INFO)) != 0);
+                                             },
                                              [](const clap_host*, clap_id, clap_param_clear_flags) {},
-                                             [](const clap_host*) {}};
+                                             [](const clap_host* host) { Self(host)->m_flushRequested = true; }};
         static const clap_host_state state{[](const clap_host* host) {
             auto* self = Self(host);
             if (self->onStateDirty) self->onStateDirty();
@@ -591,6 +713,8 @@ private:
     bool m_processing = false;
     bool m_guiCreated = false;
     std::atomic<bool> m_callbackRequested{false};
+    std::atomic<bool> m_flushRequested{false};
+    std::unordered_map<clap_id, void*> m_cookies; ///< written while inactive, read by the audio thread
     std::map<clap_id, Timer> m_timers;
     clap_id m_nextTimer = 1;
     std::string m_presetError;

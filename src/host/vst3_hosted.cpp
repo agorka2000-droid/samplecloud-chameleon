@@ -99,15 +99,58 @@ IPtr<MemoryStream> StreamOf(const std::vector<uint8_t>& bytes)
     return s;
 }
 
+// VST3 strings are UTF-16 (String128).
+std::string Utf8(const TChar* s)
+{
+    std::string out;
+    for (size_t i = 0; s && s[i]; ++i)
+    {
+        uint32_t c = uint16_t(s[i]);
+        if (c >= 0xD800 && c < 0xDC00 && s[i + 1] >= 0xDC00 && s[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (uint16_t(s[++i]) - 0xDC00);
+        if (c < 0x80)
+            out += char(c);
+        else if (c < 0x800)
+            out += char(0xC0 | (c >> 6)), out += char(0x80 | (c & 0x3F));
+        else if (c < 0x10000)
+            out += char(0xE0 | (c >> 12)), out += char(0x80 | ((c >> 6) & 0x3F)), out += char(0x80 | (c & 0x3F));
+        else
+            out += char(0xF0 | (c >> 18)), out += char(0x80 | ((c >> 12) & 0x3F)), out += char(0x80 | ((c >> 6) & 0x3F)), out += char(0x80 | (c & 0x3F));
+    }
+    return out;
+}
+
+void Utf16(const std::string& in, String128 out)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < in.size() && o + 2 < 128;)
+    {
+        const auto b = uint8_t(in[i]);
+        uint32_t c = b;
+        int extra = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : 0;
+        if (extra) c = b & (0x3F >> extra);
+        ++i;
+        for (; extra > 0 && i < in.size(); --extra, ++i) c = (c << 6) | (uint8_t(in[i]) & 0x3F);
+        if (c >= 0x10000)
+        {
+            c -= 0x10000;
+            out[o++] = TChar(0xD800 + (c >> 10));
+            out[o++] = TChar(0xDC00 + (c & 0x3FF));
+        }
+        else
+            out[o++] = TChar(c);
+    }
+    out[o] = 0;
+}
+
 class Vst3Hosted;
 
 class ComponentHandler final : public IComponentHandler
 {
 public:
     explicit ComponentHandler(Vst3Hosted& owner) : m_owner(owner) {}
-    tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API beginEdit(ParamID id) override;
     tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override;
-    tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API endEdit(ParamID id) override;
     tresult PLUGIN_API restartComponent(int32 flags) override;
     tresult PLUGIN_API queryInterface(const TUID queryIid, void** obj) override
     {
@@ -310,7 +353,74 @@ public:
         return false;
     }
 
-    void Idle() override {}
+    void Idle() override
+    {
+        // the editor follows what the host automates (a VST3 host sets the controller itself)
+        ParamChange c;
+        while (m_toController.Pop(c))
+            if (m_controller) m_controller->setParamNormalized(c.id, c.value);
+    }
+
+    // ---- parameters ----
+
+    std::vector<ParamInfo> Params() override
+    {
+        std::vector<ParamInfo> out;
+        if (!m_controller) return out;
+        const int32 n = m_controller->getParameterCount();
+        for (int32 i = 0; i < n; ++i)
+        {
+            ParameterInfo info{};
+            if (m_controller->getParameterInfo(i, info) != kResultOk) continue;
+            if (!(info.flags & ParameterInfo::kCanAutomate) || (info.flags & (ParameterInfo::kIsReadOnly | ParameterInfo::kIsHidden))) continue;
+            ParamInfo p;
+            p.id = info.id;
+            p.name = Utf8(info.title);
+            p.def = info.defaultNormalizedValue;
+            p.steps = uint32_t(std::max<int32>(info.stepCount, 0));
+            out.push_back(std::move(p));
+        }
+        return out;
+    }
+
+    bool GetParamValue(uint32_t id, double& value) override
+    {
+        if (!m_controller) return false;
+        value = m_controller->getParamNormalized(id);
+        return true;
+    }
+
+    bool ParamToText(uint32_t id, double value, std::string& out) override
+    {
+        String128 text{};
+        if (!m_controller || m_controller->getParamStringByValue(id, value, text) != kResultOk) return false;
+        out = Utf8(text);
+        return true;
+    }
+
+    bool ParamFromText(uint32_t id, const std::string& textIn, double& value) override
+    {
+        String128 text{};
+        Utf16(textIn, text);
+        ParamValue v = 0;
+        if (!m_controller || m_controller->getParamValueByString(id, text, v) != kResultOk) return false;
+        value = v;
+        return true;
+    }
+
+    void FlushParams(const ParamChange* changes, uint32_t count, EditSink& edits) override
+    {
+        // the processor gets them with its next block, the editor on the main thread
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            m_flushChanges.Push(changes[i]);
+            m_toController.Push(changes[i]);
+        }
+        ParamEdit e;
+        while (m_uiEdits.Pop(e)) edits.Push(e);
+    }
+
+    bool WantsFlush() override { return !m_uiEdits.Empty(); }
 
     // ---- editor ----
 
@@ -405,6 +515,14 @@ public:
         m_inParams.clearQueue();
         m_outParams.clearQueue();
         m_guiChanges.transferChangesTo(m_inParams);
+        for (ParamChange c; m_flushChanges.Pop(c);) AddParam(c.id, 0, c.value);
+        for (uint32_t i = 0; i < b.paramCount; ++i)
+        {
+            const ParamChange& c = b.params[i];
+            if (c.time >= frames) continue;
+            AddParam(c.id, c.time, c.value);
+            m_toController.Push(c);
+        }
         for (uint32_t i = 0; i < b.eventCount; ++i) AddMidi(b.events[i], frames);
 
         ProcessContext ctx{};
@@ -435,6 +553,19 @@ public:
             Silence(b);
             return;
         }
+        if (b.edits)
+        {
+            // what the editor did, then values the processor itself reports (the last point of each)
+            for (ParamEdit e; m_uiEdits.Pop(e);) b.edits->Push(e);
+            for (int32 i = 0; i < m_outParams.getParameterCount(); ++i)
+            {
+                IParamValueQueue* q = m_outParams.getParameterData(i);
+                ParamValue v = 0;
+                int32 offset = 0;
+                if (q && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, offset, v) == kResultOk)
+                    b.edits->Push({ParamEdit::Value, q->getParameterId(), v});
+            }
+        }
         const AudioBusBuffers& out = m_data.outputs[0];
         for (int c = 0; c < 2; ++c)
         {
@@ -453,13 +584,17 @@ public:
     void OnPerformEdit(ParamID id, ParamValue value)
     {
         m_guiChanges.addChange(id, value, 0);
+        m_uiEdits.Push({ParamEdit::Value, id, value});
         if (onStateDirty) onStateDirty();
     }
+
+    void OnGesture(ParamID id, bool begin) { m_uiEdits.Push({begin ? ParamEdit::Begin : ParamEdit::End, id, 0.0}); }
 
     void OnRestart(int32 flags)
     {
         if ((flags & (kLatencyChanged | kIoChanged | kReloadComponent)) && onRestartRequested) onRestartRequested();
         if ((flags & kParamValuesChanged) && onStateDirty) onStateDirty();
+        if ((flags & (kParamValuesChanged | kParamTitlesChanged)) && onParamsChanged) onParamsChanged((flags & kParamTitlesChanged) != 0);
     }
 
     void OnResizeView(IPlugView* view, ViewRect* r)
@@ -575,8 +710,23 @@ private:
     std::unique_ptr<EventList> m_events;
     ParameterChanges m_inParams, m_outParams;
     ParameterChangeTransfer m_guiChanges;
+    SpscQueue<ParamEdit, 4096> m_uiEdits;        ///< editor thread -> Process / FlushParams
+    SpscQueue<ParamChange, 4096> m_flushChanges; ///< FlushParams -> the next Process
+    SpscQueue<ParamChange, 4096> m_toController; ///< Process / FlushParams -> Idle
     std::array<std::array<ParamID, 130>, 16> m_midiMap{};
 };
+
+tresult PLUGIN_API ComponentHandler::beginEdit(ParamID id)
+{
+    m_owner.OnGesture(id, true);
+    return kResultOk;
+}
+
+tresult PLUGIN_API ComponentHandler::endEdit(ParamID id)
+{
+    m_owner.OnGesture(id, false);
+    return kResultOk;
+}
 
 tresult PLUGIN_API ComponentHandler::performEdit(ParamID id, ParamValue value)
 {

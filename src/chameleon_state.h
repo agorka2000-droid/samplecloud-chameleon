@@ -4,7 +4,7 @@
 //
 // Layout: "SCCH", u32 version, u32 JSON size, JSON (UTF-8), u32 blob size, blob; integers little
 // endian. JSON: {"plugin": {format, id, name, vendor, version, path}, "preset": {asset_id, title,
-// product, path}}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
+// product, path}, "params": [the hosted parameter id of each slot, or -1]}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
 // plugin is loaded instead of a blob.
 
 #include "host/hosted_plugin.h"
@@ -32,6 +32,7 @@ struct ChameleonState
     PresetInfo preset;
     std::string applyPresetFile;
     std::vector<uint8_t> blob; ///< the hosted plugin's state (HostedPlugin::SaveState)
+    std::vector<int64_t> params; ///< slot -> hosted parameter id, -1 for a free slot; empty: not saved
 };
 
 std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s);

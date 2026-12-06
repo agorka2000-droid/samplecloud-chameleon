@@ -46,10 +46,24 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
 - **Audio.** The synth runs in process. Notes, MIDI and the transport go through as MIDI 1.0 events,
   and the synth's stereo output is Chameleon's output. The synth is swapped on the main thread
   under a mutex that the audio thread only try-locks: a swap costs one silent block, never a wait.
-  Chameleon reports the synth's latency (and asks for a restart when it changes). It does not
-  forward the synth's parameters to the DAW yet.
+  Chameleon reports the synth's latency (and asks for a restart when it changes).
+- **Parameters and automation.** A DAW reads a plugin's parameter list once (VST3 fixes it when the
+  plugin loads), but the synth inside Chameleon changes. So Chameleon always shows 256 parameters,
+  "slots", and maps each one to a parameter of the hosted synth:
+  - When a synth loads, its first 128 automatable parameters take slots 1–128; the rest show as
+    "Unassigned N".
+  - Touching a knob in the synth's editor that has no slot yet gives it the first free one, and
+    the status line says which.
+  - When the synth or a preset changes, only the slot names and values change: CLAP `rescan`
+    with INFO and VALUES, VST3 `kParamTitlesChanged` through clap-wrapper.
+  - Automation from the DAW goes to the synth at the sample it is set for, and the synth's editor
+    follows it.
+  - Knobs turned in the synth's editor go back to the DAW as edits with gestures, so the DAW can
+    record them.
+  - The slot mapping is saved with the project, so automation keeps reaching the same synth
+    parameter.
 - **Project state** (`chameleon_state.h`): `"SCCH"`, version, JSON
-  `{plugin: {format, id, name, vendor, version, path}, preset: {asset_id, title, product, path}}`,
+  `{plugin: {format, id, name, vendor, version, path}, preset: {asset_id, title, product, path}, params: [synth parameter id per slot, -1 for a free slot]}`,
   then the synth's own state. When a project names a synth that is not installed (or does not
   load), Chameleon stays silent, says so in the bar, and **saves that state back unchanged**, so
   the project is not lost on a machine without the synth.
@@ -83,6 +97,9 @@ build\Release\scc-test-host.exe "build\plugins\CLAP\Release\SampleCloud Chameleo
 # the editor for 10 s, with a picture of the whole window
 build\Release\scc-test-host.exe "build\plugins\CLAP\Release\SampleCloud Chameleon.clap" --load surge.state --gui 10 --window-shot window.bmp
 ```
+
+`--params` lists the slots. `--set-param <slot> <0..1>` sends one slot a value with the first notes,
+then reads it back through the synth after the render.
 
 `ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed.
 
@@ -118,7 +135,8 @@ points the plugin at a development server.
   editor window and the scanner's child process exist for Windows only. AU hosting comes later.
 - Hosted synths run in Chameleon's process. The scan is protected; loading a synth that crashes
   takes the DAW down, as it would without Chameleon.
-- The synth's parameters are not exposed to the DAW (no automation through Chameleon yet).
+- Slots are continuous 0–1 parameters with a default of 0: a DAW cannot know a synth's steps or
+  defaults when it reads the list. The text shown for a value is the synth's own.
 - One stereo output, no audio input (instruments only); effects are listed but not offered.
 - The catalog has the factory presets of Surge XT, Odin 2, Six Sines and Monique, with audio
   previews. Other synths are matched by their ids but have no presets in the catalog yet.

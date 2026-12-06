@@ -3,10 +3,13 @@
 // It loads the Chameleon .clap, gives it a project state (a hosted plugin and a preset file to
 // apply, or a state saved before), plays a chord and writes a WAV, and can save the state again.
 // --gui shows the editor for a while (SCC_EDITOR_SCREENSHOT=file.bmp saves a frame of it).
+// --params lists Chameleon's parameters (the slots mapped to the synth's); --set-param sends one
+// slot a value with the first notes and reads it back after the render, through the synth.
 //
 //   scc-test-host <Chameleon.clap> [--plugin <clap|vst3> <id> <module path>] [--preset <file>]
 //                 [--load <state file>] [--save <state file>] [--out <wav>] [--seconds <s>]
 //                 [--gui <seconds>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
+//                 [--params] [--set-param <slot> <0..1>]
 //
 // Exit code 0 when the render is not silent (or with no --out), 1 when it is, 2 on errors.
 
@@ -70,6 +73,11 @@ const clap_host_gui kHostGui = {
     [](const clap_host*) { return false; },
     [](const clap_host*, bool) {},
 };
+std::atomic<int> g_rescans{0};
+std::atomic<int> g_flushRequests{0};
+const clap_host_params kHostParams = {[](const clap_host*, clap_param_rescan_flags) { ++g_rescans; },
+                                      [](const clap_host*, clap_id, clap_param_clear_flags) {},
+                                      [](const clap_host*) { ++g_flushRequests; }};
 const clap_host_log kHostLog = {[](const clap_host*, clap_log_severity s, const char* msg) { std::fprintf(stderr, "[log %d] %s\n", int(s), msg); }};
 
 const void* HostGetExtension(const clap_host*, const char* id)
@@ -78,6 +86,7 @@ const void* HostGetExtension(const clap_host*, const char* id)
     if (!std::strcmp(id, CLAP_EXT_STATE)) return &kHostState;
     if (!std::strcmp(id, CLAP_EXT_GUI)) return &kHostGui;
     if (!std::strcmp(id, CLAP_EXT_LOG)) return &kHostLog;
+    if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kHostParams;
     return nullptr;
 }
 
@@ -126,11 +135,54 @@ struct InStream
 struct Events
 {
     std::vector<clap_event_note> notes;
-    clap_input_events in{this, [](const clap_input_events* l) { return uint32_t(static_cast<const Events*>(l->ctx)->notes.size()); },
-                         [](const clap_input_events* l, uint32_t i) {
-                             return &static_cast<const Events*>(l->ctx)->notes[i].header;
+    std::vector<clap_event_param_value> params; ///< after the notes, all at time 0
+    clap_input_events in{this,
+                         [](const clap_input_events* l) {
+                             auto* self = static_cast<const Events*>(l->ctx);
+                             return uint32_t(self->notes.size() + self->params.size());
+                         },
+                         [](const clap_input_events* l, uint32_t i) -> const clap_event_header* {
+                             auto* self = static_cast<const Events*>(l->ctx);
+                             if (i < self->notes.size()) return &self->notes[i].header;
+                             return &self->params[i - self->notes.size()].header;
                          }};
 };
+
+clap_event_param_value ParamValue(clap_id id, double value)
+{
+    clap_event_param_value e{};
+    e.header = {sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+    e.param_id = id;
+    e.note_id = -1;
+    e.port_index = -1;
+    e.channel = -1;
+    e.key = -1;
+    e.value = value;
+    return e;
+}
+
+/// Chameleon's parameters: how many slots are mapped, the first ones, and the given one.
+void ListParams(const clap_plugin* plugin, const clap_plugin_params* params, int show)
+{
+    const uint32_t n = params->count(plugin);
+    int mapped = 0;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        clap_param_info info{};
+        params->get_info(plugin, i, &info);
+        const bool free = std::strncmp(info.name, "Unassigned", 10) == 0;
+        if (!free) ++mapped;
+        if (int(i) < show)
+        {
+            double v = 0;
+            params->get_value(plugin, info.id, &v);
+            char text[128] = {};
+            params->value_to_text(plugin, info.id, v, text, sizeof(text));
+            std::printf("  param %u \"%s\" = %.4f (%s)\n", info.id, info.name, v, text);
+        }
+    }
+    std::printf("params: %u slots, %d mapped\n", n, mapped);
+}
 
 clap_event_note Note(uint16_t type, int key, double velocity)
 {
@@ -274,6 +326,9 @@ int main(int argc, char** argv)
         return 2;
     }
     std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot;
+    bool listParams = false;
+    int setSlot = -1;
+    double setValue = 0.0;
     double seconds = 3.0, guiSeconds = 0.0;
     int rate = 48000;
     uint32_t block = 256;
@@ -296,6 +351,12 @@ int main(int argc, char** argv)
         else if (a == "--window-shot") windowShot = next();
         else if (a == "--rate") rate = std::atoi(next().c_str());
         else if (a == "--block") block = uint32_t(std::atoi(next().c_str()));
+        else if (a == "--params") listParams = true;
+        else if (a == "--set-param")
+        {
+            setSlot = std::atoi(next().c_str());
+            setValue = std::atof(next().c_str());
+        }
         else
         {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
@@ -335,6 +396,7 @@ int main(int argc, char** argv)
     std::printf("loaded %s %s\n", desc->name, desc->version);
     auto* state = static_cast<const clap_plugin_state*>(plugin->get_extension(plugin, CLAP_EXT_STATE));
     auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+    auto* params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
 
     // the project state to start from
     std::vector<uint8_t> startState;
@@ -361,6 +423,16 @@ int main(int argc, char** argv)
         }
         std::printf("state loaded (%zu bytes) in %.0f ms\n", startState.size(),
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    if (listParams || setSlot >= 0)
+    {
+        if (!params)
+        {
+            std::fprintf(stderr, "no params extension\n");
+            return 2;
+        }
+        std::printf("rescans so far: %d\n", g_rescans.load());
+        ListParams(plugin, params, listParams ? 5 : 0);
     }
 
     int code = 0;
@@ -402,9 +474,11 @@ int main(int argc, char** argv)
         for (uint64_t pos = 0; pos < total; pos += block)
         {
             events.notes.clear();
+            events.params.clear();
             if (!on)
             {
                 for (int k : keys) events.notes.push_back(Note(CLAP_EVENT_NOTE_ON, k, 0.8));
+                if (setSlot >= 0) events.params.push_back(ParamValue(clap_id(setSlot), setValue));
                 on = true;
             }
             else if (!off && pos >= offAt)
@@ -434,6 +508,19 @@ int main(int argc, char** argv)
         if (!WriteWav(outFile, wav, rate)) std::fprintf(stderr, "cannot write %s\n", outFile.c_str());
         code = peak > 1e-4 ? 0 : 1;
         plugin->deactivate(plugin);
+        if (setSlot >= 0 && params)
+        {
+            PumpFor(plugin, 0.1); // a VST3 synth's editor side takes the value on the main thread
+            double v = -1;
+            params->get_value(plugin, clap_id(setSlot), &v);
+            char text[128] = {};
+            params->value_to_text(plugin, clap_id(setSlot), v, text, sizeof(text));
+            clap_param_info info{};
+            params->get_info(plugin, uint32_t(setSlot), &info);
+            const bool ok = std::fabs(v - setValue) < 0.02;
+            std::printf("param %d \"%s\": sent %.4f, reads %.4f (%s)%s\n", setSlot, info.name, setValue, v, text, ok ? "" : " MISMATCH");
+            if (!ok) code = 2;
+        }
     }
 
 #ifdef _WIN32

@@ -182,6 +182,10 @@ if(SCC_BUILD_TESTS AND WIN32)
         add_test(NAME surge_clap_restore COMMAND scc-test-host ${SCC_CLAP}
             --load "${SCC_OUT}/surge_clap.state" --out "${SCC_OUT}/surge_clap_restored.wav")
         set_tests_properties(surge_clap_restore PROPERTIES DEPENDS surge_clap_preset)
+        # a slot of Chameleon reaches the synth's parameter, and the mapping comes back with the state
+        add_test(NAME surge_clap_params COMMAND scc-test-host ${SCC_CLAP}
+            --load "${SCC_OUT}/surge_clap.state" --params --set-param 3 0.25 --out "${SCC_OUT}/surge_clap_params.wav")
+        set_tests_properties(surge_clap_params PROPERTIES DEPENDS surge_clap_preset)
     endif()
     if(SCC_ODIN_VST3)
         add_test(NAME odin_vst3_init COMMAND scc-test-host ${SCC_CLAP}
@@ -190,5 +194,8 @@ if(SCC_BUILD_TESTS AND WIN32)
         add_test(NAME odin_vst3_restore COMMAND scc-test-host ${SCC_CLAP}
             --load "${SCC_OUT}/odin_vst3.state" --out "${SCC_OUT}/odin_vst3_restored.wav")
         set_tests_properties(odin_vst3_restore PROPERTIES DEPENDS odin_vst3_init)
+        add_test(NAME odin_vst3_params COMMAND scc-test-host ${SCC_CLAP}
+            --load "${SCC_OUT}/odin_vst3.state" --params --set-param 10 0.7 --out "${SCC_OUT}/odin_vst3_params.wav")
+        set_tests_properties(odin_vst3_params PROPERTIES DEPENDS odin_vst3_init)
     endif()
 endif()

@@ -92,6 +92,20 @@ struct ChameleonCallbacks
 
     static uint32_t latency_get(const clap_plugin* p) { return ChameleonPlugin::From(p)->LatencyGet(); }
 
+    // params: the slots
+    static uint32_t params_count(const clap_plugin*) { return ChameleonPlugin::kSlots; }
+    static bool params_get_info(const clap_plugin* p, uint32_t index, clap_param_info* info) { return ChameleonPlugin::From(p)->ParamsGetInfo(index, info); }
+    static bool params_get_value(const clap_plugin* p, clap_id id, double* value) { return ChameleonPlugin::From(p)->ParamsGetValue(id, value); }
+    static bool params_value_to_text(const clap_plugin* p, clap_id id, double value, char* out, uint32_t size)
+    {
+        return ChameleonPlugin::From(p)->ParamsValueToText(id, value, out, size);
+    }
+    static bool params_text_to_value(const clap_plugin* p, clap_id id, const char* text, double* value)
+    {
+        return ChameleonPlugin::From(p)->ParamsTextToValue(id, text, value);
+    }
+    static void params_flush(const clap_plugin* p, const clap_input_events* in, const clap_output_events* out) { ChameleonPlugin::From(p)->ParamsFlush(in, out); }
+
     // gui
     static bool gui_is_api_supported(const clap_plugin*, const char* api, bool isFloating)
     {
@@ -134,6 +148,9 @@ const clap_plugin_audio_ports kAudioPorts = {ChameleonCallbacks::audio_ports_cou
 const clap_plugin_note_ports kNotePorts = {ChameleonCallbacks::note_ports_count, ChameleonCallbacks::note_ports_get};
 const clap_plugin_state kState = {ChameleonCallbacks::state_save, ChameleonCallbacks::state_load};
 const clap_plugin_latency kLatency = {ChameleonCallbacks::latency_get};
+const clap_plugin_params kParams = {ChameleonCallbacks::params_count,         ChameleonCallbacks::params_get_info,
+                                    ChameleonCallbacks::params_get_value,     ChameleonCallbacks::params_value_to_text,
+                                    ChameleonCallbacks::params_text_to_value, ChameleonCallbacks::params_flush};
 const clap_plugin_gui kGui = {ChameleonCallbacks::gui_is_api_supported,
                               ChameleonCallbacks::gui_get_preferred_api,
                               ChameleonCallbacks::gui_create,
@@ -178,11 +195,14 @@ ChameleonPlugin::ChameleonPlugin(const clap_host* host) : m_host(host)
     m_plugin.get_extension = ChameleonCallbacks::get_extension;
     m_plugin.on_main_thread = ChameleonCallbacks::on_main_thread;
     m_events.reserve(kMaxEvents);
+    m_paramChanges.reserve(kMaxEvents);
+    m_editStore.resize(kMaxEvents);
 }
 
 ChameleonPlugin::~ChameleonPlugin()
 {
     platform::StopTimer(m_idleTimer);
+    m_hostParams = nullptr; // no rescans of a plugin the host is destroying
     CloseHostedEditor();
     m_editor.reset();
     UnloadHosted();
@@ -197,6 +217,7 @@ bool ChameleonPlugin::Init()
         m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
         m_hostLatency = static_cast<const clap_host_latency*>(m_host->get_extension(m_host, CLAP_EXT_LATENCY));
         m_hostGui = static_cast<const clap_host_gui*>(m_host->get_extension(m_host, CLAP_EXT_GUI));
+        m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
     }
     ++g_instances;
     m_idleTimer = platform::StartTimer(kIdleMs, [this] { Idle(); });
@@ -219,6 +240,7 @@ const void* ChameleonPlugin::GetExtension(const char* id)
     if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &kNotePorts;
     if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
     if (!std::strcmp(id, CLAP_EXT_LATENCY)) return &kLatency;
+    if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
     if (!std::strcmp(id, CLAP_EXT_GUI) && EditorWindow::PlatformApi()) return &kGui;
     return nullptr;
 }
@@ -377,6 +399,11 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
         default: break;
         }
     }
+    CollectParamChanges(in, frames);
+    block.params = m_paramChanges.data();
+    block.paramCount = uint32_t(m_paramChanges.size());
+    host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
+    block.edits = &edits;
     std::stable_sort(m_events.begin(), m_events.end(), [](const host::MidiEvent& a, const host::MidiEvent& b) { return a.time < b.time; });
     block.events = m_events.data();
     block.eventCount = uint32_t(m_events.size());
@@ -391,8 +418,216 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     m_samplePos += frames;
 
     m_live->Process(block);
+    EmitEdits(edits, pr->out_events);
     if (pr->audio_outputs_count > 0) pr->audio_outputs[0].constant_mask = 0;
     return CLAP_PROCESS_CONTINUE;
+}
+
+// =====================================================================================
+// Parameters: the slots
+// =====================================================================================
+
+double ChameleonPlugin::ToSlot(const Slot& s, double plain)
+{
+    if (s.max <= s.min) return 0.0;
+    return std::clamp((plain - s.min) / (s.max - s.min), 0.0, 1.0);
+}
+
+double ChameleonPlugin::FromSlot(const Slot& s, double normalized)
+{
+    const double v = std::clamp(normalized, 0.0, 1.0);
+    if (s.steps > 0) return s.min + std::round(v * s.steps) * (s.max - s.min) / s.steps;
+    return s.min + v * (s.max - s.min);
+}
+
+void ChameleonPlugin::CollectParamChanges(const clap_input_events* in, uint32_t frames)
+{
+    m_paramChanges.clear();
+    const uint32_t n = in ? in->size(in) : 0;
+    for (uint32_t i = 0; i < n && m_paramChanges.size() < m_paramChanges.capacity(); ++i)
+    {
+        const clap_event_header* h = in->get(in, i);
+        if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) continue;
+        const auto* ev = reinterpret_cast<const clap_event_param_value*>(h);
+        if (ev->param_id >= kSlots) continue;
+        const Slot& slot = m_slots[ev->param_id];
+        if (!slot.mapped) continue;
+        m_paramChanges.push_back({frames ? std::min(h->time, frames - 1) : 0, slot.id, FromSlot(slot, ev->value)});
+    }
+    std::stable_sort(m_paramChanges.begin(), m_paramChanges.end(), [](const host::ParamChange& a, const host::ParamChange& b) { return a.time < b.time; });
+}
+
+void ChameleonPlugin::EmitEdits(const host::EditSink& edits, const clap_output_events* out)
+{
+    for (uint32_t i = 0; i < edits.count; ++i)
+    {
+        const host::ParamEdit& e = edits.data[i];
+        uint32_t slot = kSlots;
+        for (uint32_t s = 0; s < kSlots; ++s)
+            if (m_slots[s].mapped && m_slots[s].id == e.id)
+            {
+                slot = s;
+                break;
+            }
+        if (slot == kSlots)
+        {
+            // a knob with no slot yet: the main thread gives it one, later edits reach the host
+            if (e.kind != host::ParamEdit::End && e.id != m_lastTouched && m_touched.Push(e.id)) m_lastTouched = e.id;
+            continue;
+        }
+        if (!out) continue;
+        if (e.kind == host::ParamEdit::Value)
+        {
+            clap_event_param_value ev{};
+            ev.header = {sizeof(ev), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+            ev.param_id = slot;
+            ev.note_id = -1;
+            ev.port_index = -1;
+            ev.channel = -1;
+            ev.key = -1;
+            ev.value = ToSlot(m_slots[slot], e.value);
+            out->try_push(out, &ev.header);
+        }
+        else
+        {
+            clap_event_param_gesture ev{};
+            ev.header = {sizeof(ev), 0, CLAP_CORE_EVENT_SPACE_ID,
+                         uint16_t(e.kind == host::ParamEdit::Begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END), 0};
+            ev.param_id = slot;
+            out->try_push(out, &ev.header);
+        }
+    }
+}
+
+void ChameleonPlugin::ParamsFlush(const clap_input_events* in, const clap_output_events* out)
+{
+    // main thread while inactive, else the audio thread; never during Process
+    std::unique_lock<std::mutex> lock(m_audioMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !m_live) return;
+    CollectParamChanges(in, 1);
+    host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
+    m_live->FlushParams(m_paramChanges.data(), uint32_t(m_paramChanges.size()), edits);
+    EmitEdits(edits, out);
+}
+
+bool ChameleonPlugin::ParamsGetInfo(uint32_t index, clap_param_info* info)
+{
+    if (index >= kSlots) return false;
+    *info = {};
+    info->id = index;
+    info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+    info->min_value = 0.0;
+    info->max_value = 1.0;
+    info->default_value = 0.0;
+    const Slot& slot = m_slots[index];
+    const auto found = slot.mapped ? m_paramIndex.find(slot.id) : m_paramIndex.end();
+    if (found != m_paramIndex.end())
+        std::snprintf(info->name, sizeof(info->name), "%s", m_params[found->second].name.c_str());
+    else
+        std::snprintf(info->name, sizeof(info->name), "Unassigned %u", index + 1);
+    return true;
+}
+
+bool ChameleonPlugin::ParamsGetValue(clap_id id, double* value)
+{
+    *value = 0.0;
+    if (id >= kSlots) return false;
+    const Slot& slot = m_slots[id];
+    double plain = 0.0;
+    if (slot.mapped && m_hosted && m_hosted->GetParamValue(slot.id, plain)) *value = ToSlot(slot, plain);
+    return true;
+}
+
+bool ChameleonPlugin::ParamsValueToText(clap_id id, double value, char* out, uint32_t size)
+{
+    if (id >= kSlots || !size) return false;
+    const Slot& slot = m_slots[id];
+    std::string text;
+    if (!slot.mapped || !m_hosted)
+        text = "-";
+    else if (!m_hosted->ParamToText(slot.id, FromSlot(slot, value), text))
+    {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.3f", FromSlot(slot, value));
+        text = buf;
+    }
+    std::snprintf(out, size, "%s", text.c_str());
+    return true;
+}
+
+bool ChameleonPlugin::ParamsTextToValue(clap_id id, const char* text, double* value)
+{
+    if (id >= kSlots || !text) return false;
+    const Slot& slot = m_slots[id];
+    double plain = 0.0;
+    if (!slot.mapped || !m_hosted || !m_hosted->ParamFromText(slot.id, text, plain)) return false;
+    *value = ToSlot(slot, plain);
+    return true;
+}
+
+void ChameleonPlugin::Rescan(clap_param_rescan_flags flags)
+{
+    if (m_hostParams) m_hostParams->rescan(m_host, flags);
+}
+
+void ChameleonPlugin::MapParams(const std::vector<int64_t>* saved)
+{
+    m_params = m_hosted ? m_hosted->Params() : std::vector<host::ParamInfo>{};
+    m_paramIndex.clear();
+    for (size_t i = 0; i < m_params.size(); ++i) m_paramIndex.emplace(m_params[i].id, i);
+    auto slotFor = [](const host::ParamInfo& p) { return Slot{true, p.id, p.min, p.max, p.steps}; };
+    std::array<Slot, kSlots> next{};
+    if (saved)
+    {
+        for (size_t s = 0; s < std::min<size_t>(kSlots, saved->size()); ++s)
+        {
+            const int64_t id = (*saved)[s];
+            const auto found = id >= 0 ? m_paramIndex.find(uint32_t(id)) : m_paramIndex.end();
+            if (found != m_paramIndex.end()) next[s] = slotFor(m_params[found->second]);
+        }
+    }
+    else
+        for (size_t s = 0; s < std::min<size_t>(kDefaultSlots, m_params.size()); ++s) next[s] = slotFor(m_params[s]);
+    {
+        std::lock_guard<std::mutex> lock(m_audioMutex);
+        m_slots = next;
+    }
+    Rescan(CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+}
+
+std::vector<int64_t> ChameleonPlugin::SlotMap() const
+{
+    std::vector<int64_t> out(kSlots, -1);
+    for (uint32_t s = 0; s < kSlots; ++s)
+        if (m_slots[s].mapped) out[s] = m_slots[s].id;
+    return out;
+}
+
+uint32_t ChameleonPlugin::MappedSlots() const
+{
+    return uint32_t(std::count_if(m_slots.begin(), m_slots.end(), [](const Slot& s) { return s.mapped; }));
+}
+
+void ChameleonPlugin::AssignTouched(uint32_t id)
+{
+    const auto found = m_paramIndex.find(id);
+    if (found == m_paramIndex.end()) return; // not automatable
+    for (const Slot& s : m_slots)
+        if (s.mapped && s.id == id) return;
+    const auto free = std::find_if(m_slots.begin(), m_slots.end(), [](const Slot& s) { return !s.mapped; });
+    if (free == m_slots.end())
+    {
+        SetStatus("All " + std::to_string(kSlots) + " automation slots are taken", true);
+        return;
+    }
+    const host::ParamInfo& p = m_params[found->second];
+    {
+        std::lock_guard<std::mutex> lock(m_audioMutex);
+        *free = Slot{true, p.id, p.min, p.max, p.steps};
+    }
+    Rescan(CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
+    SetStatus(p.name + " can be automated now (parameter " + std::to_string(free - m_slots.begin() + 1) + ")", false);
+    MarkDirty();
 }
 
 // =====================================================================================
@@ -403,6 +638,7 @@ void ChameleonPlugin::WireCallbacks(host::HostedPlugin& p)
 {
     p.onStateDirty = [this] { m_dirtyFromHosted = true; };
     p.onRestartRequested = [this] { m_restartFromHosted = true; };
+    p.onParamsChanged = [this](bool listChanged) { m_hostedParamsChanged.fetch_or(listChanged ? 2 : 1); };
     p.onEditorResize = [this](uint32_t w, uint32_t h) {
         // main thread (CLAP gui.request_resize, VST3 IPlugFrame::resizeView)
         m_hostedWidth = w;
@@ -431,7 +667,9 @@ bool ChameleonPlugin::LoadHosted(const host::PluginDesc& desc, std::string& erro
     m_missing = {};
     m_missingReason.clear();
     m_preset = {};
-    SetStatus("Loaded " + desc.name + " (" + (desc.format == host::Format::Clap ? "CLAP" : "VST3") + ")", false);
+    SetStatus("Loaded " + desc.name + " (" + (desc.format == host::Format::Clap ? "CLAP" : "VST3") + "), " + std::to_string(MappedSlots()) +
+                  " of its parameters can be automated; touch a knob in its editor to add one",
+              false);
     MarkDirty();
     return true;
 }
@@ -459,6 +697,7 @@ void ChameleonPlugin::Swap(std::unique_ptr<host::HostedPlugin> next)
         old.reset();
     }
     m_hostedWidth = m_hostedHeight = 0;
+    MapParams(nullptr);
     if (m_editor) OpenHostedEditor();
     CheckLatency();
 }
@@ -498,6 +737,7 @@ bool ChameleonPlugin::ApplyPreset(const PresetInfo& preset, std::string& error)
     }
     m_preset = preset;
     SetStatus(preset.title + " applied", false);
+    Rescan(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
     MarkDirty();
     return true;
 }
@@ -507,6 +747,19 @@ void ChameleonPlugin::Idle()
     if (m_hosted) m_hosted->Idle();
     if (m_restartFromHosted.exchange(false)) RestartHosted();
     if (m_dirtyFromHosted.exchange(false)) MarkDirty();
+    if (const int changed = m_hostedParamsChanged.exchange(0))
+    {
+        if (changed & 2)
+        {
+            const auto keep = SlotMap(); // the same parameters where they still exist
+            MapParams(&keep);
+        }
+        else
+            Rescan(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+    }
+    for (uint32_t id; m_touched.Pop(id);) AssignTouched(id);
+    // the synth's own edits outside process (its editor while the host is stopped): ask for a flush
+    if (m_hosted && m_hostParams && m_hosted->WantsFlush()) m_hostParams->request_flush(m_host);
     if (!m_cloud) return;
     auto load = m_cloud->TakeLoad();
     if (!load) return;
@@ -554,6 +807,7 @@ bool ChameleonPlugin::StateSave(const clap_ostream* stream)
         s.hasPlugin = true;
         s.plugin = m_hosted->Desc();
         s.preset = m_preset;
+        s.params = SlotMap();
         if (!m_hosted->SaveState(s.blob)) s.blob.clear();
         bytes = SerializeChameleonState(s);
     }
@@ -627,6 +881,7 @@ bool ChameleonPlugin::StateLoad(const clap_istream* stream)
     m_missingReason.clear();
     m_preset = s.preset;
     if (!s.blob.empty() && !m_hosted->LoadState(s.blob)) SetStatus(desc.name + " did not take its saved state", true);
+    MapParams(s.params.empty() ? nullptr : &s.params);
     if (!s.applyPresetFile.empty())
     {
         PresetInfo p = s.preset;

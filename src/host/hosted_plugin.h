@@ -5,6 +5,7 @@
 // thread section runs on whatever thread calls it, one call at a time, never at the same time as
 // Activate / Deactivate.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -44,6 +45,80 @@ struct MidiEvent
     uint8_t data[3] = {0, 0, 0};
 };
 
+/// One automatable parameter of a plugin. Values are the plugin's plain values (VST3: normalized).
+struct ParamInfo
+{
+    uint32_t id = 0; ///< CLAP param id, or VST3 ParamID
+    std::string name;
+    double min = 0.0, max = 1.0, def = 0.0;
+    uint32_t steps = 0; ///< 0: continuous; else how many steps lie between min and max
+};
+
+/// A parameter value for the plugin at a frame of the block.
+struct ParamChange
+{
+    uint32_t time = 0;
+    uint32_t id = 0;
+    double value = 0.0;
+};
+
+/// What the plugin did to one of its parameters by itself: a knob in its editor, its own modulation
+/// of a parameter it reports. Begin / End bracket a gesture (the mouse down on a knob).
+struct ParamEdit
+{
+    enum Kind : uint8_t
+    {
+        Begin,
+        Value,
+        End,
+    };
+    Kind kind = Value;
+    uint32_t id = 0;
+    double value = 0.0;
+};
+
+/// Where Process and FlushParams put the plugin's edits: fixed room, never allocates.
+struct EditSink
+{
+    ParamEdit* data = nullptr;
+    uint32_t capacity = 0;
+    uint32_t count = 0;
+    void Push(const ParamEdit& e)
+    {
+        if (count < capacity) data[count++] = e;
+    }
+};
+
+/// Single producer, single consumer queue of fixed size: hands values between the main thread and
+/// the audio thread without locks. Push drops the value when full.
+template <class T, size_t N>
+class SpscQueue
+{
+public:
+    bool Push(const T& v)
+    {
+        const size_t w = m_write.load(std::memory_order_relaxed);
+        const size_t next = (w + 1) % N;
+        if (next == m_read.load(std::memory_order_acquire)) return false;
+        m_items[w] = v;
+        m_write.store(next, std::memory_order_release);
+        return true;
+    }
+    bool Pop(T& out)
+    {
+        const size_t r = m_read.load(std::memory_order_relaxed);
+        if (r == m_write.load(std::memory_order_acquire)) return false;
+        out = m_items[r];
+        m_read.store((r + 1) % N, std::memory_order_release);
+        return true;
+    }
+    bool Empty() const { return m_read.load(std::memory_order_acquire) == m_write.load(std::memory_order_acquire); }
+
+private:
+    T m_items[N]{};
+    std::atomic<size_t> m_write{0}, m_read{0};
+};
+
 /// The host's transport for one block.
 struct Transport
 {
@@ -65,6 +140,9 @@ struct ProcessBlock
     float* out[2] = {nullptr, nullptr}; ///< stereo output, filled (or zeroed) by Process
     const MidiEvent* events = nullptr;  ///< sorted by time
     uint32_t eventCount = 0;
+    const ParamChange* params = nullptr; ///< sorted by time
+    uint32_t paramCount = 0;
+    EditSink* edits = nullptr; ///< the plugin's own edits during this block (may be null)
     Transport transport;
 };
 
@@ -94,6 +172,22 @@ public:
 
     /// Main-thread work the plugin asked for (callbacks, timers). Call often (every ~16 ms).
     virtual void Idle() = 0;
+
+    // ---- parameters ----
+    /// The parameters a host may automate (not hidden, not read-only), in the plugin's order. Main thread.
+    virtual std::vector<ParamInfo> Params() = 0;
+    /// The current value of a parameter. Main thread.
+    virtual bool GetParamValue(uint32_t id, double& value) = 0;
+    virtual bool ParamToText(uint32_t id, double value, std::string& out) = 0;
+    virtual bool ParamFromText(uint32_t id, const std::string& text, double& value) = 0;
+    /// Parameter changes and the plugin's edits while it is not processing. On the main thread when
+    /// the plugin is not active, else on the audio thread, never during Process (CLAP params.flush).
+    virtual void FlushParams(const ParamChange* changes, uint32_t count, EditSink& edits) = 0;
+    /// The plugin has edits waiting for FlushParams or the next Process. Any thread.
+    virtual bool WantsFlush() = 0;
+    /// The plugin's parameters changed: true when the list or the names did, false for values only.
+    /// Any thread.
+    std::function<void(bool listChanged)> onParamsChanged;
 
     // ---- editor (main thread) ----
     virtual bool HasEditor() = 0;

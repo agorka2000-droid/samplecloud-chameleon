@@ -5,16 +5,25 @@
 // Threads (CLAP terms): main thread = host UI thread (gui, state, activate, loading plugins);
 // audio thread = process(). The hosted plugin is swapped on the main thread under m_audioMutex,
 // which the audio thread only try-locks: it never waits, it outputs silence for that block.
+//
+// Parameters: a host learns a plugin's parameter list once (VST3 fixes it at load), but the hosted
+// synth changes. So Chameleon shows a fixed set of kSlots parameters, "slots", and maps each to a
+// parameter of the hosted synth: the synth's first kDefaultSlots parameters when it is loaded, the
+// rest as knobs of the synth's editor are touched. Only the names follow the synth (CLAP rescan
+// INFO, VST3 kParamTitlesChanged). The mapping is saved with the project, so automation keeps
+// reaching the same synth parameter.
 
 #include "chameleon_state.h"
 #include "host/hosted_plugin.h"
 
 #include <clap/clap.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace scc
@@ -27,6 +36,9 @@ struct PluginProduct;
 class ChameleonPlugin
 {
 public:
+    static constexpr uint32_t kSlots = 256;        ///< parameters Chameleon shows its host
+    static constexpr uint32_t kDefaultSlots = 128; ///< filled with the synth's first parameters on load
+
     static const clap_plugin_descriptor* Descriptor();
     static const clap_plugin* Create(const clap_host* host);
 
@@ -73,6 +85,9 @@ public:
     /// The editor window tells the plugin its child container for the hosted editor is there.
     void OnEditorWindowReady();
 
+    /// How many slots stand for a synth parameter now (for the editor).
+    uint32_t MappedSlots() const;
+
 private:
     explicit ChameleonPlugin(const clap_host* host);
     ~ChameleonPlugin();
@@ -87,6 +102,34 @@ private:
     clap_process_status Process(const clap_process* process);
     const void* GetExtension(const char* id);
     uint32_t LatencyGet() const { return m_reportedLatency; }
+
+    // params: the slots
+    bool ParamsGetInfo(uint32_t index, clap_param_info* info);
+    bool ParamsGetValue(clap_id id, double* value);
+    bool ParamsValueToText(clap_id id, double value, char* out, uint32_t size);
+    bool ParamsTextToValue(clap_id id, const char* text, double* value);
+    void ParamsFlush(const clap_input_events* in, const clap_output_events* out);
+
+    struct Slot
+    {
+        bool mapped = false;
+        uint32_t id = 0; ///< the synth's parameter
+        double min = 0.0, max = 1.0;
+        uint32_t steps = 0;
+    };
+    static double ToSlot(const Slot& s, double plain);
+    static double FromSlot(const Slot& s, double normalized);
+    /// Maps the slots to the hosted plugin's parameters: as saved (slot -> parameter id, -1 for
+    /// none), else its first kDefaultSlots. Main thread.
+    void MapParams(const std::vector<int64_t>* saved);
+    std::vector<int64_t> SlotMap() const;
+    /// A synth parameter touched in its editor with no slot: it gets the first free one.
+    void AssignTouched(uint32_t id);
+    void Rescan(clap_param_rescan_flags flags);
+    /// Slot values from the host's events into m_paramChanges (audio thread or flush).
+    void CollectParamChanges(const clap_input_events* in, uint32_t frames);
+    /// The synth's own edits back to the host as slot events (audio thread or flush).
+    void EmitEdits(const host::EditSink& edits, const clap_output_events* out);
 
     // state
     bool StateSave(const clap_ostream* stream);
@@ -125,6 +168,7 @@ private:
     const clap_host_state* m_hostState = nullptr;
     const clap_host_latency* m_hostLatency = nullptr;
     const clap_host_gui* m_hostGui = nullptr;
+    const clap_host_params* m_hostParams = nullptr;
 
     // the hosted plugin: owned and changed by the main thread; m_live is what the audio thread
     // plays, under m_audioMutex
@@ -146,6 +190,16 @@ private:
     std::vector<host::MidiEvent> m_events; ///< audio thread
     int64_t m_samplePos = 0;               ///< audio thread
     std::vector<float> m_scratch;          ///< the right channel for a mono output
+
+    // slots: m_slots is written on the main thread under m_audioMutex and read under it
+    std::array<Slot, kSlots> m_slots{};
+    std::vector<host::ParamInfo> m_params;             ///< main thread: the hosted plugin's parameters
+    std::unordered_map<uint32_t, size_t> m_paramIndex; ///< main thread: id -> m_params index
+    std::vector<host::ParamChange> m_paramChanges;     ///< audio thread
+    std::vector<host::ParamEdit> m_editStore;          ///< audio thread
+    host::SpscQueue<uint32_t, 256> m_touched;          ///< audio -> main: unmapped parameters touched
+    uint32_t m_lastTouched = UINT32_MAX;               ///< audio thread
+    std::atomic<int> m_hostedParamsChanged{0};         ///< 1: values, 2: the list or names
 
     std::atomic<bool> m_dirtyFromHosted{false};
     std::atomic<bool> m_restartFromHosted{false};
