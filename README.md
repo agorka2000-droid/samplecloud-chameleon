@@ -121,5 +121,7 @@ result. `SAMPLECLOUD_API` points the plugin at a development server.
 
 ## License
 
-MIT (see `LICENSE`). Presets come from sample.cloud under their own licenses. Each preset's page
-names its author and license.
+MIT (see `LICENSE`). The third-party code it is built from, and its licenses, are listed in
+`THIRD_PARTY_NOTICES.md`. The names and logos are not covered by the MIT license; see
+`TRADEMARKS.md` before you ship a modified build. Presets come from sample.cloud under their own
+licenses. Each preset's page names its author and license.
