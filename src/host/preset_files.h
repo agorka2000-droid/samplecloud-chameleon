@@ -14,7 +14,7 @@ enum class PresetKind
     Fxp,           ///< .fxp / .fxb: a VST2 chunk (the state of most frameworks) or a parameter list
     VstPreset,     ///< .vstpreset: component and controller state of a VST3 plugin
     JuceValueTree, ///< a JUCE ValueTree in binary form (Odin 2's .odin): state as XML
-    JuceXml,       ///< the XML a JUCE plugin keeps as its state (Monique's .mlprog)
+    JuceXml,       ///< the XML a JUCE plugin keeps as its state (Monique's .mlprog, RipplerX's .xml)
     ClapState,     ///< .clap-preset: a CLAP plugin's saved state (HostedPlugin::SavePreset)
     Firefly2,      ///< .ff2preset: Firefly Synth 2's patch, its state without the instance's own parts
     Other,         ///< anything else: offered to the plugin as its state

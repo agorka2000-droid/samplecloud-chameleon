@@ -38,11 +38,11 @@ VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats
 - **Applying a preset.** A click gets the preset into your sample.cloud library, downloads it, and,
   if needed, loads the synth it is for (CLAP preferred, see Settings). Then it is applied by the
   first route that fits:
-  1. CLAP `preset-load` with the file (Surge XT, Six Sines);
+  1. CLAP `preset-load` with the file (Surge XT, Six Sines, JC303's `.json`);
   2. `.vstpreset` through the VST3 SDK's `PresetFile`;
   3. converted to the plugin's state: a VST2 `.fxp` / `.fxb` opaque chunk goes in as is (Surge XT
      VST3), except an OB-Xf program, which is put inside the `<program>` element its state has; a
-     JUCE ValueTree preset (`.odin`) or a JUCE XML program (Monique's `.mlprog`) is turned into the
+     JUCE ValueTree preset (`.odin`) or a JUCE XML program (Monique's `.mlprog`, RipplerX's `.xml`) is turned into the
      XML state block JUCE plugins load; a Firefly Synth 2 patch (`.ff2preset`, zlib-packed JSON)
      gets the theme and GUI fields its state loader wants; anything else goes in as raw bytes (Six
      Sines VST3 takes its `.sxsnp` as state).

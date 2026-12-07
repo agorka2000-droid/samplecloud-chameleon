@@ -120,7 +120,7 @@ PresetKind PresetKindOf(const std::string& utf8Path)
     if (ext == ".fxp" || ext == ".fxb") return PresetKind::Fxp;
     if (ext == ".vstpreset") return PresetKind::VstPreset;
     if (ext == ".odin") return PresetKind::JuceValueTree;
-    if (ext == ".mlprog") return PresetKind::JuceXml;
+    if (ext == ".mlprog" || ext == ".xml") return PresetKind::JuceXml;
     if (ext == ".clap-preset") return PresetKind::ClapState;
     if (ext == ".ff2preset") return PresetKind::Firefly2;
     return PresetKind::Other;
