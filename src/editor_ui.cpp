@@ -394,6 +394,7 @@ void EditorUi::GetPreset(const samplecloud::Asset& a)
 void EditorUi::StepPreset(const CloudSession::View& v, int dir)
 {
     if (v.results.empty()) return;
+    if (m_hostedOnly && HostedWithoutPresets()) return; // the list is of other synths
     const std::string& current = m_plugin.Preset().assetId;
     int index = -1;
     for (size_t i = 0; i < v.results.size(); ++i)
@@ -478,7 +479,9 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         }
         else if (text.empty())
         {
-            text = m_plugin.Hosted() ? "No preset from sample.cloud yet" : "";
+            text = !m_plugin.Hosted()        ? ""
+                   : HostedWithoutPresets() ? "No presets for this synth on sample.cloud yet"
+                                            : "No preset from sample.cloud yet";
             color = Th().textDim;
         }
         ImGui::SetCursorPosY(y);
@@ -520,16 +523,55 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
 
 void EditorUi::LoadSynth(const host::PluginDesc& d)
 {
-    // its presets only, when sample.cloud has some
+    // its presets only, when sample.cloud has some; else the synth alone
     if (const InstalledProduct* p = ProductOf(m_installed, d))
     {
         m_productFilter = p->product.slug;
         m_category.clear();
+        m_hostedOnly = false;
     }
+    else
+    {
+        m_productFilter.clear();
+        m_hostedOnly = true;
+    }
+    m_synthLoading = true;
     Later([this, d] {
         std::string error;
         m_plugin.LoadHosted(d, error);
+        m_synthLoading = false;
     });
+}
+
+const host::PluginDesc* EditorUi::HostedWithoutPresets() const
+{
+    const auto* h = m_plugin.Hosted();
+    if (!h || ProductOf(m_installed, h->Desc())) return nullptr;
+    return &h->Desc();
+}
+
+void EditorUi::DrawNoPresets(const host::PluginDesc& d)
+{
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(std::min(ImGui::GetContentRegionAvail().x, 560.0f * m_scale));
+    ImGui::PushFont(m_fontTitle);
+    ImGui::Text("No presets for %s on sample.cloud yet", d.name.c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s is loaded and plays as usual. Its own presets are in its editor: open it with Synth.", d.name.c_str());
+    ImGui::Spacing();
+    ImGui::TextWrapped("Made a sound worth keeping? Upload puts it on your sample.cloud profile, with a preview Chameleon plays.");
+    ImGui::Spacing();
+    auto* h = m_plugin.Hosted();
+    ImGui::BeginDisabled(!h || !h->HasEditor());
+    if (AccentButton(("Open " + d.name).c_str())) Later([this] { m_plugin.SetView(ChameleonPlugin::View::Plugin); });
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Upload this sound")) OpenUpload();
+    ImGui::SameLine();
+    if (ImGui::Button("Presets of other synths")) m_hostedOnly = false;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Picking one of them loads its synth in place of %s", d.name.c_str());
+    ImGui::PopTextWrapPos();
 }
 
 void EditorUi::DrawPluginMenu()
@@ -664,8 +706,14 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float)
     int64_t all = 0;
     for (const auto& [slug, n] : v.pluginCounts) all += n;
     char buf[256];
+    const host::PluginDesc* bare = HostedWithoutPresets();
+    if (m_hostedOnly && !bare && !m_synthLoading) m_hostedOnly = false; // unloaded, or replaced by a synth with presets
     std::snprintf(buf, sizeof buf, "All installed##all");
-    if (ImGui::Selectable(buf, m_productFilter.empty())) m_productFilter.clear();
+    if (ImGui::Selectable(buf, m_productFilter.empty() && !m_hostedOnly))
+    {
+        m_productFilter.clear();
+        m_hostedOnly = false;
+    }
     if (all > 0)
     {
         ImGui::SameLine();
@@ -674,7 +722,11 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float)
     for (const auto& p : m_installed)
     {
         std::snprintf(buf, sizeof buf, "%s##p%s", p.product.name.c_str(), p.product.slug.c_str());
-        if (ImGui::Selectable(buf, m_productFilter == p.product.slug)) m_productFilter = p.product.slug;
+        if (ImGui::Selectable(buf, m_productFilter == p.product.slug))
+        {
+            m_productFilter = p.product.slug;
+            m_hostedOnly = false;
+        }
         if (ImGui::IsItemHovered())
         {
             std::string formats;
@@ -687,6 +739,19 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float)
             ImGui::SameLine();
             ImGui::TextDisabled("%lld", static_cast<long long>(it->second));
         }
+    }
+    // the loaded synth, which sample.cloud has no presets for
+    if (bare)
+    {
+        std::snprintf(buf, sizeof buf, "%s##hosted", bare->name.c_str());
+        if (ImGui::Selectable(buf, m_hostedOnly))
+        {
+            m_productFilter.clear();
+            m_hostedOnly = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loaded now. sample.cloud has no presets for it yet.");
+        ImGui::SameLine();
+        ImGui::TextDisabled("0");
     }
 
     // the synth picked in the list, when another one (or none) is loaded
@@ -763,6 +828,12 @@ void EditorUi::DrawAccount(const CloudSession::View& v, const char* why)
 
 void EditorUi::DrawResults(const CloudSession::View& v)
 {
+    const host::PluginDesc* bare = HostedWithoutPresets();
+    if (m_hostedOnly && bare)
+    {
+        DrawNoPresets(*bare);
+        return;
+    }
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##q", "Search presets", m_query, sizeof m_query))
     {
@@ -788,6 +859,9 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         ImGui::TextDisabled("No presets found");
 
     if (v.results.empty()) return;
+    if (bare) ImGui::TextDisabled("%s is loaded. A preset here loads its own synth in place of it.", bare->name.c_str());
+    const auto* hosted = m_plugin.Hosted();
+    const InstalledProduct* hostedProduct = hosted ? ProductOf(m_installed, hosted->Desc()) : nullptr;
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_SizingStretchProp;
     if (!ImGui::BeginTable("##results", 4, flags, ImVec2(0, ImGui::GetContentRegionAvail().y))) return;
@@ -810,7 +884,14 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             if (ImGui::Selectable("Open on sample.cloud")) Later([url = CloudSession::AssetPageUrl(a.id)] { platform::OpenUrl(url.c_str()); });
             ImGui::EndPopup();
         }
-        if (ImGui::IsItemHovered() && !a.description.empty()) ImGui::SetTooltip("%s", a.description.c_str());
+        if (ImGui::IsItemHovered())
+        {
+            // a preset of another synth swaps the loaded one out
+            std::string tip = a.description;
+            if (hosted && !m.productName.empty() && (!hostedProduct || hostedProduct->product.slug != m.productSlug))
+                tip += (tip.empty() ? "" : "\n\n") + ("Loads " + m.productName + " in place of " + hosted->Desc().name);
+            if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
+        }
         ImGui::TableSetColumnIndex(1);
         ImGui::TextDisabled("%s", m.productName.c_str());
         ImGui::TableSetColumnIndex(2);

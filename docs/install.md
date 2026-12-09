@@ -102,3 +102,7 @@ top left (**Choose a synth**) and pick one, or click **Load** next to it in **Se
 Chameleon then lists only that synth's presets on sample.cloud; click **All installed** in the
 sidebar to see every synth's again. With a synth picked in the sidebar, **Load <synth>** under the
 list loads it without a preset too.
+
+A synth that sample.cloud has no presets for yet is listed in the sidebar while it is loaded, with
+0 presets. Chameleon says so in place of the list and offers to open the synth's editor or to upload
+its current sound. A preset of another synth loads that synth in its place.

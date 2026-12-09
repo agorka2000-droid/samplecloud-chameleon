@@ -61,6 +61,10 @@ private:
     void DrawBrowser(const CloudSession::View& v);
     void DrawSidebar(const CloudSession::View& v, float width);
     void DrawResults(const CloudSession::View& v);
+    /// The loaded synth, when sample.cloud has no presets for it; else null.
+    const host::PluginDesc* HostedWithoutPresets() const;
+    /// In place of the preset list, while that synth is picked in the list.
+    void DrawNoPresets(const host::PluginDesc& d);
     /// The sign-in prompt; why: what signing in is for ("apply presets").
     void DrawAccount(const CloudSession::View& v, const char* why = "apply presets");
     void DrawStatus(const CloudSession::View& v);
@@ -125,6 +129,8 @@ private:
     char m_query[256] = {};
     char m_synthQuery[64] = {}; ///< the filter in the synth menu
     std::string m_productFilter; ///< a product slug; empty = every installed one
+    bool m_hostedOnly = false;   ///< the loaded synth is picked in the list, and sample.cloud has no presets for it
+    bool m_synthLoading = false; ///< LoadSynth queued a load that has not run yet
     std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched
     std::string m_devLoad;          ///< SCC_EDITOR_LOAD: part of a synth's name (lowercase), loaded once found
     bool m_devOpenMenu = false;     ///< SCC_EDITOR_MENU: the synth menu opens on the first frame
