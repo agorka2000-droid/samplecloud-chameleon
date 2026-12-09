@@ -117,6 +117,12 @@ void Collect(const fs::path& root, host::Format format, std::vector<fs::path>& o
     {
         const fs::path& p = it->path();
         if (Lower(p.extension().u8string()) != ext) continue;
+#ifndef __APPLE__
+        // Outside macOS a CLAP is one file. Some installers put it in a folder
+        // with the same name (TAL: CLAP\TAL-NoiseMaker.clap\TAL-NoiseMaker.clap),
+        // so such a folder is walked into, not loaded.
+        if (format == host::Format::Clap && it->is_directory(ec)) continue;
+#endif
         if (it->is_directory(ec)) it.disable_recursion_pending(); // a bundle
         const std::string key = Lower(fs::weakly_canonical(p, ec).u8string());
         if (seen.insert(key).second) out.push_back(p);
