@@ -372,17 +372,31 @@ public:
 
     // ---- editor ----
 
-    bool HasEditor() override { return m_extGui && m_extGui->is_api_supported(m_plugin, CLAP_WINDOW_API_WIN32, false); }
+#ifdef _WIN32
+    static constexpr const char* kWindowApi = CLAP_WINDOW_API_WIN32;
+#elif defined(__APPLE__)
+    static constexpr const char* kWindowApi = CLAP_WINDOW_API_COCOA;
+#else
+    static constexpr const char* kWindowApi = CLAP_WINDOW_API_X11;
+#endif
+
+    bool HasEditor() override { return m_extGui && m_extGui->is_api_supported(m_plugin, kWindowApi, false); }
 
     bool OpenEditor(void* parent, uint32_t& width, uint32_t& height) override
     {
         if (!HasEditor()) return false;
         if (m_guiCreated) CloseEditor();
-        if (!m_extGui->create(m_plugin, CLAP_WINDOW_API_WIN32, false)) return false;
+        if (!m_extGui->create(m_plugin, kWindowApi, false)) return false;
         m_guiCreated = true;
         clap_window w{};
-        w.api = CLAP_WINDOW_API_WIN32;
+        w.api = kWindowApi;
+#ifdef _WIN32
         w.win32 = parent;
+#elif defined(__APPLE__)
+        w.cocoa = parent;
+#else
+        w.x11 = clap_xwnd(reinterpret_cast<uintptr_t>(parent));
+#endif
         if (!m_extGui->set_parent(m_plugin, &w))
         {
             CloseEditor();

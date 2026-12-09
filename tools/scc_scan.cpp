@@ -19,6 +19,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace
@@ -96,6 +98,8 @@ int main(int argc, char** argv)
     // and the answer is already out.
 #ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), plugins.empty() ? 1 : 0);
+#else
+    _exit(plugins.empty() ? 1 : 0);
 #endif
     return plugins.empty() ? 1 : 0;
 }

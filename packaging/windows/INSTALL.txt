@@ -1,0 +1,16 @@
+SampleCloud Chameleon for Windows x64
+
+The installer (SampleCloud-Chameleon-<version>-windows-x64-setup.exe) does all of this for you.
+To install from this zip by hand:
+
+  CLAP:        copy "SampleCloud Chameleon.clap" to C:\Program Files\Common Files\CLAP
+               (or, for your user only, %LOCALAPPDATA%\Programs\Common\CLAP)
+  VST3:        copy the folder "SampleCloud Chameleon.vst3" to C:\Program Files\Common Files\VST3
+               (or %LOCALAPPDATA%\Programs\Common\VST3)
+  Standalone:  keep "SampleCloud Chameleon.exe" and "scc-scan.exe" together in any folder and
+               start the exe. Audio and MIDI devices: right-click the title bar (or press Alt+Space)
+               and choose "Audio/MIDI Settings".
+
+Then rescan plugins in your DAW. You need the synths whose presets you want to use.
+
+More: https://github.com/agorka2000-droid/samplecloud-chameleon#readme

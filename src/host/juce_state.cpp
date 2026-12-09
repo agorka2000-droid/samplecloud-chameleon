@@ -2,6 +2,8 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace scc::host
@@ -87,8 +89,18 @@ std::string DoubleText(double d)
         return std::string(buf, r.ptr) + ".0";
     }
     char buf[64];
+#if defined(__APPLE__)
+    // to_chars for doubles needs macOS 13.3: the fewest digits that read back as the same value
+    for (int digits = 1; digits <= 17; ++digits)
+    {
+        std::snprintf(buf, sizeof(buf), "%.*g", digits, d);
+        if (std::strtod(buf, nullptr) == d) break;
+    }
+    return buf;
+#else
     auto r = std::to_chars(buf, buf + sizeof(buf), d);
     return std::string(buf, r.ptr);
+#endif
 }
 
 /// juce::MemoryBlock::toBase64Encoding (its own format: "<size>." and 6-bit groups, LSB first).

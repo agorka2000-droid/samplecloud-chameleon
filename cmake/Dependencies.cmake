@@ -84,6 +84,18 @@ if(WIN32)
         ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
     target_link_libraries(scc_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
+elseif(APPLE)
+    # Metal renderer only: the editor's own NSView feeds the input (src/mac/editor_window_mac.mm).
+    # imgui_impl_osx is left out because its app-wide event monitor is not safe inside a plugin host.
+    set(_scc_metal ${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm)
+    target_sources(scc_imgui PRIVATE ${_scc_metal})
+    # Objective-C class names are process-wide: give the backend's classes names of our own, so that
+    # another plugin with its own copy of Dear ImGui in the same host cannot collide with them.
+    string(REPLACE "." "_" SCC_OBJC_SUFFIX "${PROJECT_VERSION}")
+    set_source_files_properties(${_scc_metal} PROPERTIES COMPILE_DEFINITIONS
+        "MetalBuffer=SCC_MetalBuffer_${SCC_OBJC_SUFFIX};FramebufferDescriptor=SCC_FramebufferDescriptor_${SCC_OBJC_SUFFIX};MetalContext=SCC_MetalContext_${SCC_OBJC_SUFFIX}")
+    target_compile_options(scc_imgui PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    target_link_libraries(scc_imgui PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
 endif()
 
 # --- VST3 SDK libraries for hosting ---
@@ -102,6 +114,8 @@ if(WIN32)
     target_sources(scc_vst3_hosting PRIVATE ${SCC_VST3}/public.sdk/source/vst/hosting/module_win32.cpp)
 elseif(APPLE)
     target_sources(scc_vst3_hosting PRIVATE ${SCC_VST3}/public.sdk/source/vst/hosting/module_mac.mm)
+    set_source_files_properties(${SCC_VST3}/public.sdk/source/vst/hosting/module_mac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(scc_vst3_hosting PUBLIC "-framework Cocoa" "-framework CoreFoundation")
 else()
     target_sources(scc_vst3_hosting PRIVATE ${SCC_VST3}/public.sdk/source/vst/hosting/module_linux.cpp)
 endif()
@@ -125,8 +139,17 @@ target_include_directories(scc_vst3_base PUBLIC ${SCC_VST3})
 target_compile_options(scc_vst3_base PUBLIC $<IF:$<CONFIG:Debug>,-DDEVELOPMENT=1,-DRELEASE=1>)
 target_compile_features(scc_vst3_base PUBLIC cxx_std_17)
 set_target_properties(scc_vst3_base PROPERTIES UNITY_BUILD FALSE)
+if(APPLE)
+    # The SDK's thread checker on macOS is an .mm the glob above leaves out. The hosting classes
+    # need it; clap-wrapper's base library of the .vst3 lacks it too (CMakeLists.txt links it there).
+    add_library(scc_vst3_threadchecker STATIC ${SCC_VST3}/public.sdk/source/common/threadchecker_mac.mm)
+    target_include_directories(scc_vst3_threadchecker PUBLIC ${SCC_VST3})
+    target_compile_options(scc_vst3_threadchecker PRIVATE -fobjc-arc $<IF:$<CONFIG:Debug>,-DDEVELOPMENT=1,-DRELEASE=1>)
+    target_link_libraries(scc_vst3_threadchecker PUBLIC "-framework Foundation")
+    target_link_libraries(scc_vst3_base PUBLIC scc_vst3_threadchecker "-framework CoreFoundation" "-framework Foundation")
+endif()
 
-foreach(t scc_imgui scc_miniz scc_vst3_hosting scc_vst3_base samplecloud nlohmann_json)
+foreach(t scc_imgui scc_miniz scc_vst3_hosting scc_vst3_base scc_vst3_threadchecker samplecloud nlohmann_json)
     if(TARGET ${t})
         get_target_property(type ${t} TYPE)
         if(NOT type STREQUAL "INTERFACE_LIBRARY")

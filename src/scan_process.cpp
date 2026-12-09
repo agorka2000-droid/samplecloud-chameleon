@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,22 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <thread>
+
+#ifdef __APPLE__
+#include <crt_externs.h> // a loadable bundle cannot link environ: _NSGetEnviron
+#define SCC_ENVIRON (*_NSGetEnviron())
+#else
+extern char** environ;
+#define SCC_ENVIRON environ
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -114,6 +131,16 @@ std::wstring ThisModulePath()
 }
 
 std::wstring Quote(const std::wstring& s) { return L"\"" + s + L"\""; }
+
+/// The standalone app is an .exe, which rundll32 cannot run: it scans with scc-scan.exe next to it.
+std::wstring StandaloneScanner()
+{
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&StandaloneScanner), &self);
+    if (self != GetModuleHandleW(nullptr)) return {};
+    return (fs::path(ThisModulePath()).parent_path() / L"scc-scan.exe").wstring();
+}
 } // namespace
 
 ScanResult ScanInChildProcess(host::Format format, const std::string& utf8Path, int timeoutMs, const std::atomic<bool>* cancel,
@@ -130,8 +157,9 @@ ScanResult ScanInChildProcess(host::Format format, const std::string& utf8Path, 
     std::wstring cmd = Quote(rundll) + L" " + Quote(ThisModulePath()) + L",SccScan " + Wide(host::FormatName(format)) + L" " +
                        Quote(Wide(utf8Path)) + L" " + Quote(outFile.wstring());
     // scc-scan <format> <plugin> --out <file>
-    if (!exePath.empty())
-        cmd = Quote(Wide(exePath)) + L" " + Wide(host::FormatName(format)) + L" " + Quote(Wide(utf8Path)) + L" --out " + Quote(outFile.wstring());
+    std::wstring scanner = exePath.empty() ? StandaloneScanner() : Wide(exePath);
+    if (!scanner.empty())
+        cmd = Quote(scanner) + L" " + Wide(host::FormatName(format)) + L" " + Quote(Wide(utf8Path)) + L" --out " + Quote(outFile.wstring());
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -184,10 +212,82 @@ ScanResult ScanInChildProcess(host::Format format, const std::string& utf8Path, 
 
 #else
 
-ScanResult ScanInChildProcess(host::Format, const std::string&, int, const std::atomic<bool>*, const std::string&)
+namespace
+{
+/// The scanner that ships with this module: Contents/Helpers/scc-scan of the bundle it is in (the
+/// .clap, .vst3, .component or the standalone .app).
+std::string BundledScanner()
+{
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<const void*>(&BundledScanner), &info) || !info.dli_fname) return {};
+    const fs::path module = fs::u8path(info.dli_fname);
+    std::error_code ec;
+    for (const fs::path& p : {module.parent_path().parent_path() / "Helpers" / "scc-scan", module.parent_path() / "scc-scan"})
+        if (fs::is_regular_file(p, ec)) return p.u8string();
+    return {};
+}
+} // namespace
+
+ScanResult ScanInChildProcess(host::Format format, const std::string& utf8Path, int timeoutMs, const std::atomic<bool>* cancel,
+                              const std::string& exePath)
 {
     ScanResult r;
-    r.error = "out-of-process scan is not implemented on this OS yet";
+    const std::string scanner = exePath.empty() ? BundledScanner() : exePath;
+    if (scanner.empty())
+    {
+        r.error = "the plugin scanner (scc-scan) is missing from this installation";
+        return r;
+    }
+    std::mt19937_64 rng(uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path outFile = fs::temp_directory_path() / ("scc-scan-" + std::to_string(rng()) + ".json");
+    const std::string formatName = host::FormatName(format), out = outFile.u8string();
+    const char* argv[] = {scanner.c_str(), formatName.c_str(), utf8Path.c_str(), "--out", out.c_str(), nullptr};
+    pid_t pid = 0;
+    const int spawned = posix_spawn(&pid, scanner.c_str(), nullptr, nullptr, const_cast<char* const*>(argv), SCC_ENVIRON);
+    if (spawned != 0)
+    {
+        r.error = "cannot start the scanner (error " + std::to_string(spawned) + ")";
+        return r;
+    }
+    int status = 0;
+    bool done = false, cancelled = false;
+    for (int waited = 0; waited < timeoutMs; waited += 50)
+    {
+        const pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid || (w < 0 && errno != EINTR))
+        {
+            done = w == pid;
+            break;
+        }
+        if (cancel && cancel->load())
+        {
+            cancelled = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!done)
+    {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        r.error = cancelled ? "cancelled" : "timed out while loading";
+    }
+
+    std::ifstream in(outFile, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    in.close();
+    std::error_code ec;
+    fs::remove(outFile, ec);
+    if (!done) return r;
+    if (!ParseScanResultJson(ss.str(), r))
+    {
+        r = {};
+        if (WIFSIGNALED(status))
+            r.error = "crashed while loading (signal " + std::to_string(WTERMSIG(status)) + ")";
+        else
+            r.error = "crashed while loading (exit code " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + ")";
+    }
     return r;
 }
 

@@ -14,6 +14,9 @@
 #include <dlfcn.h>
 #include <cstdio>
 #endif
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 namespace scc::host
 {
@@ -24,14 +27,16 @@ std::string ClapBinaryPath(const std::string& utf8Path)
     const fs::path p = fs::u8path(utf8Path);
     std::error_code ec;
     if (!fs::is_directory(p, ec)) return utf8Path;
+#if defined(__APPLE__)
+    return utf8Path; // a macOS bundle is opened as a bundle (LoadModule)
+#else
 #ifdef _WIN32
     const fs::path bin = p / "Contents" / "x86_64-win" / p.filename();
-#elif defined(__APPLE__)
-    return utf8Path; // a macOS bundle is opened as a bundle
 #else
     const fs::path bin = p / "Contents" / "x86_64-linux" / p.filename();
 #endif
     return fs::exists(bin, ec) ? bin.u8string() : utf8Path;
+#endif
 }
 
 void* LoadModule(const std::string& utf8Path, std::string& error)
@@ -48,7 +53,30 @@ void* LoadModule(const std::string& utf8Path, std::string& error)
     }
     return m;
 #else
-    void* m = dlopen(utf8Path.c_str(), RTLD_LOCAL | RTLD_NOW);
+    std::string file = utf8Path;
+#ifdef __APPLE__
+    // A bundle (.clap): open the executable its Info.plist names, Contents/MacOS/<name>.
+    std::error_code ec;
+    if (std::filesystem::is_directory(std::filesystem::u8path(utf8Path), ec))
+    {
+        file.clear();
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(utf8Path.c_str()),
+                                                               CFIndex(utf8Path.size()), true);
+        CFBundleRef bundle = url ? CFBundleCreate(kCFAllocatorDefault, url) : nullptr;
+        CFURLRef exe = bundle ? CFBundleCopyExecutableURL(bundle) : nullptr;
+        char buf[4096];
+        if (exe && CFURLGetFileSystemRepresentation(exe, true, reinterpret_cast<UInt8*>(buf), sizeof(buf))) file = buf;
+        if (exe) CFRelease(exe);
+        if (bundle) CFRelease(bundle);
+        if (url) CFRelease(url);
+        if (file.empty())
+        {
+            error = "not a loadable bundle (no executable in Contents/MacOS)";
+            return nullptr;
+        }
+    }
+#endif
+    void* m = dlopen(file.c_str(), RTLD_LOCAL | RTLD_NOW);
     if (!m) error = dlerror() ? dlerror() : "cannot load the module";
     return m;
 #endif

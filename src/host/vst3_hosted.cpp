@@ -38,6 +38,15 @@ using namespace Steinberg::Vst;
 
 namespace
 {
+/// The native window type an editor attaches to on this OS.
+#if SMTG_OS_WINDOWS
+const FIDString kEditorPlatformType = kPlatformTypeHWND;
+#elif SMTG_OS_MACOS
+const FIDString kEditorPlatformType = kPlatformTypeNSView;
+#else
+const FIDString kEditorPlatformType = kPlatformTypeX11EmbedWindowID;
+#endif
+
 
 /// VST3 modules stay loaded until the process ends (see clap_hosted.cpp).
 VST3::Hosting::Module::Ptr OpenVst3Module(const std::string& path, std::string& error)
@@ -438,7 +447,7 @@ public:
         if (!m_controller) return false;
         if (m_view) return true;
         IPtr<IPlugView> v = owned(m_controller->createView(ViewType::kEditor));
-        return v && v->isPlatformTypeSupported(kPlatformTypeHWND) == kResultTrue;
+        return v && v->isPlatformTypeSupported(kEditorPlatformType) == kResultTrue;
     }
 
     bool OpenEditor(void* parent, uint32_t& width, uint32_t& height) override
@@ -446,13 +455,13 @@ public:
         CloseEditor();
         if (!m_controller) return false;
         m_view = owned(m_controller->createView(ViewType::kEditor));
-        if (!m_view || m_view->isPlatformTypeSupported(kPlatformTypeHWND) != kResultTrue)
+        if (!m_view || m_view->isPlatformTypeSupported(kEditorPlatformType) != kResultTrue)
         {
             m_view = nullptr;
             return false;
         }
         m_view->setFrame(&m_frame);
-        if (m_view->attached(parent, kPlatformTypeHWND) != kResultOk)
+        if (m_view->attached(parent, kEditorPlatformType) != kResultOk)
         {
             m_view->setFrame(nullptr);
             m_view = nullptr;

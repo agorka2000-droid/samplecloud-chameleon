@@ -194,8 +194,8 @@ public:
 
     // ---- editor (main thread) ----
     virtual bool HasEditor() = 0;
-    /// Opens the plugin's editor as a child of parent (HWND on Windows); width / height: its size
-    /// in physical pixels.
+    /// Opens the plugin's editor as a child of parent (HWND on Windows, NSView* on macOS); width /
+    /// height: its size in physical pixels on Windows, in points on macOS.
     virtual bool OpenEditor(void* parent, uint32_t& width, uint32_t& height) = 0;
     virtual void CloseEditor() = 0;
     virtual bool EditorOpen() const = 0;

@@ -1,100 +1,199 @@
-# Builds the Windows CLAP and VST3 of SampleCloud Chameleon. A tag v<version> (the version in
-# CMakeLists.txt) publishes them as a GitHub release; a manual run only keeps them as a workflow
-# artifact.
+# Builds SampleCloud Chameleon for Windows and macOS:
+#   Windows x64: a zip (CLAP, VST3, standalone app) and an installer (Inno Setup)
+#   macOS universal (arm64 + x86_64): an installer package with the CLAP, VST3, AU and the app
+# A tag v<version> (the version in CMakeLists.txt) publishes them as a GitHub release; a manual run
+# or a push to a ci/* branch (a test of the release build) only keeps them as workflow artifacts.
 name: Build and release
 
 on:
   push:
     tags: ['v*']
+    branches: ['ci/**']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
-    runs-on: windows-2022
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-
       - name: Version
         id: version
-        shell: pwsh
         run: |
-          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(SampleCloudChameleon VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-          if (-not $v) { throw "no version in CMakeLists.txt" }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
-            throw "tag $env:GITHUB_REF_NAME does not match the version in CMakeLists.txt ($v)"
-          }
-          "version=$v" >> $env:GITHUB_OUTPUT
+          v=$(grep -oE 'project\(SampleCloudChameleon VERSION [0-9.]+' CMakeLists.txt | awk '{print $3}')
+          [ -n "$v" ] || { echo "no version in CMakeLists.txt"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "tag $GITHUB_REF_NAME does not match the version in CMakeLists.txt ($v)"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Configure
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSCC_BUILD_TESTS=OFF
 
       - name: Build
-        run: cmake --build build --config Release --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3
+        run: cmake --build build --config Release --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_standalone
 
-      - name: Package
+      - name: Stage
+        shell: pwsh
+        run: ./packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
+
+      - name: Zip
         shell: pwsh
         run: |
-          $v = '${{ steps.version.outputs.version }}'
-          $name = "SampleCloud-Chameleon-$v-windows-x64"
-          $dir = "dist/$name"
-          New-Item -ItemType Directory -Force "$dir/licenses" | Out-Null
-          Copy-Item "build/plugins/CLAP/Release/SampleCloud Chameleon.clap" $dir
-          Copy-Item -Recurse "build/plugins/VST3/SampleCloud Chameleon.vst3" $dir
-          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, TRADEMARKS.md $dir
-          @"
-          SampleCloud Chameleon $v for Windows x64
+          $name = "SampleCloud-Chameleon-$env:VERSION-windows-x64"
+          Copy-Item -Recurse dist/stage "dist/$name"
+          Copy-Item packaging/windows/INSTALL.txt "dist/$name/INSTALL.txt"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
 
-          Copy "SampleCloud Chameleon.clap" to %LOCALAPPDATA%\Programs\Common\CLAP
-          (or C:\Program Files\Common Files\CLAP), and the folder "SampleCloud Chameleon.vst3"
-          to C:\Program Files\Common Files\VST3. Then rescan plugins in your DAW.
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DStageDir=$PWD\dist\stage" "/DOutputDir=$PWD\dist" packaging\windows\chameleon.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
-          More: https://github.com/${{ github.repository }}#readme
-          "@ | Set-Content -Encoding utf8 "$dir/INSTALL.txt"
-          # the license texts of what the binaries are built from (THIRD_PARTY_NOTICES.md)
-          $deps = [ordered]@{
-            'vst3sdk'         = 'build/_deps/vst3sdk-src'
-            'clap-wrapper'    = 'build/_deps/clap-wrapper-src'
-            'clap'            = 'build/_deps/clap-wrapper-build/cpm/clap'
-            'imgui'           = 'build/_deps/imgui-src'
-            'samplecloud-cpp' = 'build/_deps/samplecloud-src'
-            'nlohmann-json'   = 'build/_deps/nlohmann_json-src'
-            'miniz'           = 'build/_deps/miniz-src'
-            'cpp-httplib'     = 'build/_deps/httplib-src'
-            'ibm-plex'        = 'resources/fonts'
+      - name: Test the installer (install for everyone, check, uninstall)
+        shell: pwsh
+        run: |
+          $setup = "dist/SampleCloud-Chameleon-$env:VERSION-windows-x64-setup.exe"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log | Select-Object -Last 40; throw "setup exit code $($p.ExitCode)" }
+          $cf = $env:CommonProgramFiles
+          $app = "$env:ProgramFiles\SampleCloud Chameleon"
+          $expect = @("$cf\CLAP\SampleCloud Chameleon.clap",
+                      "$cf\VST3\SampleCloud Chameleon.vst3\Contents\x86_64-win\SampleCloud Chameleon.vst3",
+                      "$app\SampleCloud Chameleon.exe", "$app\scc-scan.exe", "$app\unins000.exe",
+                      "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\SampleCloud Chameleon\SampleCloud Chameleon.lnk")
+          foreach ($f in $expect) { if (-not (Test-Path $f)) { throw "not installed: $f" } else { "installed: $f" } }
+          # the app's scanner reads a plugin module (here Chameleon's own CLAP)
+          & "$app\scc-scan.exe" clap "$cf\CLAP\SampleCloud Chameleon.clap"
+          if ($LASTEXITCODE -ne 0) { throw "scc-scan failed ($LASTEXITCODE)" }
+          $u = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstall exit code $($u.ExitCode)" }
+          Start-Sleep 3
+          foreach ($f in $expect) { if (Test-Path $f) { throw "left after uninstall: $f" } }
+          "uninstalled"
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/* -File -Include *.zip, *.exe | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)" | Set-Content -Encoding ascii "$($_.FullName).sha256"
           }
-          foreach ($d in $deps.GetEnumerator()) {
-            $f = Get-ChildItem -File -Path $d.Value -ErrorAction SilentlyContinue |
-              Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|OFL)' } | Select-Object -First 1
-            if (-not $f) { throw "no license file for $($d.Key) in $($d.Value)" }
-            Copy-Item $f.FullName "$dir/licenses/$($d.Key)-$($f.Name)"
-          }
-          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
-          $hash = (Get-FileHash -Algorithm SHA256 "dist/$name.zip").Hash.ToLower()
-          "$hash  $name.zip" | Set-Content -Encoding ascii "dist/$name.zip.sha256"
-          Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize
+          Get-ChildItem dist -File | Select-Object Name, Length | Format-Table -AutoSize
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SampleCloud-Chameleon-${{ steps.version.outputs.version }}-windows-x64
-          path: dist/*.zip*
+          name: SampleCloud-Chameleon-${{ env.VERSION }}-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.sha256
+
+  macos:
+    needs: version
+    # Intel: the arm64 runners are often out of capacity. The build is universal either way.
+    runs-on: macos-15-intel
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (universal binary)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DSCC_BUILD_TESTS=OFF
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone -- -k 2>&1 | tee build.log || {
+            # every compiler and linker error as an annotation (readable without the full log)
+            grep -E "error:|ld: " build.log | sort -u | head -25 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            # the missing or duplicate symbols, with the target being linked
+            grep -E -B1 -A10 "Undefined symbols|duplicate symbol" build.log | grep -vE "^\s*$" | head -40 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            grep -E "Linking|Built target" build.log | tail -6 | while IFS= read -r line; do echo "::warning::${line:0:300}"; done
+            exit 1
+          }
+
+      - name: Package
+        run: |
+          chmod +x packaging/macos/package.sh
+          packaging/macos/package.sh build "$VERSION" dist
+
+      - name: Test the package (install, scan, validate the AU)
+        run: |
+          pkg="dist/SampleCloud-Chameleon-$VERSION-macos.pkg"
+          pkgutil --payload-files "$pkg" | grep -E '\.(clap|vst3|component|app)$' || true
+          sudo installer -pkg "$pkg" -target /
+          for b in "/Library/Audio/Plug-Ins/CLAP/SampleCloud Chameleon.clap" "/Library/Audio/Plug-Ins/VST3/SampleCloud Chameleon.vst3" \
+                   "/Library/Audio/Plug-Ins/Components/SampleCloud Chameleon.component" "/Applications/SampleCloud Chameleon.app"; do
+            [ -d "$b" ] || { echo "not installed: $b"; exit 1; }
+            codesign --verify --strict "$b" && echo "installed and signed: $b"
+          done
+          # the scanner inside the bundle reads a plugin module (here Chameleon's own CLAP and VST3)
+          scan="/Library/Audio/Plug-Ins/CLAP/SampleCloud Chameleon.clap/Contents/Helpers/scc-scan"
+          "$scan" clap "/Library/Audio/Plug-Ins/CLAP/SampleCloud Chameleon.clap"
+          "$scan" vst3 "/Library/Audio/Plug-Ins/VST3/SampleCloud Chameleon.vst3"
+          # the other half of the universal binary, where this Mac can run it (Rosetta on Apple Silicon)
+          other=$([ "$(uname -m)" = arm64 ] && echo x86_64 || echo arm64)
+          if arch -$other /usr/bin/true 2>/dev/null; then arch -$other "$scan" clap "/Library/Audio/Plug-Ins/CLAP/SampleCloud Chameleon.clap"; fi
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aumu ScCh SmCl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SampleCloud-Chameleon-${{ env.VERSION }}-macos
+          path: |
+            dist/*.pkg
+            dist/*.sha256
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SampleCloud-Chameleon-*
+          merge-multiple: true
+          path: dist
 
       - name: Release
-        if: github.ref_type == 'tag'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $v = '${{ steps.version.outputs.version }}'
-          @"
-          Windows x64 build of SampleCloud Chameleon ${v}: a CLAP and a VST3 instrument that loads the synth a [sample.cloud](https://sample.cloud) preset is for and applies the preset.
+          cat > notes.md <<EOF
+          SampleCloud Chameleon ${VERSION}: a CLAP, VST3 and AU instrument (and a standalone app) that loads the synth a [sample.cloud](https://sample.cloud) preset is for and applies the preset.
 
-          - Download the zip, copy ``SampleCloud Chameleon.clap`` to your CLAP folder and ``SampleCloud Chameleon.vst3`` to ``C:\Program Files\Common Files\VST3`` (see ``INSTALL.txt``).
-          - Needs Windows 10 or later, x64, and the synths whose presets you want to use. Browsing and downloading presets needs a free sample.cloud account.
-          - The binaries are not code-signed. ``.sha256`` has the checksum of the zip.
-          - Early version: Windows only, tested with Surge XT and Odin 2.
-          "@ | Set-Content -Encoding utf8 notes.md
-          gh release create "$env:GITHUB_REF_NAME" (Get-ChildItem dist -File).FullName `
-            --title "SampleCloud Chameleon $v" --notes-file notes.md --prerelease
+          **Windows 10/11 x64**
+          - \`SampleCloud-Chameleon-${VERSION}-windows-x64-setup.exe\`: the installer. It puts the CLAP into \`C:\\Program Files\\Common Files\\CLAP\`, the VST3 into \`C:\\Program Files\\Common Files\\VST3\` and the standalone app into Program Files, with a Start menu entry and an uninstaller. "Install for me only" uses \`%LOCALAPPDATA%\\Programs\\Common\` and needs no admin rights.
+          - \`SampleCloud-Chameleon-${VERSION}-windows-x64.zip\`: the same files to copy by hand (\`INSTALL.txt\`).
+          - Not code-signed: SmartScreen may say "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+          **macOS 10.15 or later, Apple Silicon and Intel**
+          - \`SampleCloud-Chameleon-${VERSION}-macos.pkg\`: installs the CLAP, VST3 and AU into \`/Library/Audio/Plug-Ins\` and the app into \`/Applications\` (Customize picks among them).
+          - Not notarized by Apple: double-clicking the package says it "cannot be opened". Right-click (Control-click) it and choose **Open**, then **Open** again; or open it once, then **System Settings > Privacy & Security > Open Anyway**. Details: [docs/install.md](https://github.com/${{ github.repository }}/blob/v${VERSION}/docs/install.md).
+
+          You need the synths whose presets you want to use (Surge XT, Odin 2 and others). Browsing and downloading presets needs a free sample.cloud account. \`.sha256\` files have the checksums.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "${{ github.repository }}" \
+            --title "SampleCloud Chameleon $VERSION" --notes-file notes.md --prerelease

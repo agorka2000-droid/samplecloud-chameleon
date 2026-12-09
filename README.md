@@ -8,9 +8,10 @@ shows only presets for synths you actually have.
 It is the modern version of iChameleon, a VST2 shell from the 2000s that did the same with a local
 preset library.
 
-Status: **milestone 1, Windows only**. It is a CLAP instrument and, through
-[clap-wrapper](https://github.com/free-audio/clap-wrapper), a VST3 instrument. It hosts CLAP and
-VST3 synths. It was tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats.
+Status: **milestone 1, Windows and macOS**. It is a CLAP instrument and, through
+[clap-wrapper](https://github.com/free-audio/clap-wrapper), a VST3 instrument, an Audio Unit (macOS)
+and a standalone app with its own audio and MIDI settings. It hosts CLAP and VST3 synths. It was
+tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
 
 ## How it works
 
@@ -124,28 +125,63 @@ Changes the assistant makes go to the synth the DAW plays, like turning its knob
 them, the host hears of the ones on an automation slot, and `snapshot restore` takes them back.
 Renders use a separate instance at 48 kHz, so they never disturb the DAW's audio.
 
-## Download
+## Download and install
 
-Windows x64 builds are on the [Releases](https://github.com/agorka2000-droid/samplecloud-chameleon/releases)
-page: a zip with `SampleCloud Chameleon.clap`, `SampleCloud Chameleon.vst3` and the license texts.
-Copy the `.clap` to `%LOCALAPPDATA%\Programs\Common\CLAP` and the `.vst3` folder to
-`C:\Program Files\Common Files\VST3`. The builds are not code-signed. A tag `v<version>` builds and
-publishes them (`.github/workflows/release.yml`).
+Builds are on the [Releases](https://github.com/agorka2000-droid/samplecloud-chameleon/releases)
+page. **[docs/install.md](docs/install.md)** has the details for both platforms.
+
+- **Windows 10/11 x64**: `SampleCloud-Chameleon-<version>-windows-x64-setup.exe` installs the CLAP to
+  `C:\Program Files\Common Files\CLAP`, the VST3 to `C:\Program Files\Common Files\VST3` and the
+  standalone app to Program Files, with a Start menu entry and an uninstaller ("Install for me
+  only" uses `%LOCALAPPDATA%\Programs\Common` instead, without admin rights). The `.zip` has the
+  same files to copy by hand. Not code-signed: at the SmartScreen warning click **More info >
+  Run anyway**.
+- **macOS 10.15+, Apple Silicon and Intel**: `SampleCloud-Chameleon-<version>-macos.pkg` installs the
+  CLAP, VST3 and AU into `/Library/Audio/Plug-Ins` and the app into `/Applications`. It is not
+  notarized (no paid Apple Developer account), so macOS refuses a double-click: **Control-click the
+  package > Open > Open**, or **System Settings > Privacy & Security > Open Anyway**. What the
+  installer puts in place then runs without further prompts.
+
+`.github/workflows/release.yml` builds both on GitHub Actions. A tag `v<version>` (the version in
+`CMakeLists.txt`) publishes them as a release; a manual run, or a push to a `ci/*` branch, keeps
+them as workflow artifacts.
 
 ## Building
 
-Windows, Visual Studio 2022, CMake 3.21+. The dependencies are fetched at configure time: the VST3
-SDK 3.8.0 (MIT), clap-wrapper 0.18.0, Dear ImGui 1.91.9b, samplecloud-cpp, nlohmann/json, miniz 3.0.2
-and cpp-httplib 0.63.0.
+CMake 3.21+; Visual Studio 2022 on Windows, Xcode command line tools on macOS. The dependencies are
+fetched at configure time: the VST3 SDK 3.8.0 (MIT), clap-wrapper 0.18.0, Dear ImGui 1.91.9b,
+samplecloud-cpp, nlohmann/json, miniz 3.0.2 and cpp-httplib 0.63.0.
+
+Windows:
 
 ```powershell
 cmake -S . -B build
-cmake --build build --config Release --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 scc-test-host
+cmake --build build --config Release --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_standalone scc-test-host
 ```
 
 The plugins end up in `build/plugins/CLAP/Release/SampleCloud Chameleon.clap` and
-`build/plugins/VST3/SampleCloud Chameleon.vst3`. Copy them to your CLAP / VST3 folder, for example
-`%LOCALAPPDATA%\Programs\Common\CLAP` or `C:\Program Files\Common Files\VST3`.
+`build/plugins/VST3/SampleCloud Chameleon.vst3`, the app in
+`build/plugins/Standalone-SampleCloudChameleon_standalone/Release/` (with `scc-scan.exe`, which it
+needs next to it). Copy the plugins to your CLAP / VST3 folder, for example
+`%LOCALAPPDATA%\Programs\Common\CLAP` or `C:\Program Files\Common Files\VST3`. The installer:
+[Inno Setup](https://jrsoftware.org/isinfo.php) 6, then
+
+```powershell
+pwsh packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
+iscc /DAppVersion=0.1.0 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
+```
+
+macOS (a universal binary):
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSCC_BUILD_TESTS=OFF
+cmake --build build --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone
+packaging/macos/package.sh build 0.1.0 dist   # ad-hoc signs the bundles, builds dist/*.pkg
+```
+
+The bundles (`.clap`, `.vst3`, `.component`, `.app`) end up in `build/plugins`. Each carries the
+plugin scanner in `Contents/Helpers/scc-scan`. A bundle copied by hand needs an ad-hoc signature
+before Apple Silicon runs it: `codesign --force --deep -s - "SampleCloud Chameleon.clap"`.
 
 ## Testing without a DAW
 
@@ -203,14 +239,17 @@ points the plugin at a development server.
 | `src/product_match.*` | installed plugins ↔ sample.cloud plugin products |
 | `src/cloud_session.*` | sign-in, plugin products, preset search, downloads and uploads (background threads) |
 | `src/preview_job.*`, `src/host/preview_render.*` | the preview of an uploaded preset: a second synth instance plays the catalog's phrase |
-| `src/editor_ui.*`, `src/win32/` | the ImGui editor and its Win32 / Direct3D 11 window |
+| `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |
 | `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py` |
+| `packaging/` | the Windows installer (Inno Setup) and the macOS installer package |
 
 ## Known limits (milestone 1)
 
-- Windows only. The hosting code has macOS / Linux branches, but they were never built, and the
-  editor window and the scanner's child process exist for Windows only. AU hosting comes later.
+- macOS: the build, the installer package, the scanner and the AU validation (`auval`) are checked
+  on GitHub Actions, but the editor has not been tried in a DAW on a Mac yet. Chameleon hosts CLAP
+  and VST3 synths there; hosting Audio Units comes later. `scc-test-host` is Windows only.
+- No Linux build yet.
 - Hosted synths run in Chameleon's process. The scan is protected; loading a synth that crashes
   takes the DAW down, as it would without Chameleon.
 - Slots are continuous 0–1 parameters with a default of 0: a DAW cannot know a synth's steps or

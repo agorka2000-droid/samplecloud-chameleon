@@ -1,8 +1,9 @@
 #pragma once
 // Scanning one plugin module in a child process.
 //
-// Windows: the child is rundll32.exe running SccScanW, an export of Chameleon's own module
-// (clap_entry.cpp), so the plugin ships as one file. Elsewhere (and for tests) the scc-scan tool.
+// Windows plugins: the child is rundll32.exe running SccScanW, an export of Chameleon's own module
+// (clap_entry.cpp), so the plugin ships as one file. The Windows standalone app runs scc-scan.exe
+// next to it; on macOS every bundle carries scc-scan in Contents/Helpers. Tests pass exePath.
 
 #include "host/hosted_plugin.h"
 

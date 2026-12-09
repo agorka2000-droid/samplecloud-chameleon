@@ -5,6 +5,9 @@
 #   scc_host                 hosting CLAP and VST3 plugins (static)
 #   scc-scan                 lists the plugins of one module; Chameleon runs it out of process
 #   scc-render               hosts one plugin, applies a preset, renders a WAV (tests)
+#   SampleCloudChameleon_clap / _vst3 / _auv2 (macOS) / _standalone   the plugin and the app
+#
+# Windows and macOS. On macOS build a universal binary with -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64".
 
 cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
@@ -16,6 +19,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # Static MSVC runtime: the plugin needs no VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(APPLE)
+    enable_language(OBJC OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+elseif(NOT WIN32)
+    message(FATAL_ERROR "SampleCloud Chameleon builds on Windows and macOS only for now")
+endif()
 
 include(cmake/Dependencies.cmake)
 
@@ -53,6 +63,9 @@ if(WIN32)
 else()
     target_link_libraries(scc_host PRIVATE ${CMAKE_DL_LIBS})
 endif()
+if(APPLE)
+    target_link_libraries(scc_host PRIVATE "-framework CoreFoundation") # module_loader.cpp: CLAP bundles
+endif()
 scc_set_warnings(scc_host)
 set_target_properties(scc_host PROPERTIES FOLDER plugin)
 
@@ -76,6 +89,7 @@ set(SCC_NAME "SampleCloud Chameleon")
 set(SCC_ID "cloud.sample.chameleon")
 set(SCC_VENDOR "sample.cloud")
 set(SCC_URL "https://sample.cloud")
+set(SCC_DEFAULT_SIZE "940x600") # the editor's Browse view (EditorWindow::kDefaultWidth / kDefaultHeight)
 # Chameleon signs in with the public OAuth client of SampleCloud Player and shares its credential
 # store, so one sign-in covers both plugins. Modified builds should ask for a client id of their own.
 set(SCC_OAUTH_CLIENT_ID "app_01M936G6Y5F4ZV20508K5Y4NCC" CACHE STRING "sample.cloud OAuth client id")
@@ -124,7 +138,7 @@ set(SCC_SOURCES
 if(WIN32)
     list(APPEND SCC_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp)
 else()
-    message(FATAL_ERROR "SampleCloud Chameleon builds on Windows only for now")
+    list(APPEND SCC_SOURCES src/mac/editor_platform_mac.mm src/mac/editor_window_mac.mm)
 endif()
 
 add_library(SampleCloudChameleon-impl STATIC ${SCC_SOURCES})
@@ -135,9 +149,19 @@ target_link_libraries(SampleCloudChameleon-impl
 if(WIN32)
     target_link_libraries(SampleCloudChameleon-impl PRIVATE ole32 shell32 uuid windowscodecs bcrypt)
     target_compile_definitions(SampleCloudChameleon-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    target_link_libraries(SampleCloudChameleon-impl PRIVATE "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework ImageIO")
+    target_compile_options(SampleCloudChameleon-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    # Objective-C class names are process-wide: suffix them with the version (editor_window_mac.mm).
+    target_compile_definitions(SampleCloudChameleon-impl PRIVATE SCC_OBJC_SUFFIX=_${SCC_OBJC_SUFFIX})
 endif()
 scc_set_warnings(SampleCloudChameleon-impl)
 set_target_properties(SampleCloudChameleon-impl PROPERTIES FOLDER plugin)
+
+set(SCC_FORMATS CLAP VST3)
+if(APPLE)
+    list(APPEND SCC_FORMATS AUV2)
+endif()
 
 make_clapfirst_plugins(
     TARGET_NAME SampleCloudChameleon
@@ -148,15 +172,45 @@ make_clapfirst_plugins(
     BUNDLE_VERSION "${SCC_VERSION}"
     COPY_AFTER_BUILD FALSE
     WINDOWS_FOLDER_VST3 TRUE
-    PLUGIN_FORMATS CLAP VST3
-    ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins")
-# The .vst3 gets the VST3 SDK's base library from clap-wrapper; the .clap needs it for hosting VST3.
-target_link_libraries(SampleCloudChameleon_clap PRIVATE scc_vst3_hosting scc_vst3_base)
-foreach(t SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_all)
+    PLUGIN_FORMATS ${SCC_FORMATS}
+    ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
+    AUV2_MANUFACTURER_NAME "${SCC_VENDOR}"
+    AUV2_MANUFACTURER_CODE "SmCl"
+    AUV2_SUBTYPE_CODE "ScCh"
+    AUV2_INSTRUMENT_TYPE "aumu"
+    # the app: clap-wrapper's standalone host (audio and MIDI settings) around the plugin
+    STANDALONE_CONFIGURATIONS standalone "${SCC_NAME}" "${SCC_ID}"
+    STANDALONE_WINDOW_SIZE "${SCC_DEFAULT_SIZE}"
+    STANDALONE_BACKGROUND_COLOR "#0D1015")
+# The .vst3 gets the VST3 SDK's base library from clap-wrapper; the other formats need it for hosting VST3.
+foreach(t SampleCloudChameleon_clap SampleCloudChameleon_auv2 SampleCloudChameleon_standalone)
+    if(TARGET ${t})
+        target_link_libraries(${t} PRIVATE scc_vst3_hosting scc_vst3_base)
+    endif()
+endforeach()
+if(APPLE)
+    target_link_libraries(SampleCloudChameleon_vst3 PRIVATE scc_vst3_threadchecker)
+endif()
+foreach(t SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone SampleCloudChameleon_all)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES FOLDER plugin)
     endif()
 endforeach()
+
+# The plugin scanner that ships with each build (scan_process.cpp): next to the Windows app, and in
+# Contents/Helpers of every macOS bundle. The Windows plugins scan with rundll32 and need none.
+if(WIN32)
+    add_dependencies(SampleCloudChameleon_standalone scc-scan)
+    add_custom_command(TARGET SampleCloudChameleon_standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:scc-scan>" "$<TARGET_FILE_DIR:SampleCloudChameleon_standalone>/scc-scan.exe")
+else()
+    foreach(t SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone)
+        add_dependencies(${t} scc-scan)
+        add_custom_command(TARGET ${t} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${t}>/Helpers"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:scc-scan>" "$<TARGET_BUNDLE_CONTENT_DIR:${t}>/Helpers/scc-scan")
+    endforeach()
+endif()
 
 # --- test host ---
 option(SCC_BUILD_TESTS "Build scc-test-host and register the ctests" ON)
