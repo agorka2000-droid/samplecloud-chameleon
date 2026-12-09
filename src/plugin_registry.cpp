@@ -276,7 +276,7 @@ void PluginRegistry::Run(bool retryFailed)
         const auto it = std::find_if(old.begin(), old.end(), [&](const ScanEntry& o) {
             return o.format == format && Lower(o.path) == Lower(e.path) && o.size == e.size && o.mtime == e.mtime;
         });
-        if (it != old.end() && (it->ok || !retryFailed))
+        if (it != old.end() && (it->ok || !retryFailed || it->error == kSelfModuleError))
             result.push_back(*it);
         else
             todo.emplace_back(std::move(e), true);
@@ -302,7 +302,7 @@ void PluginRegistry::Run(bool retryFailed)
         e.error = r.ok ? std::string() : (r.error.empty() ? "not a plugin" : r.error);
         for (auto& d : r.plugins)
             if (!IsSelf(d)) e.plugins.push_back(std::move(d));
-        if (r.ok && e.plugins.empty()) e.error = "SampleCloud Chameleon itself";
+        if (r.ok && e.plugins.empty()) e.error = kSelfModuleError;
         std::lock_guard<std::mutex> lock(m_mutex);
         m_snap.entries.push_back(e);
         m_snap.done++;

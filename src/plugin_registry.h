@@ -17,6 +17,9 @@
 namespace scc
 {
 
+/// ScanEntry::error of Chameleon's own modules: they are not offered, listed or scanned again.
+inline constexpr const char* kSelfModuleError = "SampleCloud Chameleon itself";
+
 struct ScanEntry
 {
     std::string path; ///< module file or bundle, UTF-8

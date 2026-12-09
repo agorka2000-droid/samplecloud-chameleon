@@ -25,11 +25,12 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
 ```
 
 - **Finding plugins.** A background thread walks the standard CLAP and VST3 folders, `CLAP_PATH`,
-  and any folders you add in Settings. Each new or changed module is scanned in a **child process**:
-  `rundll32` runs `SccScanW`, an export of Chameleon's own DLL. A plugin that crashes or hangs
-  while loading only takes the scanner down, and it goes on the block list ("Retry blocked plugins"
-  scans it again). Results are cached in `%LOCALAPPDATA%\sample.cloud\chameleon\plugins.json`, keyed
-  by path, size and modification time.
+  and any folders you add in Settings > Plugin folders. Each new or changed module is scanned in a
+  **child process**: `rundll32` runs `SccScanW`, an export of Chameleon's own DLL. A plugin that
+  crashes or hangs while loading only takes the scanner down, and it goes on the block list ("Retry
+  blocked" in Settings > Plugins scans it again; that page lists everything found). Results are
+  cached in `%LOCALAPPDATA%\sample.cloud\chameleon\plugins.json`, keyed by path, size and
+  modification time.
 - **Matching.** `GET /v1/plugin-products` lists the synths the catalog has presets for, with their
   plugin ids (CLAP ids, VST3 class ids as 32 hex digits). The match runs **on your computer**, so
   your list of plugins never leaves it. A product that lists no ids for a format falls back to its
@@ -224,7 +225,8 @@ python tools\mcp_client.py 8799 $env:SCC_MCP_TOKEN out calls.json   # calls.json
 ```
 
 Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
-`SCC_EDITOR_PAGE=settings` opens the settings page. `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
+`SCC_EDITOR_PAGE=settings` opens the settings page (`settings:folders`, `settings:presets`,
+`settings:ai` or `settings:account` opens that section). `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
 ImGui frame (`SCC_EDITOR_SCREENSHOT_FRAME` picks which one). `SCC_EDITOR_SYNTH=<slug>` picks a synth
 in the sidebar (`odin-2`), and `SCC_EDITOR_GET=n` gets the n-th search result. `SAMPLECLOUD_API`
 points the plugin at a development server.

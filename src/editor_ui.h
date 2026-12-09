@@ -5,6 +5,7 @@
 
 #include "cloud_session.h"
 #include "product_match.h"
+#include "settings.h"
 
 #include <chrono>
 #include <cstdint>
@@ -42,6 +43,15 @@ private:
         Settings,
         Upload, ///< the hosted synth's current sound to the user's sample.cloud profile
     };
+    /// The sections of the Settings page, in its sidebar.
+    enum class SettingsSection
+    {
+        Plugins,
+        Folders,
+        Presets,
+        Ai,
+        Account,
+    };
 
     void ApplyThemeColors();
     void DrawBar(const CloudSession::View& v, float height);
@@ -53,7 +63,16 @@ private:
     void DrawAccount(const CloudSession::View& v, const char* why = "apply presets");
     void DrawStatus(const CloudSession::View& v);
     void DrawTerms(const CloudSession::View& v);
-    void DrawSettings();
+    void DrawSettings(const CloudSession::View& v);
+    void DrawSettingsPlugins();
+    void DrawSettingsFolders(Settings& s, bool& changed);
+    void DrawSettingsPresets(Settings& s, bool& changed);
+    void DrawSettingsAi(Settings& s, bool& mcpChanged);
+    void DrawSettingsAccount(const CloudSession::View& v);
+    /// A section's title and the line under it that says what it is for.
+    void SettingsHeading(const char* title, const char* about);
+    /// A label in the left column of a settings form; the control goes after it on the same line.
+    void FormLabel(const char* label);
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
     void OpenUpload();
@@ -129,6 +148,8 @@ private:
     UploadForm m_upload;
 
     std::string m_settingsError;
+    SettingsSection m_settingsSection = SettingsSection::Plugins;
+    char m_pluginQuery[128] = {}; ///< the filter above the list of plugins found
     int m_mcpPortEdit = 0; ///< the MCP port field while it is edited (0: not yet read)
 };
 

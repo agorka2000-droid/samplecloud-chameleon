@@ -118,7 +118,15 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
 {
     UseTheme(GetSettings().theme);
     // Development aids for screenshots from the test host: a page, a theme (not saved).
-    if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "settings") == 0) m_page = Page::Settings;
+    if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strncmp(page, "settings", 8) == 0)
+    {
+        m_page = Page::Settings; // "settings" or "settings:<section>"
+        const std::string section = page[8] == ':' ? page + 9 : "";
+        if (section == "folders") m_settingsSection = SettingsSection::Folders;
+        if (section == "presets") m_settingsSection = SettingsSection::Presets;
+        if (section == "ai") m_settingsSection = SettingsSection::Ai;
+        if (section == "account") m_settingsSection = SettingsSection::Account;
+    }
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
 }
@@ -267,7 +275,7 @@ void EditorUi::Frame()
     if (io.DisplaySize.y > barH + 4.0f) // not the Plugin view, where only the bar is ours
     {
         if (m_page == Page::Settings)
-            DrawSettings();
+            DrawSettings(v);
         else if (m_page == Page::Upload)
             DrawUpload(v);
         else
@@ -594,8 +602,14 @@ void EditorUi::DrawNothingInstalled(const CloudSession::View& v)
         }
     }
     ImGui::Spacing();
-    ImGui::TextWrapped("Installed one in a folder Chameleon does not look in? Add the folder in Settings.");
+    ImGui::TextWrapped("Installed one in a folder Chameleon does not look in? Add the folder in Settings > Plugin folders.");
     if (ImGui::Button("Scan again")) PluginRegistry::Instance().Scan(true, true);
+    ImGui::SameLine();
+    if (ImGui::Button("See the plugins found"))
+    {
+        m_page = Page::Settings;
+        m_settingsSection = SettingsSection::Plugins;
+    }
 }
 
 void EditorUi::DrawSidebar(const CloudSession::View& v, float)
@@ -1061,17 +1075,339 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
 // Settings
 // =====================================================================================
 
-void EditorUi::DrawSettings()
+void EditorUi::SettingsHeading(const char* title, const char* about)
+{
+    ImGui::PushFont(m_fontTitle);
+    ImGui::TextUnformatted(title);
+    ImGui::PopFont();
+    if (about && *about)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+        ImGui::TextWrapped("%s", about);
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(0, 8.0f * m_scale));
+}
+
+void EditorUi::FormLabel(const char* label)
+{
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", label);
+    ImGui::SameLine(150.0f * m_scale);
+}
+
+namespace
+{
+/// Dim text that wraps, under a control in the right column of a settings form.
+void Hint(const char* text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+/// Space between the rows of a settings form.
+void FormGap(float scale) { ImGui::Dummy(ImVec2(0, 6.0f * scale)); }
+
+bool IsSelfEntry(const ScanEntry& e) { return !e.ok && e.error == kSelfModuleError; }
+
+bool Contains(const std::string& haystack, const std::string& lowerNeedle) { return Lower(haystack).find(lowerNeedle) != std::string::npos; }
+} // namespace
+
+void EditorUi::DrawSettings(const CloudSession::View& v)
 {
     const ImGuiStyle& st = ImGui::GetStyle();
     ImGui::SetCursorPos(ImVec2(st.WindowPadding.x, ImGui::GetCursorPosY() + st.WindowPadding.y));
-    ImGui::BeginChild("##settings", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const float bodyH = std::max(60.0f, ImGui::GetContentRegionAvail().y - st.WindowPadding.y);
+    const float sideW = std::min(200.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.3f);
     Settings s = GetSettings();
     bool changed = false;
+    bool mcpChanged = false;
 
+    // the sections
+    ImGui::BeginChild("##settings-side", ImVec2(sideW, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("PRESET FILE");
+    ImGui::TextDisabled("SETTINGS");
     ImGui::PopFont();
+    int plugins = 0;
+    int blocked = 0;
+    {
+        const auto snap = PluginRegistry::Instance().Read();
+        for (const auto& e : snap.entries)
+            if (e.ok)
+                plugins += int(e.plugins.size());
+            else if (!IsSelfEntry(e))
+                ++blocked;
+    }
+    auto section = [&](const char* label, SettingsSection id, const std::string& count, bool warn) {
+        if (ImGui::Selectable(label, m_settingsSection == id)) m_settingsSection = id;
+        if (count.empty()) return;
+        ImGui::SameLine(ImGui::GetWindowWidth() - st.WindowPadding.x - ImGui::CalcTextSize(count.c_str()).x);
+        if (warn)
+            ImGui::TextColored(ColV(Th().warn), "%s", count.c_str());
+        else
+            ImGui::TextDisabled("%s", count.c_str());
+    };
+    section("Plugins", SettingsSection::Plugins, std::to_string(plugins), false);
+    section("Plugin folders", SettingsSection::Folders, blocked > 0 ? std::to_string(blocked) + " blocked" : std::string(), blocked > 0);
+    section("Presets", SettingsSection::Presets, {}, false);
+    section("AI assistants", SettingsSection::Ai, s.mcpEnabled ? "on" : "", false);
+    section("Account", SettingsSection::Account, {}, false);
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::BeginChild("##settings-main", ImVec2(0, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
+    switch (m_settingsSection)
+    {
+    case SettingsSection::Plugins: DrawSettingsPlugins(); break;
+    case SettingsSection::Folders: DrawSettingsFolders(s, changed); break;
+    case SettingsSection::Presets: DrawSettingsPresets(s, changed); break;
+    case SettingsSection::Ai: DrawSettingsAi(s, mcpChanged); break;
+    case SettingsSection::Account: DrawSettingsAccount(v); break;
+    }
+    if (!m_settingsError.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_settingsError.c_str());
+    ImGui::EndChild();
+
+    if (changed || mcpChanged) m_settingsError = SetSettings(s) ? std::string() : "Could not save the settings to " + SettingsFilePath();
+    if (mcpChanged) McpHub::Instance().ApplySettings(); // makes the token on the first enable
+}
+
+void EditorUi::DrawSettingsPlugins()
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    SettingsHeading("Plugins", "The CLAP and VST3 plugins Chameleon found on this computer. Synths that have presets on sample.cloud show up in Presets.");
+    const auto snap = PluginRegistry::Instance().Read();
+
+    struct Row
+    {
+        std::string name, format, vendor, version, status, tip;
+        int kind = 0; ///< 0 presets, 1 instrument, 2 effect, 3 blocked
+    };
+    std::vector<Row> rows;
+    int blocked = 0;
+    for (const auto& e : snap.entries)
+    {
+        if (IsSelfEntry(e)) continue;
+        if (!e.ok)
+        {
+            ++blocked;
+            Row r;
+            r.name = fs::u8path(e.path).filename().u8string();
+            r.format = FormatLabel(e.format);
+            r.status = "Could not load: " + e.error;
+            r.tip = e.path + "\n\nChameleon skips it. \"Retry blocked\" tries it again, for example after an update.";
+            r.kind = 3;
+            rows.push_back(std::move(r));
+            continue;
+        }
+        for (const auto& d : e.plugins)
+        {
+            Row r;
+            r.name = d.name;
+            r.format = FormatLabel(d.format);
+            r.vendor = d.vendor;
+            r.version = d.version;
+            r.tip = d.path + "\n" + d.id;
+            if (ProductOf(m_installed, d))
+            {
+                r.kind = 0;
+                r.status = "Presets on sample.cloud";
+            }
+            else if (d.instrument)
+            {
+                r.kind = 1;
+                r.status = "Instrument";
+            }
+            else
+            {
+                r.kind = 2;
+                r.status = "Effect";
+                r.tip += "\n\nChameleon loads instruments only.";
+            }
+            rows.push_back(std::move(r));
+        }
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        if ((a.kind == 3) != (b.kind == 3)) return b.kind == 3; // the blocked ones last
+        return Lower(a.name) != Lower(b.name) ? Lower(a.name) < Lower(b.name) : a.format < b.format;
+    });
+    const int total = int(rows.size()) - blocked;
+
+    // the toolbar: scan buttons and what the scan is doing on the left, the filter on the right
+    ImGui::BeginDisabled(snap.scanning);
+    if (ImGui::Button("Scan again")) PluginRegistry::Instance().Scan(true);
+    if (blocked > 0)
+    {
+        ImGui::SameLine();
+        if (ImGui::Button("Retry blocked")) PluginRegistry::Instance().Scan(true, true);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (snap.scanning)
+        ImGui::TextDisabled("Scanning %d of %d: %s", std::min(snap.done + 1, std::max(snap.total, 1)), std::max(snap.total, 1),
+                            fs::u8path(snap.current).filename().u8string().c_str());
+    else
+    {
+        ImGui::TextDisabled("%d plugin%s", total, total == 1 ? "" : "s");
+        if (blocked > 0)
+        {
+            ImGui::SameLine(0, 0);
+            ImGui::TextColored(ColV(Th().warn), ", %d blocked", blocked);
+        }
+    }
+    const float filterW = 200.0f * m_scale;
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - st.WindowPadding.x - filterW));
+    ImGui::SetNextItemWidth(filterW);
+    ImGui::InputTextWithHint("##plugin-filter", "Filter by name or vendor", m_pluginQuery, sizeof m_pluginQuery);
+
+    const std::string query = Lower(m_pluginQuery);
+    ImGui::Dummy(ImVec2(0, 2.0f * m_scale));
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingStretchProp;
+    const float tableH = std::max(ImGui::GetFrameHeight() * 3, ImGui::GetContentRegionAvail().y - (m_settingsError.empty() ? 0 : ImGui::GetFrameHeight()));
+    int shown = 0;
+    if (ImGui::BeginTable("##plugins", 5, flags, ImVec2(0, tableH)))
+    {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Plugin", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+        ImGui::TableSetupColumn("Format", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+        ImGui::TableSetupColumn("Vendor", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("Version", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.7f);
+        ImGui::TableHeadersRow();
+        for (const auto& r : rows)
+        {
+            if (!query.empty() && !Contains(r.name, query) && !Contains(r.vendor, query)) continue;
+            ++shown;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextUnformatted(r.name.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.tip.c_str());
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("%s", r.format.c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextDisabled("%s", r.vendor.c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextDisabled("%s", r.version.c_str());
+            ImGui::TableSetColumnIndex(4);
+            if (r.kind == 0)
+                ImGui::TextColored(ColV(Th().ok), "%s", r.status.c_str());
+            else if (r.kind == 3)
+                ImGui::TextColored(ColV(Th().warn), "%s", r.status.c_str());
+            else
+                ImGui::TextDisabled("%s", r.status.c_str());
+            if (r.kind == 3 && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.tip.c_str());
+        }
+        if (shown == 0)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Dummy(ImVec2(0, 4.0f * m_scale));
+            if (!rows.empty())
+                ImGui::TextDisabled("No plugin matches \"%s\".", m_pluginQuery);
+            else if (snap.scanning)
+                ImGui::TextDisabled("Looking for plugins...");
+            else
+            {
+                ImGui::TextUnformatted("No plugins found.");
+                ImGui::TextDisabled("Install a CLAP or VST3 synth, or add the folder it is in under Plugin folders; then Scan again.");
+            }
+        }
+        ImGui::EndTable();
+    }
+}
+
+void EditorUi::DrawSettingsFolders(Settings& s, bool& changed)
+{
+    SettingsHeading("Plugin folders", "Chameleon looks for plugins in these folders and in the folders inside them. Add one if a synth is installed elsewhere.");
+    bool rescan = false;
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_SizingStretchProp;
+    if (ImGui::BeginTable("##folders", 3, flags))
+    {
+        ImGui::TableSetupColumn("Format", ImGuiTableColumnFlags_WidthFixed, 90.0f * m_scale);
+        ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, 140.0f * m_scale);
+        ImGui::TableHeadersRow();
+        auto row = [&](const char* format, const std::string& folder, int customIndex) {
+            ImGui::PushID(format);
+            ImGui::PushID(folder.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", format);
+            ImGui::TableSetColumnIndex(1);
+            std::error_code ec;
+            const bool exists = fs::is_directory(fs::u8path(folder), ec);
+            ImGui::AlignTextToFramePadding();
+            if (exists)
+                ImGui::TextUnformatted(folder.c_str());
+            else
+            {
+                ImGui::TextDisabled("%s", folder.c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Not on this computer");
+            }
+            ImGui::TableSetColumnIndex(2);
+            if (exists && ImGui::SmallButton("Open")) Later([folder] { platform::OpenFolder(folder); });
+            if (customIndex >= 0)
+            {
+                if (exists) ImGui::SameLine();
+                if (ImGui::SmallButton("Remove"))
+                {
+                    s.pluginFolders.erase(s.pluginFolders.begin() + customIndex);
+                    changed = true;
+                    rescan = true;
+                }
+            }
+            ImGui::PopID();
+            ImGui::PopID();
+        };
+        const std::vector<std::string> custom = s.pluginFolders;
+        auto isCustom = [&](const std::string& f) { return std::find(custom.begin(), custom.end(), f) != custom.end(); };
+        for (host::Format f : {host::Format::Clap, host::Format::Vst3})
+            for (const auto& folder : PluginRegistry::Folders(f))
+                if (!isCustom(folder)) row(FormatLabel(f), folder, -1);
+        for (size_t i = 0; i < custom.size() && !rescan; ++i) row("CLAP, VST3", custom[i], int(i));
+        ImGui::EndTable();
+    }
+    ImGui::Dummy(ImVec2(0, 4.0f * m_scale));
+    if (ImGui::Button("Add a folder..."))
+        Later([this] {
+            if (auto picked = platform::PickFolder(m_nativeWindow, "Add a folder with CLAP or VST3 plugins", {}))
+            {
+                Settings st = GetSettings();
+                if (std::find(st.pluginFolders.begin(), st.pluginFolders.end(), *picked) == st.pluginFolders.end()) st.pluginFolders.push_back(*picked);
+                m_settingsError = SetSettings(st) ? std::string() : "Could not save the settings to " + SettingsFilePath();
+                PluginRegistry::Instance().Scan(true);
+            }
+        });
+    if (rescan) Later([] { PluginRegistry::Instance().Scan(true); }); // after the settings are saved
+}
+
+void EditorUi::DrawSettingsPresets(Settings& s, bool& changed)
+{
+    SettingsHeading("Presets", "How Chameleon loads synths and preset files.");
+
+    FormLabel("Plugin format");
+    ImGui::BeginGroup();
+    const bool vst3 = s.preferFormat == "vst3";
+    if (ImGui::RadioButton("CLAP", !vst3))
+    {
+        s.preferFormat = "clap";
+        changed = true;
+    }
+    ImGui::SameLine(0, 24.0f * m_scale);
+    if (ImGui::RadioButton("VST3", vst3))
+    {
+        s.preferFormat = "vst3";
+        changed = true;
+    }
+    Hint("Which one to load when a synth is installed in both formats.");
+    ImGui::EndGroup();
+    FormGap(m_scale);
+
+    FormLabel("Preset file");
+    ImGui::BeginGroup();
     ImGui::BeginDisabled(!m_plugin.Hosted());
     if (ImGui::Button("Apply a preset file..."))
         Later([this] {
@@ -1085,38 +1421,26 @@ void EditorUi::DrawSettings()
             }
         });
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextDisabled(".fxp, .fxb, .vstpreset, .odin, .mlprog, .sxsnp, .ff2preset, .xml, .json; or drop one on the window");
+    Hint(m_plugin.Hosted() ? "Loads a preset file from disk into the synth. You can also drop the file on the window."
+                           : "Choose a synth first; then you can load a preset file from disk into it, or drop the file on the window.");
+    Hint("Files: .fxp, .fxb, .vstpreset, .odin, .mlprog, .sxsnp, .ff2preset, .xml, .json");
+    ImGui::EndGroup();
+}
 
-    ImGui::Spacing();
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("WHEN A SYNTH IS INSTALLED AS CLAP AND VST3, LOAD");
-    ImGui::PopFont();
-    const bool vst3 = s.preferFormat == "vst3";
-    if (ImGui::RadioButton("CLAP", !vst3))
-    {
-        s.preferFormat = "clap";
-        changed = true;
-    }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("VST3", vst3))
-    {
-        s.preferFormat = "vst3";
-        changed = true;
-    }
+void EditorUi::DrawSettingsAi(Settings& s, bool& mcpChanged)
+{
+    SettingsHeading("AI assistants",
+                    "An MCP server on this computer lets AI assistants such as Claude Code list and set the synth's parameters, play notes and "
+                    "read what they sound like, keep snapshots and load another synth. Only clients that have the token can use it.");
 
-    ImGui::Spacing();
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("AI ASSISTANTS (MCP)");
-    ImGui::PopFont();
-    bool mcpChanged = false;
-    if (ImGui::Checkbox("Let AI assistants on this computer design sounds on the hosted synth", &s.mcpEnabled)) mcpChanged = true;
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Starts an MCP server on 127.0.0.1: an assistant that has the token can list and set the synth's parameters,\n"
-                          "render notes and read their analysis, keep snapshots and load another synth.");
+    FormLabel("MCP server");
+    if (ImGui::Checkbox("On##mcp", &s.mcpEnabled)) mcpChanged = true;
+    FormGap(m_scale);
+
+    FormLabel("Port");
     if (m_mcpPortEdit == 0) m_mcpPortEdit = s.mcpPort;
     ImGui::SetNextItemWidth(110.0f * m_scale);
-    ImGui::InputInt("Port##mcp", &m_mcpPortEdit, 0, 0);
+    ImGui::InputInt("##mcp-port", &m_mcpPortEdit, 0, 0);
     if (ImGui::IsItemDeactivatedAfterEdit())
     {
         m_mcpPortEdit = std::clamp(m_mcpPortEdit, 1024, 65535);
@@ -1126,143 +1450,73 @@ void EditorUi::DrawSettings()
             mcpChanged = true;
         }
     }
-    if (s.mcpEnabled && !s.mcpToken.empty())
-    {
-        const auto status = mcp::Server::Instance().GetStatus();
-        ImGui::SameLine();
-        if (status.running)
-        {
-            ImGui::TextColored(ColV(Th().ok), "Running at http://127.0.0.1:%d/mcp", status.port);
-            if (status.calls > 0)
-            {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%llu calls%s%s", static_cast<unsigned long long>(status.calls), status.lastClient.empty() ? "" : ", last from ",
-                                    status.lastClient.c_str());
-            }
-        }
-        else
-            ImGui::TextColored(ColV(Th().warn), "Not running: %s", status.error.empty() ? "starting" : status.error.c_str());
-        const std::string url = "http://127.0.0.1:" + std::to_string(s.mcpPort) + "/mcp";
-        if (ImGui::Button("Copy the Claude Code command"))
-            ImGui::SetClipboardText(("claude mcp add --transport http chameleon " + url + " --header \"Authorization: Bearer " + s.mcpToken + "\"").c_str());
-        ImGui::SameLine();
-        if (ImGui::Button("Copy the token")) ImGui::SetClipboardText(s.mcpToken.c_str());
-        ImGui::SameLine();
-        if (ImGui::Button("New token"))
-        {
-            s.mcpToken = mcp::NewToken(); // connected assistants need the new one
-            mcpChanged = true;
-        }
-        ImGui::TextDisabled("Other MCP clients: Streamable HTTP at %s, header \"Authorization: Bearer <token>\".", url.c_str());
-    }
+    if (!s.mcpEnabled || s.mcpToken.empty()) return;
+    FormGap(m_scale);
 
-    ImGui::Spacing();
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("PLUGIN FOLDERS");
-    ImGui::PopFont();
-    for (const auto& f : PluginRegistry::Folders(host::Format::Clap)) ImGui::TextDisabled("CLAP  %s", f.c_str());
-    for (const auto& f : PluginRegistry::Folders(host::Format::Vst3)) ImGui::TextDisabled("VST3  %s", f.c_str());
-    for (size_t i = 0; i < s.pluginFolders.size(); ++i)
+    FormLabel("Status");
+    ImGui::BeginGroup();
+    const auto status = mcp::Server::Instance().GetStatus();
+    if (status.running)
     {
-        ImGui::TextUnformatted(s.pluginFolders[i].c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton(("Remove##f" + std::to_string(i)).c_str()))
-        {
-            s.pluginFolders.erase(s.pluginFolders.begin() + std::ptrdiff_t(i));
-            changed = true;
-            break;
-        }
+        ImGui::TextColored(ColV(Th().ok), "Running at http://127.0.0.1:%d/mcp", status.port);
+        if (status.calls > 0)
+            ImGui::TextDisabled("%llu calls%s%s", static_cast<unsigned long long>(status.calls), status.lastClient.empty() ? "" : ", the last from ",
+                                status.lastClient.c_str());
     }
-    if (ImGui::Button("Add a folder..."))
-        Later([this] {
-            if (auto picked = platform::PickFolder(m_nativeWindow, "Add a folder with CLAP or VST3 plugins", {}))
-            {
-                Settings st = GetSettings();
-                if (std::find(st.pluginFolders.begin(), st.pluginFolders.end(), *picked) == st.pluginFolders.end()) st.pluginFolders.push_back(*picked);
-                m_settingsError = SetSettings(st) ? std::string() : "Could not save the settings to " + SettingsFilePath();
-                PluginRegistry::Instance().Scan(true);
-            }
-        });
+    else
+        ImGui::TextColored(ColV(Th().warn), "Not running: %s", status.error.empty() ? "starting" : status.error.c_str());
+    ImGui::EndGroup();
+    FormGap(m_scale);
 
-    ImGui::Spacing();
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("PLUGINS FOUND");
-    ImGui::PopFont();
-    const auto snap = PluginRegistry::Instance().Read();
-    ImGui::BeginDisabled(snap.scanning);
-    if (ImGui::Button("Scan again")) PluginRegistry::Instance().Scan(true);
+    FormLabel("Connect");
+    ImGui::BeginGroup();
+    const std::string url = "http://127.0.0.1:" + std::to_string(s.mcpPort) + "/mcp";
+    if (ImGui::Button("Copy the Claude Code command"))
+        ImGui::SetClipboardText(("claude mcp add --transport http chameleon " + url + " --header \"Authorization: Bearer " + s.mcpToken + "\"").c_str());
     ImGui::SameLine();
-    if (ImGui::Button("Retry blocked plugins")) PluginRegistry::Instance().Scan(true, true);
-    ImGui::EndDisabled();
-    if (snap.scanning)
+    if (ImGui::Button("Copy the token")) ImGui::SetClipboardText(s.mcpToken.c_str());
+    ImGui::SameLine();
+    if (ImGui::Button("New token"))
     {
-        ImGui::SameLine();
-        ImGui::TextDisabled("Scanning %d/%d: %s", snap.done, snap.total, fs::u8path(snap.current).filename().u8string().c_str());
+        s.mcpToken = mcp::NewToken(); // connected assistants need the new one
+        mcpChanged = true;
     }
-    if (ImGui::BeginTable("##modules", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp))
-    {
-        ImGui::TableSetupColumn("Plugin", ImGuiTableColumnFlags_WidthStretch, 2.0f);
-        ImGui::TableSetupColumn("Format", ImGuiTableColumnFlags_WidthStretch, 0.6f);
-        ImGui::TableSetupColumn("Vendor / version", ImGuiTableColumnFlags_WidthStretch, 1.6f);
-        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 2.0f);
-        ImGui::TableHeadersRow();
-        for (const auto& e : snap.entries)
-        {
-            if (!e.ok)
-            {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted(fs::u8path(e.path).filename().u8string().c_str());
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.path.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextDisabled("%s", FormatLabel(e.format));
-                ImGui::TableSetColumnIndex(3);
-                ImGui::TextColored(ColV(Th().warn), "Blocked: %s", e.error.c_str());
-                continue;
-            }
-            for (const auto& d : e.plugins)
-            {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted(d.name.c_str());
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", d.path.c_str(), d.id.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextDisabled("%s", FormatLabel(d.format));
-                ImGui::TableSetColumnIndex(2);
-                ImGui::TextDisabled("%s %s", d.vendor.c_str(), d.version.c_str());
-                ImGui::TableSetColumnIndex(3);
-                const InstalledProduct* p = ProductOf(m_installed, d);
-                if (p)
-                    ImGui::TextColored(ColV(Th().ok), "Presets on sample.cloud");
-                else
-                    ImGui::TextDisabled(d.instrument ? "Instrument" : "Effect (not offered)");
-            }
-        }
-        ImGui::EndTable();
-    }
+    Hint(("Other MCP clients: Streamable HTTP at " + url + ", header \"Authorization: Bearer <token>\". A new token cuts off the clients that have the old one.").c_str());
+    ImGui::EndGroup();
+}
 
-    ImGui::Spacing();
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("ACCOUNT");
-    ImGui::PopFont();
-    m_plugin.Cloud().Read([&](const CloudSession::View& v) {
-        if (v.account == CloudSession::Account::SignedIn)
-        {
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("Signed in as %s (shared with SampleCloud Player)", v.userName.c_str());
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Sign out")) Later([this] { m_plugin.Cloud().SignOut(); });
-        }
-        else
-            ImGui::TextDisabled("Not signed in");
-    });
-    ImGui::Spacing();
-    ImGui::TextDisabled("%s %s, (c) %s %s. Presets: see each preset's page on sample.cloud for its author and license.", SCC_NAME, SCC_VERSION,
-                        SCC_YEAR, SCC_VENDOR);
-    if (!m_settingsError.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_settingsError.c_str());
-    if (changed || mcpChanged) m_settingsError = SetSettings(s) ? std::string() : "Could not save the settings to " + SettingsFilePath();
-    if (mcpChanged) McpHub::Instance().ApplySettings(); // makes the token on the first enable
-    ImGui::EndChild();
+void EditorUi::DrawSettingsAccount(const CloudSession::View& v)
+{
+    using A = CloudSession::Account;
+    SettingsHeading("Account", "Chameleon shares its sample.cloud account with SampleCloud Player.");
+
+    FormLabel("sample.cloud");
+    ImGui::BeginGroup();
+    if (v.account == A::SignedIn)
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Signed in as %s", v.userName.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Sign out")) Later([this] { m_plugin.Cloud().SignOut(); });
+    }
+    else if (v.account == A::Checking)
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Checking...");
+    }
+    else
+        DrawAccount(v, "get and upload presets");
+    ImGui::EndGroup();
+    FormGap(m_scale);
+
+    FormLabel("Version");
+    ImGui::BeginGroup();
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s %s", SCC_NAME, SCC_VERSION);
+    ImGui::SameLine();
+    if (ImGui::Button("Open sample.cloud")) Later([] { platform::OpenUrl("https://sample.cloud"); });
+    Hint((std::string("(c) ") + SCC_YEAR + " " + SCC_VENDOR + ". Each preset's page on sample.cloud gives its author and license.").c_str());
+    ImGui::EndGroup();
 }
 
 } // namespace scc
