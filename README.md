@@ -168,7 +168,7 @@ needs next to it). Copy the plugins to your CLAP / VST3 folder, for example
 
 ```powershell
 pwsh packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
-iscc /DAppVersion=0.1.0 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
+iscc /DAppVersion=0.1.1 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
 ```
 
 macOS (a universal binary):
@@ -176,7 +176,7 @@ macOS (a universal binary):
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSCC_BUILD_TESTS=OFF
 cmake --build build --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone
-packaging/macos/package.sh build 0.1.0 dist   # ad-hoc signs the bundles, builds dist/*.pkg
+packaging/macos/package.sh build 0.1.1 dist   # ad-hoc signs the bundles, builds dist/*.pkg
 ```
 
 The bundles (`.clap`, `.vst3`, `.component`, `.app`) end up in `build/plugins`. Each carries the
