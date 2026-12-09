@@ -1,6 +1,6 @@
 ; Inno Setup script of the SampleCloud Chameleon installer for Windows x64.
 ;
-;   iscc /DAppVersion=0.1.1 /DStageDir=<folder> /DOutputDir=<folder> packaging\windows\chameleon.iss
+;   iscc /DAppVersion=0.1.2 /DStageDir=<folder> /DOutputDir=<folder> packaging\windows\chameleon.iss
 ;
 ; StageDir holds what packaging/windows/stage.ps1 copies there:
 ;   SampleCloud Chameleon.clap, SampleCloud Chameleon.vst3\ (bundle folder),

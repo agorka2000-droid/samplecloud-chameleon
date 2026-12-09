@@ -129,6 +129,8 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     }
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
+    if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
+    m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
 }
 
 void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
@@ -271,6 +273,16 @@ void EditorUi::Frame()
     TrackRetry(m_uploadConfigRetry, !v.uploadConfigError.empty() && v.uploadConfigRetryable, v.uploadConfigLoading);
     TrackRetry(m_uploadRetry, !v.uploadError.empty() && v.uploadRetryable, v.uploading);
     UpdateInstalled(v);
+    if (!m_devLoad.empty() && !m_installed.empty())
+    {
+        for (const auto& d : PluginRegistry::Instance().Plugins(true))
+            if (Lower(d.name).find(m_devLoad) != std::string::npos)
+            {
+                LoadSynth(d);
+                break;
+            }
+        m_devLoad.clear();
+    }
     DrawBar(v, barH);
     if (io.DisplaySize.y > barH + 4.0f) // not the Plugin view, where only the bar is ours
     {
@@ -430,6 +442,13 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::PopStyleColor();
     if (!m_plugin.MissingReason().empty() && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s: %s", m_plugin.Missing().name.c_str(), m_plugin.MissingReason().c_str());
+    else if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Load a synth on its own, without a preset. Then its presets on sample.cloud are listed.");
+    if (m_devOpenMenu)
+    {
+        ImGui::OpenPopup("##pluginMenu");
+        m_devOpenMenu = false;
+    }
     DrawPluginMenu();
     ImGui::SameLine();
 
@@ -499,11 +518,38 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::SetCursorPos(ImVec2(0, height));
 }
 
+void EditorUi::LoadSynth(const host::PluginDesc& d)
+{
+    // its presets only, when sample.cloud has some
+    if (const InstalledProduct* p = ProductOf(m_installed, d))
+    {
+        m_productFilter = p->product.slug;
+        m_category.clear();
+    }
+    Later([this, d] {
+        std::string error;
+        m_plugin.LoadHosted(d, error);
+    });
+}
+
 void EditorUi::DrawPluginMenu()
 {
+    if (!ImGui::IsPopupOpen("##pluginMenu")) m_synthQuery[0] = 0;
     if (!ImGui::BeginPopup("##pluginMenu")) return;
     const auto plugins = PluginRegistry::Instance().Plugins(true);
-    if (plugins.empty()) ImGui::TextDisabled("No instruments found yet");
+    if (plugins.empty())
+        ImGui::TextDisabled("No instruments found yet. See Settings > Plugins.");
+    else
+    {
+        ImGui::TextDisabled("Load a synth without a preset:");
+        if (plugins.size() > 8)
+        {
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputTextWithHint("##synth-filter", "Filter", m_synthQuery, sizeof m_synthQuery);
+        }
+    }
+    const std::string query = Lower(m_synthQuery);
     // the ones sample.cloud has presets for first
     auto withPresets = [&](const host::PluginDesc& d) { return ProductOf(m_installed, d) != nullptr; };
     for (int pass = 0; pass < 2; ++pass)
@@ -512,8 +558,10 @@ void EditorUi::DrawPluginMenu()
         for (const auto& d : plugins)
         {
             if (withPresets(d) != (pass == 0)) continue;
+            if (!query.empty() && Lower(d.name).find(query) == std::string::npos && Lower(d.vendor).find(query) == std::string::npos) continue;
             if (!header)
             {
+                ImGui::Spacing();
                 ImGui::PushFont(m_fontLabel);
                 ImGui::TextDisabled(pass == 0 ? "WITH PRESETS ON SAMPLE.CLOUD" : "OTHER INSTRUMENTS");
                 ImGui::PopFont();
@@ -522,11 +570,7 @@ void EditorUi::DrawPluginMenu()
             const auto* h = m_plugin.Hosted();
             const bool current = h && h->Desc().format == d.format && h->Desc().id == d.id;
             const std::string label = d.name + "  (" + FormatLabel(d.format) + (d.vendor.empty() ? "" : ", " + d.vendor) + ")##" + d.path + d.id;
-            if (ImGui::Selectable(label.c_str(), current))
-                Later([this, d] {
-                    std::string error;
-                    m_plugin.LoadHosted(d, error);
-                });
+            if (ImGui::Selectable(label.c_str(), current)) LoadSynth(d);
         }
     }
     if (m_plugin.Hosted())
@@ -643,6 +687,23 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float)
             ImGui::SameLine();
             ImGui::TextDisabled("%lld", static_cast<long long>(it->second));
         }
+    }
+
+    // the synth picked in the list, when another one (or none) is loaded
+    for (const auto& p : m_installed)
+    {
+        if (p.product.slug != m_productFilter) continue;
+        const auto* h = m_plugin.Hosted();
+        const InstalledProduct* hostedProduct = h ? ProductOf(m_installed, h->Desc()) : nullptr;
+        if (hostedProduct && hostedProduct->product.slug == p.product.slug) break;
+        if (const host::PluginDesc* d = PickPlugin(p, GetSettings().preferFormat))
+        {
+            ImGui::Spacing();
+            const std::string label = Ellipsize("Load " + p.product.name, ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().FramePadding.x);
+            if (ImGui::Button((label + "##load-synth").c_str(), ImVec2(-FLT_MIN, 0))) LoadSynth(*d);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Load %s without a preset (%s)", p.product.name.c_str(), FormatLabel(d->format));
+        }
+        break;
     }
 
     ImGui::Spacing();
@@ -1182,6 +1243,7 @@ void EditorUi::DrawSettingsPlugins()
     {
         std::string name, format, vendor, version, status, tip;
         int kind = 0; ///< 0 presets, 1 instrument, 2 effect, 3 blocked
+        host::PluginDesc desc;
     };
     std::vector<Row> rows;
     int blocked = 0;
@@ -1208,6 +1270,7 @@ void EditorUi::DrawSettingsPlugins()
             r.vendor = d.vendor;
             r.version = d.version;
             r.tip = d.path + "\n" + d.id;
+            r.desc = d;
             if (ProductOf(m_installed, d))
             {
                 r.kind = 0;
@@ -1267,7 +1330,8 @@ void EditorUi::DrawSettingsPlugins()
                                   ImGuiTableFlags_SizingStretchProp;
     const float tableH = std::max(ImGui::GetFrameHeight() * 3, ImGui::GetContentRegionAvail().y - (m_settingsError.empty() ? 0 : ImGui::GetFrameHeight()));
     int shown = 0;
-    if (ImGui::BeginTable("##plugins", 5, flags, ImVec2(0, tableH)))
+    const auto* hosted = m_plugin.Hosted();
+    if (ImGui::BeginTable("##plugins", 6, flags, ImVec2(0, tableH)))
     {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Plugin", ImGuiTableColumnFlags_WidthStretch, 2.2f);
@@ -1275,6 +1339,7 @@ void EditorUi::DrawSettingsPlugins()
         ImGui::TableSetupColumn("Vendor", ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("Version", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.7f);
+        ImGui::TableSetupColumn("##load", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Loaded").x + 2 * st.FramePadding.x);
         ImGui::TableHeadersRow();
         for (const auto& r : rows)
         {
@@ -1298,6 +1363,22 @@ void EditorUi::DrawSettingsPlugins()
             else
                 ImGui::TextDisabled("%s", r.status.c_str());
             if (r.kind == 3 && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.tip.c_str());
+            ImGui::TableSetColumnIndex(5);
+            if (r.kind == 0 || r.kind == 1)
+            {
+                if (hosted && hosted->Desc().format == r.desc.format && hosted->Desc().id == r.desc.id)
+                    ImGui::TextColored(ColV(Th().accentText), "Loaded");
+                else
+                {
+                    ImGui::PushID(shown);
+                    if (ImGui::SmallButton("Load"))
+                    {
+                        LoadSynth(r.desc);
+                        if (r.kind == 0) m_page = Page::Browser; // its presets
+                    }
+                    ImGui::PopID();
+                }
+            }
         }
         if (shown == 0)
         {

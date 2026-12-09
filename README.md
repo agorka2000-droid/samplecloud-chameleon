@@ -169,7 +169,7 @@ needs next to it). Copy the plugins to your CLAP / VST3 folder, for example
 
 ```powershell
 pwsh packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
-iscc /DAppVersion=0.1.1 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
+iscc /DAppVersion=0.1.2 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
 ```
 
 macOS (a universal binary):
@@ -177,7 +177,7 @@ macOS (a universal binary):
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSCC_BUILD_TESTS=OFF
 cmake --build build --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone
-packaging/macos/package.sh build 0.1.1 dist   # ad-hoc signs the bundles, builds dist/*.pkg
+packaging/macos/package.sh build 0.1.2 dist   # ad-hoc signs the bundles, builds dist/*.pkg
 ```
 
 The bundles (`.clap`, `.vst3`, `.component`, `.app`) end up in `build/plugins`. Each carries the
@@ -228,8 +228,9 @@ Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
 `SCC_EDITOR_PAGE=settings` opens the settings page (`settings:folders`, `settings:presets`,
 `settings:ai` or `settings:account` opens that section). `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
 ImGui frame (`SCC_EDITOR_SCREENSHOT_FRAME` picks which one). `SCC_EDITOR_SYNTH=<slug>` picks a synth
-in the sidebar (`odin-2`), and `SCC_EDITOR_GET=n` gets the n-th search result. `SAMPLECLOUD_API`
-points the plugin at a development server.
+in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a preset (`surge`),
+`SCC_EDITOR_MENU=1` opens the synth menu, and `SCC_EDITOR_GET=n` gets the n-th search result.
+`SAMPLECLOUD_API` points the plugin at a development server.
 
 ## Layout
 
@@ -252,6 +253,8 @@ points the plugin at a development server.
   on GitHub Actions, but the editor has not been tried in a DAW on a Mac yet. Chameleon hosts CLAP
   and VST3 synths there; hosting Audio Units comes later. `scc-test-host` is Windows only.
 - No Linux build yet.
+- No VST2: Chameleon is not built as a VST2 (Steinberg no longer licenses it), and it does not load
+  VST2 synths yet. [docs/vst2.md](docs/vst2.md) has what is possible and the plan.
 - Hosted synths run in Chameleon's process. The scan is protected; loading a synth that crashes
   takes the DAW down, as it would without Chameleon.
 - Slots are continuous 0–1 parameters with a default of 0: a DAW cannot know a synth's steps or

@@ -56,6 +56,8 @@ private:
     void ApplyThemeColors();
     void DrawBar(const CloudSession::View& v, float height);
     void DrawPluginMenu();
+    /// Loads a synth without a preset and lists its presets (when sample.cloud has some).
+    void LoadSynth(const host::PluginDesc& d);
     void DrawBrowser(const CloudSession::View& v);
     void DrawSidebar(const CloudSession::View& v, float width);
     void DrawResults(const CloudSession::View& v);
@@ -121,8 +123,11 @@ private:
 
     // search
     char m_query[256] = {};
+    char m_synthQuery[64] = {}; ///< the filter in the synth menu
     std::string m_productFilter; ///< a product slug; empty = every installed one
     std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched
+    std::string m_devLoad;          ///< SCC_EDITOR_LOAD: part of a synth's name (lowercase), loaded once found
+    bool m_devOpenMenu = false;     ///< SCC_EDITOR_MENU: the synth menu opens on the first frame
     std::string m_category;      ///< empty = any
     CloudSession::SearchFilters m_searched;
     bool m_searchedOnce = false;

@@ -93,4 +93,12 @@ with your audio interface and MIDI keyboard instead of a DAW.
 - The same Windows menu, and the **File** menu on macOS, save and load the state (the synth and its
   sound) to a file, reset it, and turn **Restore Last Session** on or off.
 - The app finds the same plugins as the DAW plugin, in the standard CLAP and VST3 folders and the
-  folders you add under **Settings**.
+  folders you add under **Settings > Plugin folders**. **Settings > Plugins** lists what it found.
+
+## Loading a synth without a preset
+
+Picking a preset loads its synth. To start from the synth instead, click the synth button at the
+top left (**Choose a synth**) and pick one, or click **Load** next to it in **Settings > Plugins**.
+Chameleon then lists only that synth's presets on sample.cloud; click **All installed** in the
+sidebar to see every synth's again. With a synth picked in the sidebar, **Load <synth>** under the
+list loads it without a preset too.
