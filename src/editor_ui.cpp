@@ -1019,7 +1019,15 @@ void EditorUi::DrawStatus(const CloudSession::View& v)
     if (v.installFailed && !v.installMessage.empty())
     {
         ImGui::TextColored(ColV(Th().error), "%s", v.installMessage.c_str());
-        if (v.installRetryable)
+        if (v.installNeedsSignIn && v.account != CloudSession::Account::SignedIn)
+        {
+            ImGui::SameLine();
+            if (v.account == CloudSession::Account::SigningIn)
+                ImGui::TextDisabled("Confirm the code above on sample.cloud; the preset follows.");
+            else if (AccentButton("Sign in##status"))
+                m_plugin.Cloud().SignIn();
+        }
+        else if (v.installRetryable)
         {
             ImGui::SameLine();
             if (RetryButton("install", m_installRetry)) m_plugin.Cloud().RetryInstall();

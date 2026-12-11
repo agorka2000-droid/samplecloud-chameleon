@@ -165,6 +165,7 @@ public:
         std::string installMessage;
         bool installFailed = false;
         bool installRetryable = false; ///< RetryInstall may help
+        bool installNeedsSignIn = false; ///< failed for want of an account; it runs again after SignIn
 
         // preset upload
         bool uploadConfigLoading = false;

@@ -301,6 +301,10 @@ void CloudSession::SignIn()
             v.verificationUrl.clear();
         });
         CheckAccount();
+        // the preset that asked for the sign-in
+        bool again = false;
+        Read([&](const View& v) { again = v.account == Account::SignedIn && v.installNeedsSignIn && !v.installing; });
+        if (again) RetryInstall();
     });
 }
 
@@ -531,6 +535,7 @@ void CloudSession::GetPreset(const std::string& assetId, const std::string& titl
         v.installing = true;
         v.installFailed = false;
         v.installRetryable = false;
+        v.installNeedsSignIn = false;
         v.installTitle = title;
         v.installMessage = "Getting " + title + "...";
         v.progress = {};
@@ -547,6 +552,18 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
             v.installFailed = true;
             v.installRetryable = retryable;
             v.installMessage = msg;
+        });
+    };
+    // no account: the status bar offers to sign in, and the preset comes once that is done
+    auto failed = [&](const sc::Error& e) {
+        HandleSignedOutError(e);
+        if (e.kind != sc::Error::Kind::NotSignedIn) return fail(Friendly(e), Retryable(e));
+        Update([&](View& v) {
+            v.installing = false;
+            v.installFailed = true;
+            v.installRetryable = false;
+            v.installNeedsSignIn = true;
+            v.installMessage = "Sign in to sample.cloud to apply " + title + " (free).";
         });
     };
     const sc::Target target = sc::Target::Asset(assetId);
@@ -567,8 +584,7 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
             });
             return;
         }
-        HandleSignedOutError(e);
-        fail(Friendly(e), Retryable(e));
+        failed(e);
         return;
     }
 
@@ -579,8 +595,7 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
     auto installed = m_client->Install(target, library, opt);
     if (!installed)
     {
-        HandleSignedOutError(installed.error());
-        fail(Friendly(installed.error()), Retryable(installed.error()));
+        failed(installed.error());
         return;
     }
     const std::filesystem::path file = installed->MainFile();
