@@ -252,6 +252,7 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "set_parameters") return SetParameters(*e, args, reply);
         if (name == "render") return Render(*e, args, reply);
         if (name == "snapshot") return reply(Ok(Snapshot(*e, args)));
+        if (name == "set_preset_name") return reply(Ok(SetPresetName(*e, args)));
         reply(mcp::ToolError("unknown tool: " + name));
     }
     catch (const std::exception& ex)
@@ -525,6 +526,17 @@ json McpHub::Snapshot(Entry& e, const json& args)
         return {{"instance", e.id}, {"restored", name}};
     }
     throw std::runtime_error("\"action\" is save, restore, delete or list");
+}
+
+json McpHub::SetPresetName(Entry& e, const json& args)
+{
+    bool inSynth = false;
+    std::string error;
+    if (!e.plugin->RenamePreset(ArgString(args, "name"), inSynth, error)) throw std::runtime_error(error);
+    json r = {{"instance", e.id}, {"preset", e.plugin->Preset().title}, {"in_synth", inSynth}};
+    r["note"] = inSynth ? "the synth shows the name too, and its saved presets carry it"
+                        : e.plugin->m_hosted->Desc().name + " keeps no name Chameleon can change; Chameleon's title and the upload form use it";
+    return r;
 }
 
 // ---------------------------------------------------------------------------- render
@@ -874,6 +886,14 @@ json McpHub::Tools()
                                         "description": "pictures to return; default both, [] for none"}
                          })J",
                          json::array(), true));
+    tools.push_back(tool("set_preset_name", "Name the preset",
+                         "Names the current sound: the preset title Chameleon shows and saves with the project, which the upload "
+                         "form starts from, and the synth's own patch name where its state keeps one (Vital and other synths with "
+                         "JSON or XML state). Give the sound a short descriptive name once it is designed.",
+                         R"J({
+                             "name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "e.g. \"Glassy Pluck\""}
+                         })J",
+                         json::array({"name"}), false));
     tools.push_back(tool("snapshot", "Synth snapshots",
                          "Saves the synth's whole current sound under a name, restores it, deletes it, or lists them: for A/B comparisons "
                          "and to get back to where you started. Kept while the DAW runs (not saved with the project).",

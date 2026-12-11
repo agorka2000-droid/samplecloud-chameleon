@@ -339,6 +339,17 @@ public:
         return SetComponentState(comp, ctrlSize ? &ctrl : nullptr);
     }
 
+    bool SaveOwnState(std::vector<uint8_t>& out) override
+    {
+        auto comp = owned(new MemoryStream());
+        if (m_component->getState(comp) != kResultOk) return false;
+        const auto* p = reinterpret_cast<const uint8_t*>(comp->getData());
+        out = SplitState(std::vector<uint8_t>(p, p + comp->getSize())).core;
+        return true;
+    }
+
+    bool LoadOwnState(const std::vector<uint8_t>& data) override { return SetOwnState(data); }
+
     bool SavePreset(std::vector<uint8_t>& out, std::string& extension) override
     {
         auto s = owned(new MemoryStream());

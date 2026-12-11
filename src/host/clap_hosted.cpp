@@ -4,6 +4,7 @@
 #include "hosted_plugin.h"
 #include "module_loader.h"
 #include "preset_files.h"
+#include "state_layers.h"
 
 #include <clap/clap.h>
 #include <clap/ext/preset-load.h>
@@ -267,6 +268,15 @@ public:
         VectorIStream s{&data};
         return m_extState->load(m_plugin, &s.api);
     }
+
+    bool SaveOwnState(std::vector<uint8_t>& out) override
+    {
+        if (!SaveState(out)) return false;
+        out = SplitState(out).core;
+        return true;
+    }
+
+    bool LoadOwnState(const std::vector<uint8_t>& data) override { return LoadState(data); }
 
     bool SavePreset(std::vector<uint8_t>& out, std::string& extension) override
     {

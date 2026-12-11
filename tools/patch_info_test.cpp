@@ -3,6 +3,7 @@
 #include "patch_info.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -68,6 +69,34 @@ int main()
     {
         const auto p = ReadPatchInfo(Bytes(R"(<STATE filename="x.wav" displayname="Osc"/>)"));
         Expect("no name", p.name, "");
+    }
+
+    // WritePatchName: JSON (Vital), a JUCE state block, plain XML; a binary state stays as it is
+    {
+        auto st = Bytes(R"({"author":"a","comments":"","preset_name":"Old \"one\"","settings":{"x":1}})");
+        Expect("write json", scc::WritePatchName(st, "New \"Lead\"") ? "ok" : "no", "ok");
+        Expect("json name", ReadPatchInfo(st).name, "New \"Lead\"");
+        Expect("json rest", std::string(st.begin(), st.end()).substr(0, 32), R"({"author":"a","comments":"","pre)");
+
+        const std::string xml = R"(<?xml version="1.0"?> <S presetName="Old" a="1"/>)";
+        std::vector<uint8_t> block = {'V', 'C', '2', '!', uint8_t(xml.size() + 1), 0, 0, 0};
+        block.insert(block.end(), xml.begin(), xml.end());
+        block.push_back(0);
+        block.push_back('T'); // something after the block
+        Expect("write block", scc::WritePatchName(block, "Bass & Co") ? "ok" : "no", "ok");
+        Expect("block name", ReadPatchInfo(block).name, "Bass & Co");
+        const std::string text(block.begin() + 8, block.end());
+        Expect("block length", std::to_string(block[4]), std::to_string(std::strlen(text.c_str()) + 1));
+        Expect("block tail", std::string(1, char(block.back())), "T");
+
+        auto plain = Bytes(R"(<Prog patchName="A"/>)");
+        Expect("write xml", scc::WritePatchName(plain, "B") ? "ok" : "no", "ok");
+        Expect("xml name", ReadPatchInfo(plain).name, "B");
+
+        auto surge = Bytes(std::string("sub3\x10\0\0\0<patch><meta name=\"A\"/></patch>", 41));
+        const auto before = surge;
+        Expect("binary untouched", scc::WritePatchName(surge, "B") ? "changed" : "kept", "kept");
+        Expect("binary bytes", surge == before ? "same" : "differ", "same");
     }
 
     if (g_failed == 0) std::printf("patch_info: all passed\n");

@@ -155,6 +155,93 @@ bool FindXmlAttr(std::string_view s, const char* name, std::string& out, size_t 
     return false;
 }
 
+/// Where the JSON string value of the first `"key" : "..."` is (after its opening quote, up to its
+/// closing one); false when the text has none.
+bool FindJsonValueSpan(std::string_view s, const char* key, size_t& begin, size_t& end)
+{
+    const std::string needle = std::string("\"") + key + "\"";
+    for (size_t at = s.find(needle); at != std::string_view::npos; at = s.find(needle, at + 1))
+    {
+        size_t i = at + needle.size();
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+        if (i >= s.size() || s[i] != ':') continue;
+        ++i;
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+        if (i >= s.size() || s[i] != '"') continue;
+        for (size_t j = i + 1; j < s.size() && j - i <= kMaxValue; ++j)
+        {
+            if (s[j] == '\\')
+            {
+                ++j;
+                continue;
+            }
+            if (s[j] != '"') continue;
+            begin = i + 1;
+            end = j;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Where the value of attribute `name="..."` is, as FindXmlAttr finds it.
+bool FindXmlAttrSpan(std::string_view s, const char* name, size_t& begin, size_t& end)
+{
+    const std::string needle = std::string(name) + "=";
+    for (size_t at = s.find(needle); at != std::string_view::npos; at = s.find(needle, at + 1))
+    {
+        if (at == 0 || !std::isspace(static_cast<unsigned char>(s[at - 1]))) continue;
+        const size_t q = at + needle.size();
+        if (q >= s.size() || (s[q] != '"' && s[q] != '\'')) continue;
+        const size_t close = s.find(s[q], q + 1);
+        if (close == std::string_view::npos || close - q > kMaxValue) continue;
+        begin = q + 1;
+        end = close;
+        return true;
+    }
+    return false;
+}
+
+std::string JsonEscape(const std::string& v)
+{
+    std::string out;
+    for (const char c : v)
+    {
+        if (c == '"' || c == '\\') out += '\\';
+        if (static_cast<unsigned char>(c) < 0x20) continue;
+        out += c;
+    }
+    return out;
+}
+
+std::string XmlEscape(const std::string& v)
+{
+    std::string out;
+    for (const char c : v)
+    {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else if (c == '\'') out += "&apos;";
+        else if (static_cast<unsigned char>(c) >= 0x20) out += c;
+    }
+    return out;
+}
+
+/// The name put into XML text at its first presetName-like attribute; false without one.
+bool WriteXmlName(std::string& xml, const std::string& name)
+{
+    for (const char* attr : {"presetName", "patchName", "preset_name", "patch_name", "programName", "PresetName", "currentPresetName"})
+    {
+        size_t b = 0, e = 0;
+        if (!FindXmlAttrSpan(xml, attr, b, e)) continue;
+        xml.replace(b, e - b, XmlEscape(name));
+        return true;
+    }
+    return false;
+}
+
 void Keep(std::string& field, std::string value)
 {
     value = Trim(std::move(value));
@@ -223,6 +310,48 @@ PatchInfo ReadPatchInfo(const std::vector<uint8_t>& state)
 
     if (IsPlaceholderPatchName(info.name)) info.name.clear();
     return info;
+}
+
+bool WritePatchName(std::vector<uint8_t>& state, const std::string& name)
+{
+    std::string s(state.begin(), state.end());
+    size_t lead = 0;
+    if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF && static_cast<unsigned char>(s[1]) == 0xBB && static_cast<unsigned char>(s[2]) == 0xBF) lead = 3;
+    while (lead < s.size() && std::isspace(static_cast<unsigned char>(s[lead]))) ++lead;
+
+    // a state that is JSON and nothing else (Vital): its first name key, as ReadPatchInfo reads it
+    if (lead < s.size() && s[lead] == '{')
+    {
+        for (const char* key : {"preset_name", "presetName", "patch_name", "patchName", "program_name", "programName"})
+        {
+            size_t b = 0, e = 0;
+            if (!FindJsonValueSpan(s, key, b, e)) continue;
+            s.replace(b, e - b, JsonEscape(name));
+            state.assign(s.begin(), s.end());
+            return true;
+        }
+        return false;
+    }
+    // XML text, or a JUCE state block: "VC2!", the text's length with its NUL (32-bit, little endian),
+    // the text, a NUL; whatever follows the block stays
+    if (lead < s.size() && s[lead] == '<') return WriteXmlName(s, name) && (state.assign(s.begin(), s.end()), true);
+    if (s.size() >= 9 && s.compare(0, 4, "VC2!") == 0)
+    {
+        const uint32_t n = uint32_t(state[4]) | uint32_t(state[5]) << 8 | uint32_t(state[6]) << 16 | uint32_t(state[7]) << 24;
+        if (n == 0 || 8 + size_t(n) > s.size()) return false;
+        std::string xml = s.substr(8, n);
+        xml.resize(std::strlen(xml.c_str()));
+        if (!WriteXmlName(xml, name)) return false;
+        const uint32_t len = uint32_t(xml.size() + 1);
+        std::string out = "VC2!";
+        for (int i = 0; i < 4; ++i) out += static_cast<char>(len >> (8 * i));
+        out += xml;
+        out += '\0';
+        out += s.substr(8 + n);
+        state.assign(out.begin(), out.end());
+        return true;
+    }
+    return false;
 }
 
 } // namespace scc

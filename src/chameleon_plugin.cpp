@@ -5,6 +5,7 @@
 #include "editor_window.h"
 #include "host/preset_files.h"
 #include "mcp/mcp_hub.h"
+#include "patch_info.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
 #include "preview_job.h"
@@ -12,6 +13,7 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -802,6 +804,44 @@ bool ChameleonPlugin::ApplyPreset(const PresetInfo& preset, std::string& error)
     m_preset = preset;
     SetStatus(preset.title + " applied", false);
     Rescan(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+    MarkDirty();
+    return true;
+}
+
+bool ChameleonPlugin::RenamePreset(const std::string& nameIn, bool& inSynth, std::string& error)
+{
+    inSynth = false;
+    std::string name = nameIn;
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+    name.erase(0, std::min(name.size(), name.find_first_not_of(" \t\r\n")));
+    if (name.empty())
+    {
+        error = "the name is empty";
+        return false;
+    }
+    if (name.size() > 100)
+    {
+        error = "the name is longer than 100 characters, the most sample.cloud takes for a title";
+        return false;
+    }
+    if (!m_hosted)
+    {
+        error = "no synth is loaded";
+        return false;
+    }
+    // into the synth's own state, then read back: a synth may keep its name elsewhere as well
+    std::vector<uint8_t> before, own;
+    if (m_hosted->SaveState(before) && m_hosted->SaveOwnState(own) && WritePatchName(own, name))
+    {
+        std::vector<uint8_t> check;
+        inSynth = m_hosted->LoadOwnState(own) && m_hosted->SaveOwnState(check) &&
+                  (ReadPatchInfo(check).name == name || IsPlaceholderPatchName(name));
+        if (!inSynth) m_hosted->LoadState(before);
+        m_hostedParamsChanged.fetch_or(1);
+    }
+    m_preset.title = name;
+    m_renamedTo = name;
+    SetStatus("Named " + name, false);
     MarkDirty();
     return true;
 }

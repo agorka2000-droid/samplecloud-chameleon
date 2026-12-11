@@ -136,6 +136,7 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |
 | `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound and returns an analysis, a spectrogram and a spectrum (PNG), and the WAV path |
 | `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
+| `set_preset_name` | name the current sound: Chameleon's preset title (saved with the project, the upload form's title) and the synth's own patch name where its JSON or XML state keeps one (Vital) |
 
 The analysis (`src/host/sound_analysis.h`) has levels and clipping, stereo correlation and width,
 the envelope (attack, decay, sustain, release, a level curve), and for the first note: the

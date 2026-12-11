@@ -163,6 +163,10 @@ public:
     /// The plugin's whole state, opaque bytes in a layout of this host (per format).
     virtual bool SaveState(std::vector<uint8_t>& out) = 0;
     virtual bool LoadState(const std::vector<uint8_t>& data) = 0;
+    /// The synth's own state, without the layers its format puts around it (state_layers.h): for a JUCE
+    /// synth the same bytes in its CLAP and VST3 builds. Load puts this build's layers back on.
+    virtual bool SaveOwnState(std::vector<uint8_t>& out) = 0;
+    virtual bool LoadOwnState(const std::vector<uint8_t>& data) = 0;
     /// The plugin's current sound as a preset file another host can apply: a .vstpreset for VST3,
     /// the plugin's own saved state (.clap-preset) for CLAP. extension: with the dot.
     virtual bool SavePreset(std::vector<uint8_t>& out, std::string& extension) = 0;

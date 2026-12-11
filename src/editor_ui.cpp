@@ -1100,6 +1100,8 @@ void EditorUi::OpenUpload()
         std::vector<uint8_t> state;
         if (hosted->SaveState(state)) patch = ReadPatchInfo(state);
     }
+    // a name given in Chameleon (set_preset_name) wins over the synth's
+    if (m_plugin.PresetRenamed()) patch.name.clear();
     m_upload.titleFromSynth = !patch.name.empty();
     const std::string title = m_upload.titleFromSynth ? patch.name : m_plugin.Preset().title;
     std::snprintf(m_upload.title, sizeof m_upload.title, "%s", title.c_str());

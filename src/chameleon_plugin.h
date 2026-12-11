@@ -64,6 +64,12 @@ public:
     /// Applies a preset file to the hosted plugin. False and error if it did not take it.
     bool ApplyPreset(const PresetInfo& preset, std::string& error);
     const PresetInfo& Preset() const { return m_preset; }
+    /// Names the current sound: Chameleon's preset title (saved with the project, the upload form's
+    /// title) and, where the synth keeps a name in its state that can be edited (patch_info.h), the
+    /// synth's own. inSynth: the synth took it. False and error if no synth is loaded or the name is empty.
+    bool RenamePreset(const std::string& name, bool& inSynth, std::string& error);
+    /// The name RenamePreset gave the current sound, while it is still the preset's title.
+    bool PresetRenamed() const { return !m_renamedTo.empty() && m_renamedTo == m_preset.title; }
 
     /// The last thing that happened, for the status line (a preset applied, a load that failed).
     const std::string& StatusText() const { return m_status; }
@@ -199,6 +205,7 @@ private:
     ChameleonState m_missing; ///< a project's plugin that is not loaded: kept as it was for saving
     std::string m_missingReason;
     PresetInfo m_preset;
+    std::string m_renamedTo;
     std::string m_status;
     bool m_statusError = false;
 
