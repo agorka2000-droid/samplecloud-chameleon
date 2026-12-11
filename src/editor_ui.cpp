@@ -864,7 +864,14 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     const InstalledProduct* hostedProduct = hosted ? ProductOf(m_installed, hosted->Desc()) : nullptr;
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_SizingStretchProp;
-    if (!ImGui::BeginTable("##results", 4, flags, ImVec2(0, ImGui::GetContentRegionAvail().y))) return;
+    // A strip of fixed height under the table describes the preset under the mouse (or the loaded one),
+    // so nothing floats over the neighbouring rows.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float detailsH = ImGui::GetTextLineHeightWithSpacing() * 4.0f + style.WindowPadding.y * 2.0f;
+    const float tableH = std::max(ImGui::GetFrameHeight() * 3.0f, ImGui::GetContentRegionAvail().y - detailsH - style.ItemSpacing.y);
+    const samplecloud::Asset* hoveredAsset = nullptr;
+    const samplecloud::Asset* currentAsset = nullptr;
+    if (!ImGui::BeginTable("##results", 4, flags, ImVec2(0, tableH))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("Preset", ImGuiTableColumnFlags_WidthStretch, 3.0f);
     ImGui::TableSetupColumn("Synth", ImGuiTableColumnFlags_WidthStretch, 1.4f);
@@ -884,14 +891,8 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             if (ImGui::Selectable("Open on sample.cloud")) Later([url = CloudSession::AssetPageUrl(a.id)] { platform::OpenUrl(url.c_str()); });
             ImGui::EndPopup();
         }
-        if (ImGui::IsItemHovered())
-        {
-            // a preset of another synth swaps the loaded one out
-            std::string tip = a.description;
-            if (hosted && !m.productName.empty() && (!hostedProduct || hostedProduct->product.slug != m.productSlug))
-                tip += (tip.empty() ? "" : "\n\n") + ("Loads " + m.productName + " in place of " + hosted->Desc().name);
-            if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
-        }
+        if (ImGui::IsItemHovered()) hoveredAsset = &a;
+        if (selected) currentAsset = &a;
         ImGui::TableSetColumnIndex(1);
         ImGui::TextDisabled("%s", m.productName.c_str());
         ImGui::TableSetColumnIndex(2);
@@ -908,6 +909,30 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         else if (ImGui::SmallButton("Show more")) m_plugin.Cloud().Search(m_searched, true);
     }
     ImGui::EndTable();
+
+    const samplecloud::Asset* shown = hoveredAsset ? hoveredAsset : currentAsset;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel2));
+    ImGui::BeginChild("##details", ImVec2(0, detailsH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    if (!shown)
+        ImGui::TextDisabled("Point at a preset to read its description here.");
+    else
+    {
+        const PresetMeta m = MetaOf(*shown);
+        // a preset of another synth swaps the loaded one out
+        if (hosted && !m.productName.empty() && (!hostedProduct || hostedProduct->product.slug != m.productSlug))
+            ImGui::TextColored(ColV(Th().accentText), "Loads %s in place of %s", m.productName.c_str(), hosted->Desc().name.c_str());
+        if (shown->description.empty())
+            ImGui::TextDisabled("%s has no description.", shown->title.c_str());
+        else
+        {
+            // blank lines between paragraphs only cost height in a strip this small
+            std::string text = shown->description;
+            for (size_t at; (at = text.find("\n\n")) != std::string::npos;) text.erase(at, 1);
+            ImGui::TextWrapped("%s", text.c_str());
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
 }
 
 void EditorUi::DrawStatus(const CloudSession::View& v)
