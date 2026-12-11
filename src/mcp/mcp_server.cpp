@@ -285,6 +285,17 @@ void Server::Configure(bool enabled, int port, const std::string& token)
     if (!enabled) return;
 
     auto http = std::make_unique<httplib::Server>();
+    // The port must be ours alone. httplib's default (SO_REUSEPORT, or SO_REUSEADDR on Windows) lets a
+    // second program listen on the same port, and then requests reach either one: Python's
+    // http.server on 8767 answered clients with "501 Unsupported method ('POST')" while Chameleon
+    // said it was running. Exclusive use makes the bind fail instead, and the settings say so.
+    http->set_socket_options([](socket_t sock) {
+#ifdef _WIN32
+        httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#else
+        httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1); // a quick restart, never a shared port
+#endif
+    });
     http->set_payload_max_length(kMaxBody);
     http->new_task_queue = [] { return new httplib::ThreadPool(4); };
     http->Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) {

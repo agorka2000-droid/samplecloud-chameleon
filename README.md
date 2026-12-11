@@ -108,6 +108,21 @@ clipboard:
 claude mcp add --transport http chameleon http://127.0.0.1:8767/mcp --header "Authorization: Bearer <token>"
 ```
 
+Codex has no command-line flag for a fixed header, so **Copy the Codex config** copies a table for
+`%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml` on a Mac), which the ChatGPT desktop app,
+the Codex CLI and the IDE extension share. Paste it at the end of the file and restart them:
+
+```toml
+[mcp_servers.chameleon]
+url = "http://127.0.0.1:8767/mcp"
+http_headers = { "Authorization" = "Bearer <token>" }
+```
+
+The server takes its port for itself (`SO_EXCLUSIVEADDRUSE` on Windows, no `SO_REUSEPORT` on a
+Mac). With the shared port httplib asks for by default, another program listening on the same port
+(Python's `http.server`, say) could answer the clients instead; now Chameleon reports the port as
+taken, and another port in the settings fixes it.
+
 One server serves every Chameleon instance in the DAW; tools take an optional `instance` number
 (`get_status` lists them; the default is the only one, the one whose editor is open, or the newest).
 

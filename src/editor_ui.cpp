@@ -1752,6 +1752,11 @@ void EditorUi::DrawSettingsAi(Settings& s, bool& mcpChanged)
     if (ImGui::Button("Copy the Claude Code command"))
         ImGui::SetClipboardText(("claude mcp add --transport http chameleon " + url + " --header \"Authorization: Bearer " + s.mcpToken + "\"").c_str());
     ImGui::SameLine();
+    // Codex (the ChatGPT desktop app, the Codex CLI and the IDE extension share ~/.codex/config.toml)
+    // has no command-line flag for a fixed header, so this is the table for that file.
+    if (ImGui::Button("Copy the Codex config"))
+        ImGui::SetClipboardText(("[mcp_servers.chameleon]\nurl = \"" + url + "\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.mcpToken + "\" }\n").c_str());
+    ImGui::SameLine();
     if (ImGui::Button("Copy the token")) ImGui::SetClipboardText(s.mcpToken.c_str());
     ImGui::SameLine();
     if (ImGui::Button("New token"))
@@ -1759,7 +1764,9 @@ void EditorUi::DrawSettingsAi(Settings& s, bool& mcpChanged)
         s.mcpToken = mcp::NewToken(); // connected assistants need the new one
         mcpChanged = true;
     }
-    Hint(("Other MCP clients: Streamable HTTP at " + url + ", header \"Authorization: Bearer <token>\". A new token cuts off the clients that have the old one.").c_str());
+    Hint(("Claude Code: run the command in a terminal. Codex and ChatGPT: paste the config at the end of %USERPROFILE%\\.codex\\config.toml "
+          "(~/.codex/config.toml on a Mac) and restart them. Other MCP clients: Streamable HTTP at " + url +
+          ", header \"Authorization: Bearer <token>\". A new token cuts off the clients that have the old one.").c_str());
     ImGui::EndGroup();
 }
 
