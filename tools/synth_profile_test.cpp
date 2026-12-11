@@ -3,6 +3,7 @@
 
 #include "synth_profile.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -135,6 +136,32 @@ int Run()
         Expect("vital wavetable set", assets["wavetables"]["slots"]["osc_2"]["name"] == "Sine to Saw" && assets["wavetables"]["slots"]["osc_2"]["keyframes"] == 3 &&
                                           assets["wavetables"]["slots"]["osc_1"]["name"] == "Init",
                assets.dump());
+        // the waveform reader gives back what the generator was given
+        json two;
+        Expect("vital generate two", GenerateAsset(*vp, "wavetables",
+                                                   {{"frames", json::array({{{"shape", "sine"}}, {{"harmonics", json::array({1, 0.5})}, {"phases_deg", json::array({0, 90})}}})}},
+                                                   two, error), error);
+        AssetReadOptions ro;
+        ro.harmonics = 4;
+        ro.points = 8;
+        json read = ReadAsset(*vp, "wavetables", two, ro, error);
+        const json& rf = read["components"][0]["frames"];
+        Expect("read frames", rf.size() == 2 && rf[1]["position"] == 256, read.dump().substr(0, 300));
+        if (rf.size() == 2)
+        {
+            Expect("read sine", std::fabs(rf[0]["harmonics"][0].get<double>() - 1) < 0.01 && rf[0]["harmonics"][1].get<double>() < 0.01, rf[0].dump());
+            const double h1 = rf[1]["harmonics"][0].get<double>(), h2 = rf[1]["harmonics"][1].get<double>();
+            Expect("read ratio", std::fabs(h2 / h1 - 0.5) < 0.01 && std::fabs(rf[1]["phases_deg"][1].get<double>() - 90) < 1.5 &&
+                                     std::fabs(rf[1]["phases_deg"][0].get<double>()) < 1.5,
+                   rf[1].dump());
+            Expect("read shape", rf[0]["shape"].size() == 8 && std::fabs(rf[0]["shape"][2].get<double>() - 1) < 0.01, rf[0]["shape"].dump());
+        }
+        std::string gotSlot;
+        json got;
+        Expect("get asset", GetAsset(*vp, *back, "wavetables", "osc 2", got, gotSlot, error) && got["name"] == "Sine to Saw" && gotSlot == "osc_2", error);
+        Expect("dump shortens", back->Dump("/settings/wavetables/1", 100000, 200).find("characters:") != std::string::npos &&
+                                    back->Dump("/settings/wavetables/1", 100000, 0).find("characters:") == std::string::npos);
+
         json badSpec = {{"frames", json::array({{{"shape", "blob"}}})}};
         Expect("vital bad shape", !GenerateAsset(*vp, "wavetables", badSpec, made, error));
         badSpec = {{"frames", json::array({{{"shape", "sine"}, {"position", 10}}, {{"shape", "saw"}, {"position", 5}}})}};

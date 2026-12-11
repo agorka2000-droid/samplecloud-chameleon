@@ -139,7 +139,10 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `describe_patch` | what the synth's own state holds beyond its parameters, read through its profile: patch fields, collections such as the modulation matrix (source, destination, amount per used slot), vocabularies of allowed values |
 | `edit_collection` | change or clear an item of a collection (a modulation connection); Chameleon reloads the synth with it and checks the synth kept it |
 | `list_assets`, `set_asset` | parts of a patch replaced whole, such as Vital's oscillator wavetables: what each slot holds, the library (the synth's own files and the ones inside installed presets), and putting one into a slot, from the library or made from frames (harmonic amplitudes, basic shapes or samples) |
-| `dump_state` | the synth's own state decoded as JSON or XML text (or a part of it), for writing profiles |
+| `read_asset` | a wavetable in readable form: per frame its harmonics (amplitude and phase, the form `set_asset` takes back), its shape at a few points, peak, RMS |
+| `dump_state` | the synth's own state decoded as JSON or XML text (or a part of it; long base64 strings shortened), or its bytes as text or hex when it is neither |
+| `set_state_values` | change values at paths `dump_state` shows, for what no profile covers; checked after the synth reloads, rolled back if it did not keep them |
+| `export_state`, `import_state` | the whole state as a file in `%LOCALAPPDATA%\sample.cloud\chameleon\mcp\files\` (JSON, XML or bytes) for the assistant's own tools, and back; a file that does not look like this synth's state needs `force` |
 | `set_preset_name` | name the current sound: Chameleon's preset title (saved with the project, the upload form's title) and the synth's own patch name where its JSON or XML state keeps one (Vital) |
 
 **Synth profiles** (`profiles/*.json`, `src/synth_profile.h`) say where a synth keeps the parts of a
@@ -204,7 +207,7 @@ needs next to it). Copy the plugins to your CLAP / VST3 folder, for example
 
 ```powershell
 pwsh packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
-iscc /DAppVersion=0.1.5 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
+iscc /DAppVersion=0.1.6 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
 ```
 
 macOS (a universal binary):
@@ -212,7 +215,7 @@ macOS (a universal binary):
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSCC_BUILD_TESTS=OFF
 cmake --build build --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone
-packaging/macos/package.sh build 0.1.5 dist   # ad-hoc signs the bundles, builds dist/*.pkg
+packaging/macos/package.sh build 0.1.6 dist   # ad-hoc signs the bundles, builds dist/*.pkg
 ```
 
 The bundles (`.clap`, `.vst3`, `.component`, `.app`) end up in `build/plugins`. Each carries the

@@ -33,14 +33,22 @@ public:
     virtual bool Set(const std::string& path, const nlohmann::json& value) = 0;
     /// The state again, with the changes.
     virtual std::vector<uint8_t> Encode() const = 0;
-    /// The decoded state, or the part at path, as text, cut at maxChars.
-    virtual std::string Dump(const std::string& path, size_t maxChars) const = 0;
+    /// The decoded state, or the part at path, as text, cut at maxChars. maxString > 0: longer
+    /// strings (base64 audio and waveforms) show as "<N characters: ...>".
+    virtual std::string Dump(const std::string& path, size_t maxChars, size_t maxString = 0) const = 0;
     /// The keys under path that hold numbers (JSON objects), for "keys_of" vocabularies.
     virtual std::vector<std::string> NumericKeys(const std::string& path) const = 0;
 
 protected:
     std::string m_container;
 };
+
+/// Whether a value read back from a synth is the one written: numbers within 1e-4, a number and its
+/// text ("300" and 300) alike.
+bool ValuesMatch(const nlohmann::json& a, const nlohmann::json& b);
+
+/// Base64 (RFC 4648) to bytes; false on characters outside the alphabet.
+bool DecodeBase64(const std::string& text, std::vector<uint8_t>& out);
 
 /// Decodes state with a container decoder: "json", "juce-xml", or "" to try each. Null and error if
 /// the state is not that.
@@ -116,9 +124,25 @@ bool LoadLibraryAsset(const SynthProfile& profile, const std::string& kind, cons
 /// An asset made by the kind's generator from spec (frames, morph, name). False and error when the
 /// spec does not fit.
 bool GenerateAsset(const SynthProfile& profile, const std::string& kind, const nlohmann::json& spec, nlohmann::json& asset, std::string& error);
+struct AssetReadOptions
+{
+    std::vector<int> frames; ///< keyframe indexes; empty: all
+    int harmonics = 16;      ///< per frame, from harmonic 1
+    int points = 32;         ///< the frame's shape at this many points
+};
+
+/// An asset with its waveforms decoded by the profile's "frames" codec: per keyframe its position,
+/// harmonic amplitudes and phases (the form set_asset's generate takes), its shape at a few points,
+/// peak, RMS and DC. Other parts are shown with long strings shortened.
+nlohmann::json ReadAsset(const SynthProfile& profile, const std::string& kind, const nlohmann::json& asset, const AssetReadOptions& options,
+                         std::string& error);
+
 /// Puts an asset into a slot of doc. slot: a slot name ("osc_1"; "osc 1" and "1" work too); out:
 /// the slot's name.
 bool SetAsset(const SynthProfile& profile, PatchDoc& doc, const std::string& kind, const std::string& slot, const nlohmann::json& asset,
+              std::string& slotName, std::string& error);
+/// The asset in a slot of doc (slot names as SetAsset takes them).
+bool GetAsset(const SynthProfile& profile, const PatchDoc& doc, const std::string& kind, const std::string& slot, nlohmann::json& asset,
               std::string& slotName, std::string& error);
 
 } // namespace scc

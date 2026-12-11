@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -96,6 +99,57 @@ bool ArgFlag(const json& args, const char* key)
     if (!args.contains(key) || args[key].is_null()) return false;
     if (!args[key].is_boolean()) throw std::runtime_error(std::string("\"") + key + "\" must be true or false");
     return args[key].get<bool>();
+}
+
+/// Files the assistant exchanges with Chameleon (export_state, import_state): only here
+std::filesystem::path ExchangeFolder()
+{
+    const auto dir = std::filesystem::u8path(CloudSession::DataFolder()) / "mcp" / "files";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+/// A file in the exchange folder, by name or by a full path that is inside it.
+std::filesystem::path ExchangeFile(const std::string& given)
+{
+    if (given.empty()) throw std::runtime_error("\"file\" is needed");
+    const auto dir = std::filesystem::weakly_canonical(ExchangeFolder());
+    auto path = std::filesystem::u8path(given);
+    if (!path.is_absolute()) path = dir / path;
+    std::error_code ec;
+    path = std::filesystem::weakly_canonical(path, ec);
+    const auto rel = path.lexically_relative(dir);
+    if (ec || rel.empty() || rel.native()[0] == '.' || rel.has_parent_path())
+        throw std::runtime_error("files go in " + dir.u8string() + " (a name, or a path inside that folder)");
+    return path;
+}
+
+std::string HexDump(const std::vector<uint8_t>& data, size_t offset, size_t length)
+{
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (size_t row = offset; row < std::min(data.size(), offset + length); row += 16)
+    {
+        char addr[16];
+        std::snprintf(addr, sizeof addr, "%08zx  ", row);
+        out += addr;
+        std::string text;
+        for (size_t i = row; i < row + 16; ++i)
+        {
+            if (i < data.size() && i < offset + length)
+            {
+                out += digits[data[i] >> 4];
+                out += digits[data[i] & 15];
+                out += ' ';
+                text += data[i] >= 32 && data[i] < 127 ? char(data[i]) : '.';
+            }
+            else
+                out += "   ";
+        }
+        out += " " + text + "\n";
+    }
+    return out;
 }
 
 /// Synth profiles: the built-in ones, and files in this folder (same id: the file wins)
@@ -269,6 +323,10 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "dump_state") return reply(Ok(DumpState(*e, args)));
         if (name == "list_assets") return reply(Ok(ListAssets(*e, args)));
         if (name == "set_asset") return reply(Ok(SetAsset(*e, args)));
+        if (name == "read_asset") return reply(Ok(ReadAsset(*e, args)));
+        if (name == "set_state_values") return reply(Ok(SetStateValues(*e, args)));
+        if (name == "export_state") return reply(Ok(ExportState(*e, args)));
+        if (name == "import_state") return reply(Ok(ImportState(*e, args)));
         reply(mcp::ToolError("unknown tool: " + name));
     }
     catch (const std::exception& ex)
@@ -731,14 +789,223 @@ json McpHub::DumpState(Entry& e, const json& args)
     std::vector<uint8_t> own;
     if (!p.m_hosted->SaveOwnState(own)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
     std::string error;
+    std::unique_ptr<PatchDoc> doc;
+    if (!ArgFlag(args, "raw")) doc = DecodePatch(profile ? profile->j.value("container", "") : std::string(), own, error);
+    json r = {{"instance", e.id}, {"profile", profile ? json(profile->id) : json(nullptr)}, {"bytes", own.size()}};
+    if (doc)
+    {
+        const int maxChars = std::clamp(ArgInt(args, "max_chars", 20000), 100, 200000);
+        r["container"] = doc->Container();
+        r["text"] = doc->Dump(ArgString(args, "path"), size_t(maxChars), ArgFlag(args, "full_strings") ? 0 : 200);
+        return r;
+    }
+    // raw bytes: a window
+    const size_t offset = size_t(std::max(0, ArgInt(args, "offset", 0)));
+    const size_t length = size_t(std::clamp(ArgInt(args, "length", 1024), 1, 65536));
+    std::string encoding = ArgString(args, "encoding").empty() ? "auto" : ArgString(args, "encoding");
+    if (encoding == "auto") // text states (u-he's) as text
+    {
+        size_t printable = 0;
+        for (const uint8_t b : own) printable += (b >= 32 && b < 127) || b == '\n' || b == '\r' || b == '\t' || b >= 0x80;
+        encoding = !own.empty() && printable * 100 >= own.size() * 98 ? "text" : "hex";
+    }
+    r["container"] = "binary";
+    if (!error.empty()) r["decoder"] = error;
+    r["offset"] = offset;
+    r["length"] = std::min(length, own.size() > offset ? own.size() - offset : 0);
+    if (encoding == "base64")
+    {
+        std::vector<uint8_t> part(own.begin() + long(std::min(offset, own.size())), own.begin() + long(std::min(offset + length, own.size())));
+        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string t;
+        for (size_t i = 0; i < part.size(); i += 3)
+        {
+            const uint32_t v = uint32_t(part[i]) << 16 | (i + 1 < part.size() ? uint32_t(part[i + 1]) << 8 : 0) | (i + 2 < part.size() ? part[i + 2] : 0);
+            t += b64[v >> 18 & 63];
+            t += b64[v >> 12 & 63];
+            t += i + 1 < part.size() ? b64[v >> 6 & 63] : '=';
+            t += i + 2 < part.size() ? b64[v & 63] : '=';
+        }
+        r["base64"] = t;
+    }
+    else if (encoding == "hex")
+        r["hex"] = HexDump(own, offset, length);
+    else if (encoding == "text")
+        r["text"] = std::string(own.begin() + long(std::min(offset, own.size())), own.begin() + long(std::min(offset + length, own.size())));
+    else
+        throw std::runtime_error("\"encoding\" is auto, text, hex or base64");
+    r["note"] = "export_state writes the whole state to a file to work on; import_state loads a file back";
+    return r;
+}
+
+json McpHub::ReadAsset(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    ProfiledState s = Profiled(p);
+    if (!s.profile) throw std::runtime_error("Chameleon has no profile for " + p.m_hosted->Desc().name);
+    const std::string kind = ArgString(args, "kind");
+    json asset;
+    std::string slotName, error;
+    if (!ArgString(args, "library_id").empty())
+    {
+        if (!LoadLibraryAsset(*s.profile, kind, ArgString(args, "library_id"), asset, error)) throw std::runtime_error(error);
+    }
+    else if (!GetAsset(*s.profile, *s.doc, kind, ArgString(args, "slot"), asset, slotName, error))
+        throw std::runtime_error(error);
+    AssetReadOptions o;
+    o.harmonics = std::clamp(ArgInt(args, "harmonics", 16), 0, 256);
+    o.points = std::clamp(ArgInt(args, "points", 32), 0, 256);
+    if (args.contains("frames") && args["frames"].is_array())
+        for (const auto& f : args["frames"])
+            if (f.is_number_integer()) o.frames.push_back(f.get<int>());
+    json r = scc::ReadAsset(*s.profile, kind, asset, o, error);
+    if (r.is_null()) throw std::runtime_error(error);
+    r["instance"] = e.id;
+    r["kind"] = kind;
+    if (!slotName.empty()) r["slot"] = slotName;
+    return r;
+}
+
+json McpHub::SetStateValues(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    if (!args.contains("values") || !args["values"].is_object() || args["values"].empty())
+        throw std::runtime_error("\"values\" is an object: path -> value (paths as dump_state shows them)");
+    std::vector<SynthProfile> profiles = LoadProfiles(ProfilesFolder());
+    const SynthProfile* profile = MatchProfile(profiles, p.m_hosted->Desc());
+    std::vector<uint8_t> own;
+    if (!p.m_hosted->SaveOwnState(own)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
+    std::string error;
     auto doc = DecodePatch(profile ? profile->j.value("container", "") : std::string(), own, error);
-    if (!doc) throw std::runtime_error(error + " (" + std::to_string(own.size()) + " bytes)");
-    const int maxChars = std::clamp(ArgInt(args, "max_chars", 20000), 100, 200000);
-    return {{"instance", e.id},
-            {"container", doc->Container()},
-            {"profile", profile ? json(profile->id) : json(nullptr)},
-            {"bytes", own.size()},
-            {"text", doc->Dump(ArgString(args, "path"), size_t(maxChars))}};
+    if (!doc) throw std::runtime_error(error + ": use export_state and import_state for this state");
+    const json& values = args["values"];
+    for (auto it = values.begin(); it != values.end(); ++it)
+    {
+        json now;
+        if (!doc->Get(it.key(), now)) throw std::runtime_error("nothing at " + it.key() + " (set_state_values changes what is there; dump_state shows it)");
+        if (now.is_number() != it.value().is_number() && !now.is_string())
+            throw std::runtime_error(it.key() + " holds " + now.dump().substr(0, 80) + ", not a value of that type");
+        if (!doc->Set(it.key(), it.value())) throw std::runtime_error("could not set " + it.key());
+    }
+    std::vector<uint8_t> before, check;
+    if (!p.m_hosted->SaveState(before)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
+    if (!p.m_hosted->LoadOwnState(doc->Encode())) throw std::runtime_error(p.m_hosted->Desc().name + " did not take the changed state");
+    std::unique_ptr<PatchDoc> after;
+    if (p.m_hosted->SaveOwnState(check)) after = DecodePatch(doc->Container(), check, error);
+    json result = json::object(), lost = json::array();
+    for (auto it = values.begin(); it != values.end(); ++it)
+    {
+        json now;
+        if (!after || !after->Get(it.key(), now) || !ValuesMatch(now, it.value()))
+            lost.push_back({{"path", it.key()}, {"now", now}});
+        result[it.key()] = now;
+    }
+    if (!lost.empty())
+    {
+        p.m_hosted->LoadState(before);
+        throw std::runtime_error(p.m_hosted->Desc().name + " did not keep " + lost.dump().substr(0, 600) + "; its state is back as it was");
+    }
+    e.touched.clear();
+    p.m_hostedParamsChanged.fetch_or(1);
+    p.MarkDirty();
+    return {{"instance", e.id}, {"now", result}};
+}
+
+json McpHub::ExportState(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    const std::string what = ArgString(args, "what").empty() ? "own" : ArgString(args, "what");
+    std::vector<uint8_t> data;
+    if (what == "own" ? !p.m_hosted->SaveOwnState(data) : what == "plugin" ? !p.m_hosted->SaveState(data) : true)
+        throw std::runtime_error(what == "own" || what == "plugin" ? p.m_hosted->Desc().name + " did not save its state" : "\"what\" is own or plugin");
+    std::string container = "binary", error;
+    if (what == "own")
+        if (auto doc = DecodePatch("", data, error))
+        {
+            container = doc->Container();
+            if (container == "juce-xml") // the XML as text; import_state puts the JUCE block header back
+            {
+                const std::string xml = doc->Dump("", std::string::npos, 0);
+                data.assign(xml.begin(), xml.end());
+            }
+        }
+    std::string name = ArgString(args, "file");
+    if (name.empty())
+    {
+        std::string synth;
+        for (const char c : p.m_hosted->Desc().name)
+            synth += std::isalnum(static_cast<unsigned char>(c)) ? c : '-';
+        const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        char stamp[32];
+        std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&now));
+        name = synth + "-" + stamp + (what == "plugin" ? "-plugin" : "") +
+               (container == "json" ? ".json" : container == "juce-xml" ? ".xml" : ".bin");
+    }
+    const auto path = ExchangeFile(name);
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    if (!out) throw std::runtime_error("could not write " + path.u8string());
+    json r = {{"instance", e.id}, {"file", path.u8string()}, {"bytes", data.size()}, {"what", what}, {"container", container}};
+    if (container == "juce-xml") r["note"] = "the XML of the synth's JUCE state block; import_state wraps it again";
+    return r;
+}
+
+json McpHub::ImportState(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    const std::string what = ArgString(args, "what").empty() ? "own" : ArgString(args, "what");
+    if (what != "own" && what != "plugin") throw std::runtime_error("\"what\" is own or plugin");
+    const auto path = ExchangeFile(ArgString(args, "file"));
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) throw std::runtime_error("no file " + path.u8string());
+    if (size == 0 || size > (64u << 20)) throw std::runtime_error("the file is empty or over 64 MB");
+    std::ifstream in(path, std::ios::binary);
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> before, check, probe;
+    if (!p.m_hosted->SaveState(before)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
+    std::string error;
+    // A synth given another synth's state may hang (Vital on XML did): the file has to look like
+    // the state the synth has now, the same container, or binary starting with the same 4 bytes.
+    if (what == "own" && p.m_hosted->SaveOwnState(probe) && !ArgFlag(args, "force"))
+    {
+        auto kindOf = [](const std::vector<uint8_t>& d) {
+            std::string ignored;
+            if (DecodePatch("json", d, ignored)) return std::string("JSON");
+            if (DecodePatch("juce-xml", d, ignored)) return std::string("XML");
+            return std::string("binary");
+        };
+        const std::string now = kindOf(probe), file = kindOf(data);
+        const bool sameStart = data.size() >= 4 && probe.size() >= 4 && std::memcmp(data.data(), probe.data(), 4) == 0;
+        if (now != file || (now == "binary" && !sameStart))
+            throw std::runtime_error(path.filename().u8string() + " is " + file + (now == file ? " that starts differently from " : ", but ") +
+                                     p.m_hosted->Desc().name + "'s state is " + now +
+                                     ": it may be another synth's. Give force: true if it is right; take a snapshot first");
+    }
+    // XML written without the JUCE block header gets one, as the synth expects
+    std::vector<uint8_t> own;
+    if (what == "own" && !data.empty() && data[0] == '<')
+    {
+        if (probe.size() > 8 && std::memcmp(probe.data(), "VC2!", 4) == 0)
+        {
+            while (!data.empty() && (data.back() == 0 || data.back() == '\n' || data.back() == '\r' || data.back() == ' ')) data.pop_back();
+            const uint32_t len = uint32_t(data.size() + 1);
+            own = {'V', 'C', '2', '!', uint8_t(len), uint8_t(len >> 8), uint8_t(len >> 16), uint8_t(len >> 24)};
+        }
+    }
+    own.insert(own.end(), data.begin(), data.end());
+    if (own.size() > data.size()) own.push_back(0);
+    const bool loaded = what == "own" ? p.m_hosted->LoadOwnState(own) : p.m_hosted->LoadState(data);
+    if (!loaded || !p.m_hosted->SaveOwnState(check))
+    {
+        p.m_hosted->LoadState(before);
+        throw std::runtime_error(p.m_hosted->Desc().name + " did not take " + path.filename().u8string() + "; its state is back as it was");
+    }
+    e.touched.clear();
+    p.m_hostedParamsChanged.fetch_or(1);
+    p.MarkDirty();
+    return {{"instance", e.id}, {"file", path.u8string()}, {"bytes", data.size()}, {"what", what}, {"state_now_bytes", check.size()},
+            {"note", "the synth took it; render or describe_patch to check what it made of it"}};
 }
 
 // ---------------------------------------------------------------------------- render
@@ -1143,15 +1410,60 @@ json McpHub::Tools()
                              "generate": {"type": "object"}
                          })J",
                          json::array({"kind", "slot"}), false));
+    tools.push_back(tool("read_asset", "Read a wavetable",
+                         "An asset's contents in readable form: for each wavetable frame its position, the amplitudes and phases of "
+                         "its harmonics (the form set_asset's generate takes back), its shape at a few points, peak, RMS and DC. "
+                         "From a slot or from the library.",
+                         R"J({
+                             "kind": {"type": "string", "description": "e.g. \"wavetables\""},
+                             "slot": {"type": "string", "description": "e.g. \"osc_1\""},
+                             "library_id": {"type": "string", "description": "instead of slot"},
+                             "frames": {"type": "array", "items": {"type": "integer"}, "description": "keyframe indexes; default all (up to 64)"},
+                             "harmonics": {"type": "integer", "minimum": 0, "maximum": 256, "description": "default 16"},
+                             "points": {"type": "integer", "minimum": 0, "maximum": 256, "description": "default 32"}
+                         })J",
+                         json::array({"kind"}), true));
     tools.push_back(tool("dump_state", "Show the synth's state",
                          "The synth's own state decoded as JSON or XML text, or the part at path (a JSON Pointer such as "
-                         "/settings/lfos, or an XML element such as mod). For finding where a synth keeps something, e.g. to "
-                         "write a profile for it.",
+                         "/settings/lfos, or an XML element such as mod). Strings over 200 characters (base64 waveforms, audio) "
+                         "show shortened unless full_strings. A state that is neither (or raw: true) shows as bytes, a window "
+                         "at offset. For finding where a synth keeps something; export_state gives all of it as a file.",
                          R"J({
                              "path": {"type": "string"},
-                             "max_chars": {"type": "integer", "minimum": 100, "maximum": 200000, "description": "default 20000"}
+                             "max_chars": {"type": "integer", "minimum": 100, "maximum": 200000, "description": "default 20000"},
+                             "full_strings": {"type": "boolean"},
+                             "raw": {"type": "boolean", "description": "the bytes, even when the state decodes"},
+                             "offset": {"type": "integer", "minimum": 0},
+                             "length": {"type": "integer", "minimum": 1, "maximum": 65536, "description": "default 1024"},
+                             "encoding": {"type": "string", "enum": ["auto", "text", "hex", "base64"], "description": "auto: text when the bytes are text, else hex"}
                          })J",
                          json::array(), true));
+    tools.push_back(tool("set_state_values", "Change values in the synth's state",
+                         "Sets values at paths of the synth's own state as dump_state shows them (JSON Pointers, or XML "
+                         "element@attribute), for anything no profile covers. Only values that are there change. Chameleon reloads "
+                         "the synth and checks it kept each value; otherwise the state goes back as it was.",
+                         R"J({
+                             "values": {"type": "object", "description": "path -> value, e.g. {\"/settings/osc_1_level\": 0.5}"}
+                         })J",
+                         json::array({"values"}), false));
+    tools.push_back(tool("export_state", "Save the synth's state to a file",
+                         "Writes the synth's whole state to a file in Chameleon's exchange folder, to read or edit with your own "
+                         "tools (JSON and XML as text, other states as their bytes). own: the synth's own state (default); plugin: "
+                         "the state as the plugin format stores it. Returns the file's path.",
+                         R"J({
+                             "file": {"type": "string", "description": "a file name; default: synth and time"},
+                             "what": {"type": "string", "enum": ["own", "plugin"]}
+                         })J",
+                         json::array(), false));
+    tools.push_back(tool("import_state", "Load the synth's state from a file",
+                         "Loads a whole state into the synth from a file in the exchange folder (export_state's, edited, or one you "
+                         "wrote there). If the synth refuses it, its state goes back as it was. Take a snapshot first to compare.",
+                         R"J({
+                             "file": {"type": "string", "description": "a name in the exchange folder, or a full path inside it"},
+                             "what": {"type": "string", "enum": ["own", "plugin"]},
+                             "force": {"type": "boolean", "description": "load a file that does not look like this synth's state"}
+                         })J",
+                         json::array({"file"}), false));
     tools.push_back(tool("snapshot", "Synth snapshots",
                          "Saves the synth's whole current sound under a name, restores it, deletes it, or lists them: for A/B comparisons "
                          "and to get back to where you started. Kept while the DAW runs (not saved with the project).",

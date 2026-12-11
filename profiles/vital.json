@@ -146,6 +146,13 @@
         "sources": "/groups/*/components/*/type",
         "keyframes": "#/groups/*/components/*/keyframes/*"
       },
+      "frames": {
+        "codec": "f32-base64",
+        "frame_size": 2048,
+        "components": "/groups/*/components/*",
+        "position": "position",
+        "data": "wave_data"
+      },
       "library": {
         "roots": [
           {

@@ -92,11 +92,35 @@ public:
         return std::vector<uint8_t>(s.begin(), s.end());
     }
 
-    std::string Dump(const std::string& path, size_t maxChars) const override
+    std::string Dump(const std::string& path, size_t maxChars, size_t maxString) const override
     {
         const ojson* v = Find(path);
         if (!v) return "(nothing at " + path + ")";
-        return Cut(v->dump(1, ' ', false, ojson::error_handler_t::replace), maxChars);
+        if (maxString == 0) return Cut(v->dump(1, ' ', false, ojson::error_handler_t::replace), maxChars);
+        return Cut(Shorten(*v, maxString).dump(1, ' ', false, ojson::error_handler_t::replace), maxChars);
+    }
+
+    static ojson Shorten(const ojson& v, size_t maxString)
+    {
+        if (v.is_string())
+        {
+            const std::string& s = v.get_ref<const std::string&>();
+            if (s.size() <= maxString) return v;
+            return "<" + std::to_string(s.size()) + " characters: " + s.substr(0, 24) + "...>";
+        }
+        if (v.is_array())
+        {
+            ojson out = ojson::array();
+            for (const auto& x : v) out.push_back(Shorten(x, maxString));
+            return out;
+        }
+        if (v.is_object())
+        {
+            ojson out = ojson::object();
+            for (auto it = v.begin(); it != v.end(); ++it) out[it.key()] = Shorten(it.value(), maxString);
+            return out;
+        }
+        return v;
     }
 
     std::vector<std::string> NumericKeys(const std::string& path) const override
@@ -262,7 +286,7 @@ public:
         return std::vector<uint8_t>(out.begin(), out.end());
     }
 
-    std::string Dump(const std::string& path, size_t maxChars) const override
+    std::string Dump(const std::string& path, size_t maxChars, size_t) const override
     {
         if (path.empty() || path == "/") return Cut(m_xml, maxChars);
         size_t tagBegin = 0, tagEnd = 0;
@@ -1351,6 +1375,193 @@ bool SetAsset(const SynthProfile& p, PatchDoc& doc, const std::string& kind, con
         }
         slotName = it.key();
         return true;
+    }
+    error = "no slot \"" + slot + "\"; " + kind + " slots: " + names;
+    return false;
+}
+
+bool ValuesMatch(const json& a, const json& b) { return SameValue(a, b); }
+
+bool DecodeBase64(const std::string& text, std::vector<uint8_t>& out)
+{
+    out.clear();
+    out.reserve(text.size() * 3 / 4);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (const char c : text)
+    {
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        const char* at = std::strchr(kBase64, c);
+        if (!at || c == 0) return false;
+        acc = acc << 6 | uint32_t(at - kBase64);
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            out.push_back(uint8_t(acc >> bits));
+        }
+    }
+    return true;
+}
+
+namespace
+{
+
+json ShortenJson(const json& v, size_t maxString)
+{
+    if (v.is_string() && v.get_ref<const std::string&>().size() > maxString)
+        return "<" + std::to_string(v.get_ref<const std::string&>().size()) + " characters>";
+    if (v.is_array())
+    {
+        json out = json::array();
+        for (const auto& x : v) out.push_back(ShortenJson(x, maxString));
+        return out;
+    }
+    if (v.is_object())
+    {
+        json out = json::object();
+        for (auto it = v.begin(); it != v.end(); ++it) out[it.key()] = ShortenJson(it.value(), maxString);
+        return out;
+    }
+    return v;
+}
+
+/// v to a multiple of step (1e-4, 1e-3, 1), as the nearest double to that decimal
+double Round(double v, double step)
+{
+    const double k = std::round(1 / step);
+    return std::round(v * k) / k;
+}
+
+/// One decoded frame as an assistant reads it.
+json DescribeFrame(const std::vector<float>& x, const AssetReadOptions& o)
+{
+    const double pi = 3.14159265358979323846;
+    const size_t n = x.size();
+    double sum = 0, sq = 0, peak = 0;
+    for (const float v : x)
+    {
+        sum += v;
+        sq += double(v) * v;
+        peak = std::max(peak, double(std::fabs(v)));
+    }
+    json amps = json::array(), phases = json::array(), points = json::array();
+    const int harmonics = std::clamp(o.harmonics, 0, int(n / 2));
+    for (int h = 1; h <= harmonics; ++h)
+    {
+        double c = 0, s = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double t = 2 * pi * double(h) * double(i) / double(n);
+            c += x[i] * std::cos(t);
+            s += x[i] * std::sin(t);
+        }
+        // x = a sin(t + phase): s = a cos(phase) n/2, c = a sin(phase) n/2
+        const double a = 2.0 / double(n) * std::sqrt(c * c + s * s);
+        amps.push_back(Round(a, 1e-4));
+        phases.push_back(a < 1e-4 ? 0.0 : Round(std::atan2(c, s) * 180 / pi, 1));
+    }
+    const int count = std::clamp(o.points, 0, int(n));
+    for (int i = 0; i < count; ++i) points.push_back(Round(x[size_t(i) * n / size_t(count)], 1e-3));
+    json f = {{"peak", Round(peak, 1e-4)}, {"rms", Round(std::sqrt(sq / double(n)), 1e-4)}, {"dc", Round(sum / double(n), 1e-4)}};
+    if (harmonics > 0)
+    {
+        f["harmonics"] = amps;
+        f["phases_deg"] = phases;
+    }
+    if (count > 0) f["shape"] = points;
+    return f;
+}
+
+} // namespace
+
+json ReadAsset(const SynthProfile& p, const std::string& kind, const json& asset, const AssetReadOptions& o, std::string& error)
+{
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return nullptr;
+    json out = {{"summary", AssetSummary(p, kind, asset)}};
+    const json& fr = Child(*k, "frames");
+    if (fr.empty())
+    {
+        out["asset"] = ShortenJson(asset, 200);
+        return out;
+    }
+    if (fr.value("codec", "") != "f32-base64")
+    {
+        error = "unknown frames codec \"" + fr.value("codec", "") + "\"";
+        return nullptr;
+    }
+    const size_t n = size_t(fr.value("frame_size", 2048));
+    const std::string dataKey = fr.value("data", "data"), posKey = fr.value("position", "position");
+    json comps = json::array();
+    int shown = 0;
+    for (const json* comp : Select(asset, fr.value("components", "")))
+    {
+        json c = json::object();
+        for (auto it = comp->begin(); it != comp->end(); ++it)
+            if (it.key() != "keyframes") c[it.key()] = ShortenJson(it.value(), 200);
+        const json& kfs = Child(*comp, "keyframes").is_array() ? (*comp)["keyframes"] : json::array();
+        const bool waves = std::any_of(kfs.begin(), kfs.end(), [&](const json& kf) { return kf.is_object() && kf.contains(dataKey); });
+        if (!waves)
+        {
+            c["keyframes"] = ShortenJson(kfs, 200);
+            comps.push_back(c);
+            continue;
+        }
+        json frames = json::array();
+        for (size_t i = 0; i < kfs.size(); ++i)
+        {
+            if (!o.frames.empty() && std::find(o.frames.begin(), o.frames.end(), int(i)) == o.frames.end()) continue;
+            if (o.frames.empty() && shown >= 64)
+            {
+                out["note"] = "only the first 64 frames: give frames to see others";
+                break;
+            }
+            const json& kf = kfs[i];
+            json f = {{"index", i}, {"position", kf.value(posKey, json(nullptr))}};
+            std::vector<uint8_t> bytes;
+            if (!kf.contains(dataKey) || !kf[dataKey].is_string() || !DecodeBase64(kf[dataKey].get<std::string>(), bytes) || bytes.size() != n * 4)
+                f["error"] = "no waveform of " + std::to_string(n) + " float32 here";
+            else
+            {
+                std::vector<float> x(n);
+                for (size_t s = 0; s < n; ++s)
+                {
+                    const uint32_t v = uint32_t(bytes[s * 4]) | uint32_t(bytes[s * 4 + 1]) << 8 | uint32_t(bytes[s * 4 + 2]) << 16 | uint32_t(bytes[s * 4 + 3]) << 24;
+                    std::memcpy(&x[s], &v, 4);
+                }
+                f.update(DescribeFrame(x, o));
+            }
+            frames.push_back(f);
+            ++shown;
+        }
+        c["keyframe_count"] = kfs.size();
+        c["frames"] = frames;
+        comps.push_back(c);
+    }
+    out["components"] = comps;
+    return out;
+}
+
+bool GetAsset(const SynthProfile& p, const PatchDoc& doc, const std::string& kind, const std::string& slot, json& asset, std::string& slotName,
+              std::string& error)
+{
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return false;
+    const json& slots = Child(*k, "slots");
+    const std::string want = SlotKey(slot);
+    std::string names;
+    for (auto it = slots.begin(); it != slots.end(); ++it)
+    {
+        const std::string key = SlotKey(it.key());
+        names += (names.empty() ? "" : ", ") + it.key();
+        const bool digitMatch = !want.empty() && std::all_of(want.begin(), want.end(), ::isdigit) && key.size() > want.size() &&
+                                key.compare(key.size() - want.size(), want.size(), want) == 0 && !std::isdigit(static_cast<unsigned char>(key[key.size() - want.size() - 1]));
+        if (key != want && !digitMatch) continue;
+        slotName = it.key();
+        if (doc.Get(it.value().get<std::string>(), asset)) return true;
+        error = "the state has nothing at " + it.value().get<std::string>();
+        return false;
     }
     error = "no slot \"" + slot + "\"; " + kind + " slots: " + names;
     return false;
