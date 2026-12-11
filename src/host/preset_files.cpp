@@ -2,6 +2,7 @@
 
 #include "fxp.h"
 #include "juce_state.h"
+#include "state_layers.h"
 
 #include <miniz.h>
 #include <nlohmann/json.hpp>
@@ -168,7 +169,19 @@ bool PresetToState(PresetKind kind, const std::vector<uint8_t>& file, std::vecto
         state = XmlToJuceStateBlock(std::string(file.begin() + std::ptrdiff_t(i), file.end()));
         return true;
     }
-    case PresetKind::VstPreset: error = "a .vstpreset is for VST3 plugins"; return false;
+    case PresetKind::VstPreset:
+    {
+        // a VST3 build's component state; without the layers that build puts around it, the
+        // synth's own state is what its CLAP build saves too (JUCE synths)
+        std::vector<uint8_t> comp;
+        if (!VstPresetComponentState(file, comp) || comp.empty())
+        {
+            error = "the .vstpreset holds no plugin state";
+            return false;
+        }
+        state = SplitState(comp).core;
+        return true;
+    }
     case PresetKind::ClapState:
     case PresetKind::Other: state = file; return true;
     }

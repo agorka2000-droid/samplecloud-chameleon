@@ -22,7 +22,8 @@ enum class PresetKind
 
 PresetKind PresetKindOf(const std::string& utf8Path);
 
-/// For Fxp (chunk), JuceValueTree, JuceXml, Firefly2 and Other: the bytes to hand the plugin as its state.
+/// For Fxp (chunk), JuceValueTree, JuceXml, Firefly2, ClapState and Other: the bytes to hand the plugin as
+/// its state. For VstPreset: the synth's own state in it, for a CLAP build of the synth (state_layers.h).
 /// Two chunks are reshaped on the way: an OB-Xf program (.fxp, a single program where the state wants
 /// it inside <program>) and a Firefly Synth 2 patch (the state also needs the theme and GUI fields).
 /// False with error when the file cannot become state (a VST2 parameter list, a broken file).

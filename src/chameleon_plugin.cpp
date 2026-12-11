@@ -921,33 +921,33 @@ void ChameleonPlugin::Idle()
     std::vector<PluginProduct> products;
     m_cloud->Read([&](const CloudSession::View& v) { products = v.products; });
     const auto product = std::find_if(products.begin(), products.end(), [&](const PluginProduct& p) { return p.slug == info.product; });
-    // a .vstpreset is for the VST3 build of a synth, a .clap-preset (an uploaded CLAP state) for the CLAP one
+    // A .vstpreset was saved from the VST3 build of a synth, a .clap-preset (an uploaded CLAP state)
+    // from the CLAP one. Either applies to the other build too where the two keep the same state
+    // (JUCE synths, state_layers.h), so the synth loads as Settings prefer; when the other build
+    // does not take it, the one it was saved from loads for it.
     const host::PresetKind kind = host::PresetKindOf(info.path);
-    const char* needs = kind == host::PresetKind::VstPreset ? "vst3" : kind == host::PresetKind::ClapState ? "clap" : nullptr;
-    host::Format needFormat = host::Format::Clap;
-    if (needs) host::ParseFormat(needs, needFormat);
-    const bool formatFits = !needs || (m_hosted && m_hosted->Desc().format == needFormat);
-    const bool hostedFits = m_hosted && formatFits && (product == products.end() || PluginIsProduct(m_hosted->Desc(), *product));
+    const char* savedFrom = kind == host::PresetKind::VstPreset ? "vst3" : kind == host::PresetKind::ClapState ? "clap" : nullptr;
+    const bool hostedFits = m_hosted && (product == products.end() || PluginIsProduct(m_hosted->Desc(), *product));
     std::string error;
     if (!hostedFits && product != products.end())
     {
         const auto installed = MatchInstalled({*product}, PluginRegistry::Instance().Plugins(false));
-        const host::PluginDesc* pick = installed.empty() ? nullptr : PickPlugin(installed.front(), needs ? needs : GetSettings().preferFormat);
+        const host::PluginDesc* pick = installed.empty() ? nullptr : PickPlugin(installed.front(), GetSettings().preferFormat);
         if (!pick)
         {
             SetStatus(product->name + " is not installed on this computer", true);
             return;
         }
-        if (needs && pick->format != needFormat)
-        {
-            SetStatus(std::string("This preset needs the ") + (needFormat == host::Format::Vst3 ? "VST3" : "CLAP") + " build of " + product->name +
-                          ", which is not installed",
-                      true);
-            return;
-        }
         if (!LoadHosted(*pick, error)) return;
     }
-    ApplyPreset(info, error);
+    if (ApplyPreset(info, error) || !savedFrom || !m_hosted || product == products.end()) return;
+    host::Format from = host::Format::Clap;
+    host::ParseFormat(savedFrom, from);
+    if (m_hosted->Desc().format == from) return;
+    const auto installed = MatchInstalled({*product}, PluginRegistry::Instance().Plugins(false));
+    const host::PluginDesc* other = installed.empty() ? nullptr : PickPlugin(installed.front(), savedFrom);
+    if (!other || other->format != from) return; // the status says why the preset did not apply
+    if (LoadHosted(*other, error)) ApplyPreset(info, error);
 }
 
 // =====================================================================================

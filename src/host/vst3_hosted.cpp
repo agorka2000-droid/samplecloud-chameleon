@@ -4,6 +4,7 @@
 #include "hosted_plugin.h"
 #include "module_loader.h"
 #include "preset_files.h"
+#include "state_layers.h"
 
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/gui/iplugview.h"
@@ -364,9 +365,10 @@ public:
             error = "the plugin did not accept the .vstpreset";
             return false;
         }
-        // A VST2 chunk is the state of most frameworks' VST3 builds too (JUCE).
+        // A VST2 chunk or a CLAP build's state is the synth's own state, as most frameworks' VST3
+        // builds (JUCE) keep it inside theirs.
         if (!PresetToState(kind, bytes, state, error)) return false;
-        if (SetComponentState(state, nullptr)) return true;
+        if (SetOwnState(state)) return true;
         error = "the plugin did not accept the preset";
         return false;
     }
@@ -627,6 +629,20 @@ private:
     {
         for (int c = 0; c < 2; ++c)
             if (b.out[c]) std::fill(b.out[c], b.out[c] + b.frames, 0.0f);
+    }
+
+    /// The synth's own state, with the layers this build puts around it (state_layers.h): the ones its
+    /// current state has. Without such layers, or when the plugin refuses the result, the state as is.
+    bool SetOwnState(const std::vector<uint8_t>& state)
+    {
+        auto now = owned(new MemoryStream());
+        if (m_component->getState(now) == kResultOk && now->getSize() > 0)
+        {
+            const auto* p = reinterpret_cast<const uint8_t*>(now->getData());
+            const StateLayers like = SplitState(std::vector<uint8_t>(p, p + now->getSize()));
+            if (like.Layered() && SetComponentState(JoinState(like, SplitState(state).core), nullptr)) return true;
+        }
+        return SetComponentState(state, nullptr);
     }
 
     bool SetComponentState(const std::vector<uint8_t>& comp, const std::vector<uint8_t>* ctrl)

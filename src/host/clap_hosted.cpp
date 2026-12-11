@@ -278,8 +278,9 @@ public:
     bool LoadPresetFile(const std::string& path, std::string& error) override
     {
         m_presetError.clear();
-        // a saved state is only for the plugin's state, not for its own preset loader
-        if (PresetKindOf(path) != PresetKind::ClapState && m_extPresetLoad && m_extPresetLoad->from_location(m_plugin, CLAP_PRESET_DISCOVERY_LOCATION_FILE, path.c_str(), nullptr))
+        // a saved state (also the one in a .vstpreset) is only for the plugin's state, not for its own preset loader
+        const PresetKind kind = PresetKindOf(path);
+        if (kind != PresetKind::ClapState && kind != PresetKind::VstPreset && m_extPresetLoad && m_extPresetLoad->from_location(m_plugin, CLAP_PRESET_DISCOVERY_LOCATION_FILE, path.c_str(), nullptr))
         {
             m_presetRoute = "preset-load";
             error = m_presetError;
@@ -292,7 +293,7 @@ public:
             error = "cannot read the preset file";
             return false;
         }
-        if (!PresetToState(PresetKindOf(path), bytes, state, error)) return false;
+        if (!PresetToState(kind, bytes, state, error)) return false;
         if (LoadState(state)) return true;
         error = m_presetError.empty() ? "the plugin did not accept the preset" : m_presetError;
         return false;

@@ -1745,8 +1745,9 @@ void EditorUi::DrawSettingsPresets(Settings& s, bool& changed)
         s.preferFormat = "vst3";
         changed = true;
     }
-    Hint("Which one to load when a synth is installed in both formats (the synth menu has the same switch). Catalog presets "
-         "apply to either; a preset uploaded from Chameleon needs the build it was saved from, and that build loads for it.");
+    Hint("Which one to load when a synth is installed in both formats (the synth menu has the same switch). Presets apply to "
+         "either, also the ones uploaded from the other format. A synth whose two builds keep different state loads the build "
+         "a preset was saved from.");
     ImGui::EndGroup();
     FormGap(m_scale);
 

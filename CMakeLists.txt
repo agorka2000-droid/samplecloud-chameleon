@@ -51,6 +51,8 @@ add_library(scc_host STATIC
     src/host/module_loader.h
     src/host/preset_files.cpp
     src/host/preset_files.h
+    src/host/state_layers.cpp
+    src/host/state_layers.h
     src/host/preview_render.cpp
     src/host/preview_render.h
     src/host/sound_analysis.cpp
@@ -234,6 +236,12 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(patch-info-test)
     set_target_properties(patch-info-test PROPERTIES FOLDER tools)
     add_test(NAME patch_info COMMAND patch-info-test)
+
+    add_executable(state-layers-test tools/state_layers_test.cpp src/host/state_layers.cpp)
+    target_include_directories(state-layers-test PRIVATE src)
+    scc_set_warnings(state-layers-test)
+    set_target_properties(state-layers-test PROPERTIES FOLDER tools)
+    add_test(NAME state_layers COMMAND state-layers-test)
 endif()
 
 # ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)
