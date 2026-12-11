@@ -6,6 +6,7 @@
 #include "embedded_files.h"
 #include "mcp/mcp_hub.h"
 #include "mcp/mcp_server.h"
+#include "patch_info.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
 #include "settings.h"
@@ -127,6 +128,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
         if (section == "ai") m_settingsSection = SettingsSection::Ai;
         if (section == "account") m_settingsSection = SettingsSection::Account;
     }
+    if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "upload") == 0 && m_plugin.Hosted()) OpenUpload();
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
@@ -1018,10 +1020,25 @@ void EditorUi::OpenUpload()
     });
     if (busy || m_plugin.UploadPreparing()) return; // show how it goes
     if (done) cloud.ClearUpload();
-    // a fresh form for the current sound; the choices of the last upload stay
-    const std::string title = !m_plugin.Preset().title.empty() ? m_plugin.Preset().title : m_plugin.Hosted()->Desc().name + " patch";
+    // A fresh form for the current sound; the choices of the last upload stay. The synth's own state
+    // knows the patch picked in its editor; the preset Chameleon applied comes next.
+    PatchInfo patch;
+    if (auto* hosted = m_plugin.Hosted())
+    {
+        std::vector<uint8_t> state;
+        if (hosted->SaveState(state)) patch = ReadPatchInfo(state);
+    }
+    m_upload.titleFromSynth = !patch.name.empty();
+    const std::string title = m_upload.titleFromSynth ? patch.name : m_plugin.Preset().title;
     std::snprintf(m_upload.title, sizeof m_upload.title, "%s", title.c_str());
-    m_upload.description[0] = 0;
+    std::snprintf(m_upload.description, sizeof m_upload.description, "%s", patch.comment.c_str());
+    m_upload.patchAuthor = patch.author;
+    // The synth's category can be a word of its own (Surge XT says "Drag & Drop" for a dropped file);
+    // the folder of the preset file often names one too ("Leads/Acidofil.fxp").
+    m_upload.categoryHints.clear();
+    if (!patch.category.empty()) m_upload.categoryHints.push_back(patch.category);
+    if (!m_plugin.Preset().path.empty())
+        m_upload.categoryHints.push_back(fs::u8path(m_plugin.Preset().path).parent_path().filename().u8string());
     m_upload.rights = false;
     m_upload.error.clear();
     cloud.LoadUploadConfig();
@@ -1138,13 +1155,6 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
 void EditorUi::DrawUploadForm(const CloudSession::View& v)
 {
     const UploadConfig& c = v.uploadConfig;
-    const float fieldW = std::min(ImGui::GetContentRegionAvail().x, 520.0f * m_scale);
-    auto label = [&](const char* text) {
-        ImGui::Spacing();
-        ImGui::PushFont(m_fontLabel);
-        ImGui::TextDisabled("%s", text);
-        ImGui::PopFont();
-    };
     if (!c.emailVerified)
     {
         ImGui::TextWrapped("Confirm your email address on sample.cloud first: uploads need it.");
@@ -1158,32 +1168,117 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
         std::snprintf(m_upload.author, sizeof m_upload.author, "%s", c.accountName.c_str());
         m_upload.authorFilled = true;
     }
+    if (!m_upload.categoryHints.empty() && !c.categories.empty())
+    {
+        // the synth's word against ours: "Bass" / "Basses", "Lead" / "Leads"
+        auto norm = [](std::string s) {
+            s = Lower(s);
+            while (!s.empty() && s.back() == ' ') s.pop_back();
+            return s;
+        };
+        auto same = [](const std::string& x, const std::string& y) {
+            return x == y || x + "s" == y || y + "s" == x || x + "es" == y || y + "es" == x;
+        };
+        bool found = false;
+        for (const std::string& hint : m_upload.categoryHints)
+            for (int i = 0; i < int(c.categories.size()) && !found; ++i)
+                if (same(norm(c.categories[size_t(i)].name), norm(hint)))
+                {
+                    m_upload.category = i;
+                    found = true;
+                }
+        m_upload.categoryHints.clear();
+    }
 
-    label("TITLE");
-    ImGui::SetNextItemWidth(fieldW);
-    ImGui::InputText("##title", m_upload.title, size_t(std::min<int64_t>(int64_t(sizeof m_upload.title), c.titleChars + 1)));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    auto label = [&](const char* text, const char* hint = nullptr) {
+        ImGui::Spacing();
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextDisabled("%s", text);
+        if (hint)
+        {
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+            ImGui::TextUnformatted(hint);
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopFont();
+    };
+    auto beginCard = [&](const char* id, const char* heading, float width) {
+        // panel under the cards, so that the fields (panel2) stand out
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f * m_scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * m_scale, 12.0f * m_scale));
+        ImGui::BeginChild(id, ImVec2(width, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::TextUnformatted(heading);
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(0.0f);
+    };
+    auto endCard = [&] {
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+    };
 
-    label("CATEGORY");
-    ImGui::SetNextItemWidth(fieldW * 0.5f);
+    // the cards scroll; the footer with the Upload button stays in view
+    const float footerH = ImGui::GetFrameHeight() + ImGui::GetTextLineHeightWithSpacing() + st.ItemSpacing.y * 3 + 1.0f;
+    ImGui::BeginChild("##uploadBody", ImVec2(0, std::max(ImGui::GetFrameHeight() * 4.0f, ImGui::GetContentRegionAvail().y - footerH)), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoBackground);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float gap = 12.0f * m_scale;
+    const bool twoColumns = avail >= 680.0f * m_scale;
+    const float leftW = twoColumns ? std::floor((avail - gap) * 0.56f) : avail;
+    const float rightW = twoColumns ? avail - gap - leftW : avail;
+
+    beginCard("##sound", "The sound", leftW);
+    label("TITLE", m_upload.titleFromSynth ? "the patch name in the synth" : nullptr);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##title", "What it is called", m_upload.title,
+                             size_t(std::min<int64_t>(int64_t(sizeof m_upload.title), c.titleChars + 1)));
+    label("CATEGORY", "the preview plays a phrase for it");
+    ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##category", m_upload.category < 0 ? "Choose..." : c.categories[size_t(m_upload.category)].name.c_str()))
     {
         for (int i = 0; i < int(c.categories.size()); ++i)
             if (ImGui::Selectable(c.categories[size_t(i)].name.c_str(), i == m_upload.category)) m_upload.category = i;
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("sets what the preview plays");
-
-    label("TAGS");
-    ImGui::SetNextItemWidth(fieldW);
+    label("TAGS", "comma separated");
+    ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##tags", "warm, analog, evolving", m_upload.tags, sizeof m_upload.tags);
-
-    label("DESCRIPTION");
+    label("DESCRIPTION", "optional");
     ImGui::InputTextMultiline("##description", m_upload.description, size_t(std::min<int64_t>(int64_t(sizeof m_upload.description), c.descriptionChars + 1)),
-                              ImVec2(fieldW, ImGui::GetTextLineHeight() * 4.0f + ImGui::GetStyle().FramePadding.y * 2));
+                              ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4.0f + st.FramePadding.y * 2));
+    endCard();
 
+    if (twoColumns) ImGui::SameLine(0.0f, gap);
+    else ImGui::Dummy(ImVec2(0, gap * 0.5f));
+
+    beginCard("##sharing", "Credit and sharing", rightW);
+    label("AUTHOR", c.authorName.empty() ? "saved to your account" : nullptr);
+    if (c.authorName.empty())
+    {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputText("##author", m_upload.author, sizeof m_upload.author);
+    }
+    else
+    {
+        char shown[96];
+        std::snprintf(shown, sizeof shown, "%s", c.authorName.c_str());
+        // the account page's profile section: where the credit is changed
+        const std::string account = c.accountUrl.substr(0, c.accountUrl.find('#')) + "#public-profile";
+        const float changeW = ImGui::CalcTextSize("Change").x + st.FramePadding.x * 2;
+        ImGui::SetNextItemWidth(std::max(60.0f * m_scale, ImGui::GetContentRegionAvail().x - changeW - st.ItemSpacing.x));
+        ImGui::BeginDisabled();
+        ImGui::InputText("##authorSet", shown, sizeof shown, ImGuiInputTextFlags_ReadOnly);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Change")) Later([account] { platform::OpenUrl(account.c_str()); });
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Your credit name is set on your sample.cloud account page");
+    }
     label("LICENSE");
-    ImGui::SetNextItemWidth(fieldW * 0.5f);
+    ImGui::SetNextItemWidth(-FLT_MIN);
     if (!c.licenses.empty() && ImGui::BeginCombo("##license", c.licenses[size_t(m_upload.license)].title.c_str()))
     {
         for (int i = 0; i < int(c.licenses.size()); ++i)
@@ -1193,48 +1288,44 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     if (!c.licenses.empty() && !c.licenses[size_t(m_upload.license)].summary.empty())
         ImGui::TextDisabled("%s", c.licenses[size_t(m_upload.license)].summary.c_str());
 
-    label("AUTHOR");
-    ImGui::SetNextItemWidth(fieldW * 0.5f);
-    if (c.authorName.empty())
-    {
-        ImGui::InputText("##author", m_upload.author, sizeof m_upload.author);
-        ImGui::SameLine();
-        ImGui::TextDisabled("saved to your account for every upload");
-    }
-    else
-    {
-        char shown[96];
-        std::snprintf(shown, sizeof shown, "%s", c.authorName.c_str());
-        ImGui::BeginDisabled();
-        ImGui::InputText("##authorSet", shown, sizeof shown, ImGuiInputTextFlags_ReadOnly);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        // the account page's profile section: where the credit is changed
-        const std::string account = c.accountUrl.substr(0, c.accountUrl.find('#')) + "#public-profile";
-        if (ImGui::Button("Change on sample.cloud")) Later([account] { platform::OpenUrl(account.c_str()); });
-    }
-
+    ImGui::Spacing();
     ImGui::Spacing();
     ImGui::Checkbox("Make it public now", &m_upload.makePublic);
-    ImGui::SameLine();
-    ImGui::TextDisabled(m_upload.makePublic ? "in the catalog and on your profile" : "only you see it until you publish it");
+    ImGui::TextDisabled(m_upload.makePublic ? "It goes to the catalog and your profile." : "Only you see it until you publish it.");
+    ImGui::Spacing();
     ImGui::Checkbox("I made this preset or may share it under this license", &m_upload.rights);
-
+    const std::string me = c.authorName.empty() ? std::string(m_upload.author) : c.authorName;
+    if (!m_upload.patchAuthor.empty() && Lower(m_upload.patchAuthor) != Lower(me))
+        ImGui::TextColored(ColV(Th().accentText), "The synth names %s as the author of this patch.", m_upload.patchAuthor.c_str());
     if (c.quotaBytes > 0)
+    {
+        ImGui::Spacing();
         ImGui::TextDisabled("%s of %s used, %lld of %lld uploads today", FormatSize(c.usedBytes).c_str(), FormatSize(c.quotaBytes).c_str(),
                             static_cast<long long>(c.uploadsToday), static_cast<long long>(c.uploadsPerDay));
+    }
+    endCard();
+    ImGui::EndChild();
 
+    // footer: what is still missing, and the button
     std::string title = m_upload.title;
     while (!title.empty() && title.back() == ' ') title.pop_back();
     const bool authorOk = !c.authorName.empty() || m_upload.author[0] != 0;
-    const bool ready = !title.empty() && m_upload.category >= 0 && !c.licenses.empty() && m_upload.rights && authorOk;
-    ImGui::Spacing();
-    ImGui::BeginDisabled(!ready);
-    if (AccentButton("Upload##submit", ImVec2(120.0f * m_scale, 0))) SubmitUpload(v);
+    const char* missing = title.empty()           ? "give it a title"
+                          : m_upload.category < 0 ? "choose a category"
+                          : !authorOk             ? "fill in the author name"
+                          : c.licenses.empty()    ? "wait for the licenses to load"
+                          : !m_upload.rights      ? "confirm you may share it"
+                                                  : nullptr;
+    ImGui::Separator();
+    const float buttonW = 140.0f * m_scale;
+    ImGui::AlignTextToFramePadding();
+    if (missing) ImGui::TextDisabled("To upload, %s.", missing);
+    else ImGui::TextDisabled("Chameleon renders a preview of the sound and uploads both.");
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - buttonW));
+    ImGui::BeginDisabled(missing != nullptr);
+    if (AccentButton("Upload##submit", ImVec2(buttonW, 0))) SubmitUpload(v);
     ImGui::EndDisabled();
-    if (!ready && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", title.empty() ? "Give it a title" : m_upload.category < 0 ? "Choose a category" : !authorOk ? "Fill in the author name"
-                                                                                                             : "Confirm you may share it");
     if (!m_upload.error.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_upload.error.c_str());
 }
 

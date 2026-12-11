@@ -120,6 +120,8 @@ set(SCC_SOURCES
     src/mcp/mcp_hub.h
     src/mcp/mcp_server.cpp
     src/mcp/mcp_server.h
+    src/patch_info.cpp
+    src/patch_info.h
     src/plugin_entry.cpp
     src/plugin_entry.h
     src/plugin_info.h.in
@@ -226,6 +228,12 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(scc-test-host)
     set_target_properties(scc-test-host PROPERTIES FOLDER tools)
     add_dependencies(scc-test-host SampleCloudChameleon_clap)
+
+    add_executable(patch-info-test tools/patch_info_test.cpp src/patch_info.cpp)
+    target_include_directories(patch-info-test PRIVATE src)
+    scc_set_warnings(patch-info-test)
+    set_target_properties(patch-info-test PROPERTIES FOLDER tools)
+    add_test(NAME patch_info COMMAND patch-info-test)
 endif()
 
 # ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)

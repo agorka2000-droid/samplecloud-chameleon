@@ -79,7 +79,11 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   `preset-load`). A second instance of the synth applies that file, which proves it brings the
   sound back, and plays the catalog's preview phrase on a thread of its own (the category picks the
   phrase and note; 48 kHz float WAV). The form asks for a title, category, tags, description,
-  license, and whether to publish now; the preset is private until published. The author credit
+  license, and whether to publish now; the preset is private until published. It starts from what
+  the synth's own state says about the patch (`src/patch_info.*`): the name picked in the synth's
+  editor (Vital's `preset_name`, Surge XT's `<meta name>`, a `presetName`-style attribute), else the
+  preset Chameleon applied; the category from the synth's word or the preset file's folder; the
+  synth's comment as the description; and a note when the synth names another author. The author credit
   is asked once and saved to the account; after that it is shown read-only, with a button to the
   account page where it changes. sample.cloud checks the file, levels the preview and makes the
   preset (SampleCloud `docs/user-presets.md`). Uploads need the `presets:write` scope: Chameleon
@@ -226,7 +230,8 @@ python tools\mcp_client.py 8799 $env:SCC_MCP_TOKEN out calls.json   # calls.json
 
 Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
 `SCC_EDITOR_PAGE=settings` opens the settings page (`settings:folders`, `settings:presets`,
-`settings:ai` or `settings:account` opens that section). `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
+`settings:ai` or `settings:account` opens that section; `upload` opens the upload form for the
+loaded synth). `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
 ImGui frame (`SCC_EDITOR_SCREENSHOT_FRAME` picks which one). `SCC_EDITOR_SYNTH=<slug>` picks a synth
 in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a preset (`surge`),
 `SCC_EDITOR_MENU=1` opens the synth menu, and `SCC_EDITOR_GET=n` gets the n-th search result.
@@ -241,10 +246,11 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 | `src/plugin_registry.*`, `src/scan_process.*` | finding installed plugins, the out-of-process scan |
 | `src/product_match.*` | installed plugins ↔ sample.cloud plugin products |
 | `src/cloud_session.*` | sign-in, plugin products, preset search, downloads and uploads (background threads) |
+| `src/patch_info.*` | the patch name, author, category and comment in a synth's state, for the upload form |
 | `src/preview_job.*`, `src/host/preview_render.*` | the preview of an uploaded preset: a second synth instance plays the catalog's phrase |
 | `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |
-| `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py` |
+| `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py`, `patch_info_test` (a ctest) |
 | `packaging/` | the Windows installer (Inno Setup) and the macOS installer package |
 
 ## Known limits (milestone 1)

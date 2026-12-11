@@ -155,6 +155,11 @@ private:
         bool rights = false;
         bool authorFilled = false; ///< author[] got the suggestion from the config
         std::string error;
+        // what the synth's own state says about the patch (patch_info.h), read when the form opens
+        bool titleFromSynth = false;  ///< title[] is the patch name the synth reports
+        std::string patchAuthor;      ///< the patch's author as the synth has it
+        std::vector<std::string> categoryHints; ///< the synth's category word, then the preset's folder;
+                                                ///< the first that names one of ours picks it once they load
     };
     UploadForm m_upload;
 
