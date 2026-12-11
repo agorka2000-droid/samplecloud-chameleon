@@ -864,8 +864,9 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     if (bare) ImGui::TextDisabled("%s is loaded. A preset here loads its own synth in place of it.", bare->name.c_str());
     const auto* hosted = m_plugin.Hosted();
     const InstalledProduct* hostedProduct = hosted ? ProductOf(m_installed, hosted->Desc()) : nullptr;
+    // PadOuterX: without outer borders a table puts the first column's text right at its left edge
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable |
-                                  ImGuiTableFlags_SizingStretchProp;
+                                  ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
     // A strip of fixed height under the table describes the preset under the mouse (or the loaded one),
     // so nothing floats over the neighbouring rows.
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -1524,7 +1525,7 @@ void EditorUi::DrawSettingsPlugins()
     const std::string query = Lower(m_pluginQuery);
     ImGui::Dummy(ImVec2(0, 2.0f * m_scale));
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_ScrollY |
-                                  ImGuiTableFlags_SizingStretchProp;
+                                  ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
     const float tableH = std::max(ImGui::GetFrameHeight() * 3, ImGui::GetContentRegionAvail().y - (m_settingsError.empty() ? 0 : ImGui::GetFrameHeight()));
     int shown = 0;
     const auto* hosted = m_plugin.Hosted();
@@ -1600,7 +1601,8 @@ void EditorUi::DrawSettingsFolders(Settings& s, bool& changed)
 {
     SettingsHeading("Plugin folders", "Chameleon looks for plugins in these folders and in the folders inside them. Add one if a synth is installed elsewhere.");
     bool rescan = false;
-    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_SizingStretchProp;
+    const ImGuiTableFlags flags =
+        ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
     if (ImGui::BeginTable("##folders", 3, flags))
     {
         ImGui::TableSetupColumn("Format", ImGuiTableColumnFlags_WidthFixed, 90.0f * m_scale);
