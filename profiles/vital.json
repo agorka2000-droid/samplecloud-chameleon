@@ -131,9 +131,104 @@
       ]
     }
   },
+  "assets": {
+    "wavetables": {
+      "title": "Wavetables",
+      "description": "Each of Vital's three oscillators plays a wavetable: frames it morphs through as its wave frame (the parameter Oscillator N Wave Frame, osc_N_wave_frame in the state, where frames sit at positions 0 to 256) moves, by hand or by modulation. A wavetable is replaced whole: from the library (Vital's .vitaltable files and the wavetables inside installed presets) or made from frames given as harmonic amplitudes, basic shapes or samples.",
+      "slots": {
+        "osc_1": "/settings/wavetables/0",
+        "osc_2": "/settings/wavetables/1",
+        "osc_3": "/settings/wavetables/2"
+      },
+      "summary": {
+        "name": "/name",
+        "author": "/author",
+        "sources": "/groups/*/components/*/type",
+        "keyframes": "#/groups/*/components/*/keyframes/*"
+      },
+      "library": {
+        "roots": [
+          {
+            "config": "{appdata}/vital/Vital.config",
+            "key": "/data_directory"
+          },
+          {
+            "config": "{home}/Library/Application Support/vital/Vital.config",
+            "key": "/data_directory"
+          },
+          {
+            "config": "{home}/.local/share/vital/Vital.config",
+            "key": "/data_directory"
+          },
+          {
+            "folder": "{documents}/Vital"
+          },
+          {
+            "folder": "{home}/Music/Vital"
+          }
+        ],
+        "files": [
+          {
+            "extension": ".vitaltable",
+            "path": ""
+          },
+          {
+            "extension": ".vital",
+            "path": "/settings/wavetables/*"
+          }
+        ],
+        "skip_names": [
+          "Init"
+        ]
+      },
+      "generator": {
+        "codec": "frames-f32-base64",
+        "frame_size": 2048,
+        "positions": 257,
+        "keyframe": {
+          "position": "position",
+          "data": "wave_data"
+        },
+        "morph": {
+          "smooth": {
+            "interpolation": 1,
+            "interpolation_style": 1
+          },
+          "crossfade": {
+            "interpolation": 0,
+            "interpolation_style": 1
+          },
+          "step": {
+            "interpolation": 0,
+            "interpolation_style": 0
+          }
+        },
+        "template": {
+          "author": "",
+          "full_normalize": true,
+          "groups": [
+            {
+              "components": [
+                {
+                  "interpolation": "{interpolation}",
+                  "interpolation_style": "{interpolation_style}",
+                  "keyframes": "{keyframes}",
+                  "type": "Wave Source"
+                }
+              ]
+            }
+          ],
+          "name": "{name}",
+          "remove_all_dc": true,
+          "version": "1.6.4"
+        }
+      }
+    }
+  },
   "hints": [
     "Destinations are Vital's internal parameter names: the numeric keys of the state's settings (filter_1_cutoff, osc_1_level, env_1_attack). describe_patch with vocabularies lists them.",
     "macro_control_1..4 are the four macro knobs; the macro_N fields are their labels.",
-    "bipolar 1 makes the source swing both ways around the destination's value."
+    "bipolar 1 makes the source swing both ways around the destination's value.",
+    "To hear a wavetable move, sweep osc_N_wave_frame: a modulation from an LFO or envelope (edit_collection) or the parameter itself. A wavetable of one frame sounds the same at every position."
   ]
 }

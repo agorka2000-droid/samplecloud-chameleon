@@ -104,6 +104,8 @@ private:
     nlohmann::json DescribePatch(Entry& e, const nlohmann::json& args);
     nlohmann::json EditCollection(Entry& e, const nlohmann::json& args);
     nlohmann::json DumpState(Entry& e, const nlohmann::json& args);
+    nlohmann::json ListAssets(Entry& e, const nlohmann::json& args);
+    nlohmann::json SetAsset(Entry& e, const nlohmann::json& args);
 
     /// Waits until the audio thread played the instance's queued parameter values (or they were
     /// flushed), then runs then(). timeoutMs: then() runs anyway, with timedOut = true.

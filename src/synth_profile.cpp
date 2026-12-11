@@ -10,7 +10,17 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
 #include <sstream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace scc
 {
@@ -687,6 +697,7 @@ json DescribePatch(const SynthProfile& p, const PatchDoc& doc, const DescribeOpt
         }
         r["vocabularies"] = vocs;
     }
+    if (p.j.contains("assets")) r["assets"] = DescribeAssets(p, doc);
     if (p.j.contains("hints")) r["hints"] = p.j["hints"];
     return r;
 }
@@ -776,6 +787,573 @@ bool ItemMatches(const SynthProfile& p, const PatchDoc& doc, const ItemEdit& e, 
         if (!SameValue(raw, want)) return false;
     }
     return true;
+}
+
+// ------------------------------------------------------------------------------------------ assets
+
+namespace
+{
+
+const json* AssetKind(const SynthProfile& p, const std::string& kind, std::string& error)
+{
+    const json& kinds = Child(p.j, "assets");
+    if (kinds.contains(kind)) return &kinds[kind];
+    std::string names;
+    for (auto it = kinds.begin(); it != kinds.end(); ++it) names += (names.empty() ? "" : ", ") + it.key();
+    error = "no asset kind \"" + kind + "\" in the " + p.title + " profile; it has: " + (names.empty() ? "none" : names);
+    return nullptr;
+}
+
+/// The values at a JSON Pointer whose tokens may be "*" (every element or member).
+void Walk(const json& node, const std::vector<std::string>& tokens, size_t at, std::vector<const json*>& out)
+{
+    if (at == tokens.size())
+    {
+        out.push_back(&node);
+        return;
+    }
+    const std::string& t = tokens[at];
+    if (t == "*")
+    {
+        if (node.is_array() || node.is_object())
+            for (const auto& child : node) Walk(child, tokens, at + 1, out);
+        return;
+    }
+    if (node.is_object() && node.contains(t)) Walk(node[t], tokens, at + 1, out);
+    else if (node.is_array() && !t.empty() && std::all_of(t.begin(), t.end(), ::isdigit))
+    {
+        const size_t i = std::stoul(t);
+        if (i < node.size()) Walk(node[i], tokens, at + 1, out);
+    }
+}
+
+std::vector<const json*> Select(const json& root, const std::string& pointer)
+{
+    std::vector<std::string> tokens;
+    for (size_t at = pointer.empty() ? std::string::npos : 0; at != std::string::npos;)
+    {
+        const size_t next = pointer.find('/', at + 1);
+        if (at > 0 || pointer[0] == '/')
+        {
+            std::string t = pointer.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1);
+            for (size_t k = t.find("~1"); k != std::string::npos; k = t.find("~1", k)) t.replace(k, 2, "/");
+            for (size_t k = t.find("~0"); k != std::string::npos; k = t.find("~0", k)) t.replace(k, 2, "~");
+            tokens.push_back(t);
+        }
+        at = next;
+    }
+    std::vector<const json*> out;
+    Walk(root, tokens, 0, out);
+    return out;
+}
+
+/// "{documents}", "{appdata}", "{home}" in a profile's folder names.
+std::string ExpandFolder(std::string path)
+{
+    auto env = [](const char* name) -> std::string {
+#ifdef _WIN32
+        // UTF-8, not the ANSI code page: a user folder may have any characters
+        wchar_t buf[2048];
+        const std::wstring wide(name, name + std::strlen(name));
+        const DWORD len = GetEnvironmentVariableW(wide.c_str(), buf, 2048);
+        return len > 0 && len < 2048 ? std::filesystem::path(std::wstring(buf, len)).u8string() : std::string();
+#else
+        const char* v = std::getenv(name);
+        return v ? v : "";
+#endif
+    };
+#ifdef _WIN32
+    const std::string home = env("USERPROFILE"), appdata = env("APPDATA"), documents = home.empty() ? "" : home + "\\Documents";
+#elif defined(__APPLE__)
+    const std::string home = env("HOME"), appdata = home + "/Library", documents = home + "/Documents";
+#else
+    const std::string home = env("HOME"), appdata = env("XDG_CONFIG_HOME").empty() ? home + "/.config" : env("XDG_CONFIG_HOME"),
+                      documents = home + "/Documents";
+#endif
+    for (const auto& [key, value] : {std::pair<std::string, std::string>{"{home}", home}, {"{appdata}", appdata}, {"{documents}", documents}})
+    {
+        const size_t at = path.find(key);
+        if (at == std::string::npos) continue;
+        if (value.empty()) return {};
+        path.replace(at, key.size(), value);
+    }
+    return path;
+}
+
+bool ReadFile(const std::filesystem::path& path, std::string& text, uintmax_t maxBytes)
+{
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(path, ec);
+    if (ec || size > maxBytes) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+std::vector<std::filesystem::path> LibraryRoots(const json& library)
+{
+    std::vector<std::filesystem::path> roots;
+    std::error_code ec;
+    for (const auto& r : Child(library, "roots").is_array() ? library["roots"] : json::array())
+    {
+        std::string folder;
+        if (r.contains("config"))
+        {
+            const std::string config = ExpandFolder(r.value("config", ""));
+            std::string text;
+            if (config.empty() || !ReadFile(std::filesystem::u8path(config), text, 1 << 20)) continue;
+            const json c = json::parse(text, nullptr, false);
+            const auto found = c.is_discarded() ? std::vector<const json*>{} : Select(c, r.value("key", ""));
+            if (found.empty() || !found[0]->is_string()) continue;
+            folder = found[0]->get<std::string>();
+        }
+        else
+            folder = ExpandFolder(r.value("folder", ""));
+        if (folder.empty()) continue;
+        const auto path = std::filesystem::u8path(folder);
+        if (!std::filesystem::is_directory(path, ec)) continue;
+        const auto canonical = std::filesystem::weakly_canonical(path, ec);
+        if (std::find(roots.begin(), roots.end(), canonical) == roots.end()) roots.push_back(canonical);
+    }
+    return roots;
+}
+
+/// The assets a library file holds: (index inside the file or -1, the asset)
+std::vector<std::pair<int, json>> AssetsInFile(const std::filesystem::path& file, const std::string& pointer)
+{
+    std::vector<std::pair<int, json>> out;
+    std::string text;
+    if (!ReadFile(file, text, 64u << 20)) return out;
+    const json j = json::parse(text, nullptr, false);
+    if (j.is_discarded()) return out;
+    const bool many = pointer.find('*') != std::string::npos;
+    int k = 0;
+    for (const json* a : Select(j, pointer))
+    {
+        if (a->is_object()) out.emplace_back(many ? k : -1, *a);
+        ++k;
+    }
+    return out;
+}
+
+/// Summaries of a library file's assets, kept while the file is unchanged.
+struct CachedFile
+{
+    std::filesystem::file_time_type time;
+    uintmax_t size = 0;
+    std::vector<std::pair<int, json>> summaries;
+};
+std::mutex g_cacheMutex;
+std::map<std::string, CachedFile> g_cache;
+
+const std::vector<std::pair<int, json>>& CachedSummaries(const SynthProfile& p, const std::string& kind, const std::filesystem::path& file,
+                                                         const std::string& pointer)
+{
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(file, ec);
+    const uintmax_t size = std::filesystem::file_size(file, ec);
+    const std::string key = p.id + "|" + kind + "|" + pointer + "|" + file.u8string();
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
+    CachedFile& c = g_cache[key];
+    if (c.time != time || c.size != size || c.summaries.empty())
+    {
+        c.time = time;
+        c.size = size;
+        c.summaries.clear();
+        for (auto& [k, asset] : AssetsInFile(file, pointer)) c.summaries.emplace_back(k, AssetSummary(p, kind, asset));
+    }
+    return c.summaries;
+}
+
+std::string SlotKey(const std::string& s)
+{
+    std::string out;
+    for (const char c : s)
+        if (std::isalnum(static_cast<unsigned char>(c))) out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string Base64(const uint8_t* data, size_t size)
+{
+    std::string out;
+    out.reserve((size + 2) / 3 * 4);
+    for (size_t i = 0; i < size; i += 3)
+    {
+        const uint32_t v = uint32_t(data[i]) << 16 | (i + 1 < size ? uint32_t(data[i + 1]) << 8 : 0) | (i + 2 < size ? data[i + 2] : 0);
+        out += kBase64[v >> 18 & 63];
+        out += kBase64[v >> 12 & 63];
+        out += i + 1 < size ? kBase64[v >> 6 & 63] : '=';
+        out += i + 2 < size ? kBase64[v & 63] : '=';
+    }
+    return out;
+}
+
+/// One frame of a generated wavetable: harmonics, a shape or samples, at the frame size.
+bool MakeFrame(const json& f, size_t n, std::vector<float>& out, std::string& error)
+{
+    const double pi = 3.14159265358979323846;
+    out.assign(n, 0.0f);
+    const int kinds = int(f.contains("harmonics")) + int(f.contains("shape")) + int(f.contains("samples"));
+    if (kinds != 1)
+    {
+        error = "each frame has one of \"harmonics\" (amplitudes of harmonics 1, 2, 3...), \"shape\" or \"samples\"";
+        return false;
+    }
+    if (f.contains("harmonics"))
+    {
+        const json& h = f["harmonics"];
+        const json phases = f.value("phases_deg", json::array());
+        if (!h.is_array() || h.empty() || h.size() > n / 2)
+        {
+            error = "harmonics is a list of 1 to " + std::to_string(n / 2) + " amplitudes";
+            return false;
+        }
+        for (size_t k = 0; k < h.size(); ++k)
+        {
+            if (!h[k].is_number())
+            {
+                error = "harmonics are numbers";
+                return false;
+            }
+            const double a = h[k].get<double>();
+            if (a == 0) continue;
+            const double ph = k < phases.size() && phases[k].is_number() ? phases[k].get<double>() * pi / 180 : 0;
+            for (size_t i = 0; i < n; ++i) out[i] += float(a * std::sin(2 * pi * double(k + 1) * double(i) / double(n) + ph));
+        }
+    }
+    else if (f.contains("shape"))
+    {
+        const std::string shape = Lower(f["shape"].is_string() ? f["shape"].get<std::string>() : "");
+        const double width = std::clamp(f.value("width", 0.5), 0.01, 0.99);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double t = double(i) / double(n);
+            double v = 0;
+            if (shape == "sine") v = std::sin(2 * pi * t);
+            else if (shape == "saw") v = 2 * t - 1;
+            else if (shape == "square") v = t < 0.5 ? 1 : -1;
+            else if (shape == "pulse") v = t < width ? 1 : -1;
+            else if (shape == "triangle") v = t < 0.25 ? 4 * t : t < 0.75 ? 2 - 4 * t : 4 * t - 4;
+            else
+            {
+                error = "shape is sine, saw, square, triangle or pulse (with width 0..1)";
+                return false;
+            }
+            out[i] = float(v);
+        }
+    }
+    else
+    {
+        const json& s = f["samples"];
+        if (!s.is_array() || s.size() < 2 || s.size() > 65536)
+        {
+            error = "samples is a list of 2 to 65536 numbers: one cycle";
+            return false;
+        }
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double x = double(i) * double(s.size()) / double(n);
+            const size_t a = size_t(x) % s.size(), b = (a + 1) % s.size();
+            if (!s[a].is_number() || !s[b].is_number())
+            {
+                error = "samples are numbers";
+                return false;
+            }
+            const double fr = x - std::floor(x);
+            out[i] = float(s[a].get<double>() * (1 - fr) + s[b].get<double>() * fr);
+        }
+    }
+    double mean = 0;
+    for (const float v : out) mean += v;
+    mean /= double(n);
+    float peak = 0;
+    for (float& v : out)
+    {
+        v = float(v - mean);
+        peak = std::max(peak, std::fabs(v));
+    }
+    if (peak > 0)
+        for (float& v : out) v /= peak;
+    return true;
+}
+
+/// The template with each string "{key}" replaced by vars[key].
+json Fill(const json& t, const json& vars)
+{
+    if (t.is_string())
+    {
+        const std::string s = t.get<std::string>();
+        if (s.size() > 2 && s.front() == '{' && s.back() == '}' && vars.contains(s.substr(1, s.size() - 2))) return vars[s.substr(1, s.size() - 2)];
+        return t;
+    }
+    if (t.is_array())
+    {
+        json out = json::array();
+        for (const auto& x : t) out.push_back(Fill(x, vars));
+        return out;
+    }
+    if (t.is_object())
+    {
+        json out = json::object();
+        for (auto it = t.begin(); it != t.end(); ++it) out[it.key()] = Fill(it.value(), vars);
+        return out;
+    }
+    return t;
+}
+
+} // namespace
+
+json AssetSummary(const SynthProfile& p, const std::string& kind, const json& asset)
+{
+    std::string error;
+    const json* k = AssetKind(p, kind, error);
+    json out = json::object();
+    if (!k) return out;
+    const json& summary = Child(*k, "summary");
+    for (auto it = summary.begin(); it != summary.end(); ++it)
+    {
+        std::string pointer = it.value().get<std::string>();
+        const bool count = !pointer.empty() && pointer[0] == '#';
+        if (count) pointer.erase(0, 1);
+        const auto found = Select(asset, pointer);
+        if (count) out[it.key()] = found.size();
+        else if (pointer.find('*') != std::string::npos)
+        {
+            json list = json::array();
+            for (const json* v : found)
+                if (std::find(list.begin(), list.end(), *v) == list.end()) list.push_back(*v);
+            out[it.key()] = list;
+        }
+        else if (!found.empty())
+            out[it.key()] = *found[0];
+    }
+    return out;
+}
+
+json DescribeAssets(const SynthProfile& p, const PatchDoc& doc)
+{
+    json out = json::object();
+    const json& kinds = Child(p.j, "assets");
+    for (auto it = kinds.begin(); it != kinds.end(); ++it)
+    {
+        json slots = json::object();
+        const json& defs = Child(it.value(), "slots");
+        for (auto s = defs.begin(); s != defs.end(); ++s)
+        {
+            json asset;
+            slots[s.key()] = doc.Get(s.value().get<std::string>(), asset) ? AssetSummary(p, it.key(), asset) : json(nullptr);
+        }
+        json k = {{"title", it.value().value("title", it.key())}, {"description", it.value().value("description", "")}, {"slots", slots}};
+        k["library"] = it.value().contains("library");
+        k["generator"] = it.value().contains("generator");
+        out[it.key()] = k;
+    }
+    return out;
+}
+
+std::vector<AssetEntry> ListAssetLibrary(const SynthProfile& p, const std::string& kind, const std::string& query,
+                                         std::vector<std::string>* folders, std::string& error)
+{
+    std::vector<AssetEntry> out;
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return out;
+    if (!k->contains("library"))
+    {
+        error = "the " + p.title + " profile has no library of " + kind;
+        return out;
+    }
+    const json& library = (*k)["library"];
+    const json skip = library.value("skip_names", json::array());
+    const std::string q = Lower(query);
+    std::set<std::string> seen; // name and keyframes: the same asset saved in many presets
+    for (const auto& root : LibraryRoots(library))
+    {
+        if (folders) folders->push_back(root.u8string());
+        std::error_code ec;
+        std::vector<std::filesystem::path> files;
+        for (auto it = std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator() && files.size() < 20000; it.increment(ec))
+            if (it->is_regular_file(ec)) files.push_back(it->path());
+        std::sort(files.begin(), files.end());
+        for (const auto& spec : Child(library, "files").is_array() ? library["files"] : json::array())
+        {
+            const std::string ext = Lower(spec.value("extension", ""));
+            for (const auto& file : files)
+            {
+                if (Lower(file.extension().u8string()) != ext) continue;
+                const std::string rel = file.lexically_relative(root).generic_u8string();
+                for (const auto& [index, cached] : CachedSummaries(p, kind, file, spec.value("path", "")))
+                {
+                    json summary = cached;
+                    if (!summary.contains("name") || summary["name"] == "") // unnamed: the file's name
+                        summary["name"] = file.stem().u8string() + (index < 0 ? "" : " " + std::to_string(index + 1));
+                    const std::string name = summary.value("name", "");
+                    if (std::find(skip.begin(), skip.end(), json(name)) != skip.end()) continue;
+                    if (!q.empty() && Lower(name + " " + rel).find(q) == std::string::npos) continue;
+                    if (!seen.insert(name + "|" + summary.value("keyframes", json(0)).dump()).second) continue;
+                    AssetEntry e;
+                    e.id = index < 0 ? rel : rel + "#" + std::to_string(index);
+                    e.summary = summary;
+                    out.push_back(std::move(e));
+                }
+            }
+        }
+    }
+    return out;
+}
+
+bool LoadLibraryAsset(const SynthProfile& p, const std::string& kind, const std::string& id, json& asset, std::string& error)
+{
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return false;
+    if (!k->contains("library"))
+    {
+        error = "the " + p.title + " profile has no library of " + kind;
+        return false;
+    }
+    const json& library = (*k)["library"];
+    std::string rel = id;
+    int index = -1;
+    const size_t hash = id.rfind('#');
+    if (hash != std::string::npos && hash + 1 < id.size() && std::all_of(id.begin() + long(hash) + 1, id.end(), ::isdigit))
+    {
+        rel = id.substr(0, hash);
+        index = std::stoi(id.substr(hash + 1));
+    }
+    if (rel.find("..") != std::string::npos)
+    {
+        error = "a library id is a path inside the library";
+        return false;
+    }
+    for (const auto& root : LibraryRoots(library))
+    {
+        const auto file = root / std::filesystem::u8path(rel);
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) continue;
+        for (const auto& spec : Child(library, "files").is_array() ? library["files"] : json::array())
+        {
+            if (Lower(file.extension().u8string()) != Lower(spec.value("extension", ""))) continue;
+            for (auto& [k2, a] : AssetsInFile(file, spec.value("path", "")))
+                if (k2 == index)
+                {
+                    asset = std::move(a);
+                    return true;
+                }
+        }
+    }
+    error = "no " + kind + " \"" + id + "\" in the library (list_assets gives the ids)";
+    return false;
+}
+
+bool GenerateAsset(const SynthProfile& p, const std::string& kind, const json& spec, json& asset, std::string& error)
+{
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return false;
+    if (!k->contains("generator"))
+    {
+        error = "the " + p.title + " profile cannot make " + kind;
+        return false;
+    }
+    const json& g = (*k)["generator"];
+    if (g.value("codec", "") != "frames-f32-base64")
+    {
+        error = "unknown generator codec \"" + g.value("codec", "") + "\"";
+        return false;
+    }
+    const size_t n = size_t(g.value("frame_size", 2048));
+    const int positions = g.value("positions", 257);
+    const json& frames = spec.contains("frames") ? spec["frames"] : json();
+    if (!frames.is_array() || frames.empty() || int(frames.size()) > positions)
+    {
+        error = "frames is a list of 1 to " + std::to_string(positions) + " frames";
+        return false;
+    }
+    const json& morphs = Child(g, "morph");
+    const std::string morph = spec.value("morph", "smooth");
+    if (!morphs.contains(morph))
+    {
+        std::string names;
+        for (auto it = morphs.begin(); it != morphs.end(); ++it) names += (names.empty() ? "" : ", ") + it.key();
+        error = "morph is one of: " + names;
+        return false;
+    }
+    const std::string posKey = Child(g, "keyframe").value("position", "position"), dataKey = Child(g, "keyframe").value("data", "data");
+    json keyframes = json::array();
+    int last = -1;
+    for (size_t i = 0; i < frames.size(); ++i)
+    {
+        const json& f = frames[i];
+        if (!f.is_object())
+        {
+            error = "a frame is an object";
+            return false;
+        }
+        const int at = f.contains("position") ? f["position"].get<int>()
+                                              : frames.size() == 1 ? 0 : int(std::lround(double(i) * (positions - 1) / double(frames.size() - 1)));
+        if (at <= last || at >= positions)
+        {
+            error = "frame positions go up, from 0 to " + std::to_string(positions - 1);
+            return false;
+        }
+        last = at;
+        std::vector<float> samples;
+        std::string why;
+        if (!MakeFrame(f, n, samples, why))
+        {
+            error = "frame " + std::to_string(i) + ": " + why;
+            return false;
+        }
+        std::vector<uint8_t> bytes(samples.size() * 4);
+        for (size_t s = 0; s < samples.size(); ++s)
+        {
+            uint32_t v = 0;
+            std::memcpy(&v, &samples[s], 4);
+            for (int b = 0; b < 4; ++b) bytes[s * 4 + size_t(b)] = uint8_t(v >> (8 * b));
+        }
+        keyframes.push_back({{posKey, at}, {dataKey, Base64(bytes.data(), bytes.size())}});
+    }
+    json vars = morphs[morph];
+    vars["keyframes"] = keyframes;
+    std::string name = spec.value("name", "Chameleon");
+    if (name.size() > 100) name.resize(100);
+    vars["name"] = name;
+    asset = Fill(Child(g, "template"), vars);
+    return true;
+}
+
+bool SetAsset(const SynthProfile& p, PatchDoc& doc, const std::string& kind, const std::string& slot, const json& asset, std::string& slotName,
+              std::string& error)
+{
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return false;
+    const json& slots = Child(*k, "slots");
+    const std::string want = SlotKey(slot);
+    std::string names;
+    for (auto it = slots.begin(); it != slots.end(); ++it)
+    {
+        const std::string key = SlotKey(it.key());
+        names += (names.empty() ? "" : ", ") + it.key();
+        const bool digitMatch = !want.empty() && std::all_of(want.begin(), want.end(), ::isdigit) && key.size() > want.size() &&
+                                key.compare(key.size() - want.size(), want.size(), want) == 0 && !std::isdigit(static_cast<unsigned char>(key[key.size() - want.size() - 1]));
+        if (key != want && !digitMatch) continue;
+        if (!asset.is_object())
+        {
+            error = "an asset is a JSON object";
+            return false;
+        }
+        if (!doc.Set(it.value().get<std::string>(), asset))
+        {
+            error = "the state has nothing at " + it.value().get<std::string>();
+            return false;
+        }
+        slotName = it.key();
+        return true;
+    }
+    error = "no slot \"" + slot + "\"; " + kind + " slots: " + names;
+    return false;
 }
 
 } // namespace scc

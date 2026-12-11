@@ -138,13 +138,15 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
 | `describe_patch` | what the synth's own state holds beyond its parameters, read through its profile: patch fields, collections such as the modulation matrix (source, destination, amount per used slot), vocabularies of allowed values |
 | `edit_collection` | change or clear an item of a collection (a modulation connection); Chameleon reloads the synth with it and checks the synth kept it |
+| `list_assets`, `set_asset` | parts of a patch replaced whole, such as Vital's oscillator wavetables: what each slot holds, the library (the synth's own files and the ones inside installed presets), and putting one into a slot, from the library or made from frames (harmonic amplitudes, basic shapes or samples) |
 | `dump_state` | the synth's own state decoded as JSON or XML text (or a part of it), for writing profiles |
 | `set_preset_name` | name the current sound: Chameleon's preset title (saved with the project, the upload form's title) and the synth's own patch name where its JSON or XML state keeps one (Vital) |
 
 **Synth profiles** (`profiles/*.json`, `src/synth_profile.h`) say where a synth keeps the parts of a
 patch that are not parameters (its name, its modulation matrix) and how to read and change them: a
 container decoder built into Chameleon (`json`, `juce-xml`) and paths inside it, with vocabularies
-that turn codes into names. They are data, not code. Built in: Vital and Odin 2. A file in
+that turn codes into names, and assets (Vital's wavetables) with their library folders and a
+generator template. They are data, not code. Built in: Vital and Odin 2. A file in
 `%LOCALAPPDATA%\sample.cloud\chameleon\profiles\` replaces a built-in profile with the same `id`,
 so a profile can be tried without a build. The format and the plan to serve profiles from
 sample.cloud are in `docs/synth-profiles.md` of the SampleCloud repository.

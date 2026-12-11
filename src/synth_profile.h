@@ -90,4 +90,35 @@ bool EditCollection(const SynthProfile& profile, PatchDoc& doc, const ItemEdit& 
 /// True if the item at index of the doc has the values edit.set asked for (after a synth reloaded it).
 bool ItemMatches(const SynthProfile& profile, const PatchDoc& doc, const ItemEdit& edit, int index);
 
+// ------------------------------------------------------------------------------------------ assets
+// An asset is a part of the state replaced whole, such as one of Vital's wavetables. The profile's
+// "assets" name its slots, how to summarize one, where its library files are, and a generator: a
+// codec built in here ("frames-f32-base64") filling the profile's template.
+
+/// What the slots of each asset kind hold now: kind -> {title, description, slots: {slot: summary}}.
+nlohmann::json DescribeAssets(const SynthProfile& profile, const PatchDoc& doc);
+
+/// The summary of one asset (name, sources, keyframes...) as the profile defines it.
+nlohmann::json AssetSummary(const SynthProfile& profile, const std::string& kind, const nlohmann::json& asset);
+
+struct AssetEntry
+{
+    std::string id;     ///< the file's path under the library folder, "#k" for the k-th asset inside it
+    nlohmann::json summary;
+};
+
+/// The library of an asset kind, filtered by query (name or file, case-insensitive). folders: the
+/// library folders found.
+std::vector<AssetEntry> ListAssetLibrary(const SynthProfile& profile, const std::string& kind, const std::string& query,
+                                         std::vector<std::string>* folders, std::string& error);
+/// One library asset by its id.
+bool LoadLibraryAsset(const SynthProfile& profile, const std::string& kind, const std::string& id, nlohmann::json& asset, std::string& error);
+/// An asset made by the kind's generator from spec (frames, morph, name). False and error when the
+/// spec does not fit.
+bool GenerateAsset(const SynthProfile& profile, const std::string& kind, const nlohmann::json& spec, nlohmann::json& asset, std::string& error);
+/// Puts an asset into a slot of doc. slot: a slot name ("osc_1"; "osc 1" and "1" work too); out:
+/// the slot's name.
+bool SetAsset(const SynthProfile& profile, PatchDoc& doc, const std::string& kind, const std::string& slot, const nlohmann::json& asset,
+              std::string& slotName, std::string& error);
+
 } // namespace scc

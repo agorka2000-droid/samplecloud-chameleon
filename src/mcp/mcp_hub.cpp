@@ -267,6 +267,8 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "describe_patch") return reply(Ok(DescribePatch(*e, args)));
         if (name == "edit_collection") return reply(Ok(EditCollection(*e, args)));
         if (name == "dump_state") return reply(Ok(DumpState(*e, args)));
+        if (name == "list_assets") return reply(Ok(ListAssets(*e, args)));
+        if (name == "set_asset") return reply(Ok(SetAsset(*e, args)));
         reply(mcp::ToolError("unknown tool: " + name));
     }
     catch (const std::exception& ex)
@@ -653,6 +655,72 @@ json McpHub::EditCollection(Entry& e, const json& args)
     p.m_hostedParamsChanged.fetch_or(1);
     p.MarkDirty();
     return {{"instance", e.id}, {"collection", edit.collection}, {"index", found}, {"item", ReadItem(*s.profile, *after, edit.collection, found)}};
+}
+
+json McpHub::ListAssets(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    ProfiledState s = Profiled(p);
+    if (!s.profile) throw std::runtime_error("Chameleon has no profile for " + p.m_hosted->Desc().name);
+    const std::string kind = ArgString(args, "kind");
+    if (kind.empty())
+    {
+        json r = scc::DescribeAssets(*s.profile, *s.doc);
+        if (r.empty()) throw std::runtime_error("the " + s.profile->title + " profile has no assets");
+        return {{"instance", e.id}, {"kinds", r}, {"note", "give kind to list its library"}};
+    }
+    std::vector<std::string> folders;
+    std::string error;
+    const auto entries = ListAssetLibrary(*s.profile, kind, ArgString(args, "query"), &folders, error);
+    if (!error.empty()) throw std::runtime_error(error);
+    const int limit = std::clamp(ArgInt(args, "limit", 100), 1, 1000), offset = std::max(0, ArgInt(args, "offset", 0));
+    json items = json::array();
+    for (int i = offset; i < int(entries.size()) && int(items.size()) < limit; ++i)
+    {
+        json item = entries[size_t(i)].summary;
+        item["id"] = entries[size_t(i)].id;
+        items.push_back(item);
+    }
+    json r = {{"instance", e.id}, {"kind", kind}, {"total", entries.size()}, {"offset", offset}, {"items", items}, {"library_folders", folders}};
+    if (folders.empty()) r["note"] = "no library folder of " + s.profile->title + " was found; set_asset with generate still works";
+    return r;
+}
+
+json McpHub::SetAsset(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    ProfiledState s = Profiled(p);
+    if (!s.profile) throw std::runtime_error("Chameleon has no profile for " + p.m_hosted->Desc().name);
+    const std::string kind = ArgString(args, "kind"), slot = ArgString(args, "slot"), id = ArgString(args, "library_id");
+    const bool generate = args.contains("generate") && !args["generate"].is_null();
+    if (id.empty() == !generate) throw std::runtime_error("give library_id (from list_assets) or generate, not both");
+    json asset;
+    std::string error, slotName;
+    if (generate ? !GenerateAsset(*s.profile, kind, args["generate"], asset, error) : !LoadLibraryAsset(*s.profile, kind, id, asset, error))
+        throw std::runtime_error(error);
+    if (!scc::SetAsset(*s.profile, *s.doc, kind, slot, asset, slotName, error)) throw std::runtime_error(error);
+    const json want = AssetSummary(*s.profile, kind, asset);
+
+    // into the synth, then read back
+    std::vector<uint8_t> before, check;
+    if (!p.m_hosted->SaveState(before)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
+    if (!p.m_hosted->LoadOwnState(s.doc->Encode())) throw std::runtime_error(p.m_hosted->Desc().name + " did not take the changed state");
+    json now;
+    if (p.m_hosted->SaveOwnState(check))
+        if (auto after = DecodePatch(s.profile->j.value("container", ""), check, error))
+        {
+            const json slots = scc::DescribeAssets(*s.profile, *after);
+            if (slots.contains(kind)) now = slots[kind]["slots"][slotName];
+        }
+    if (now.is_null() || now.value("name", json()) != want.value("name", json()) || now.value("keyframes", json()) != want.value("keyframes", json()))
+    {
+        p.m_hosted->LoadState(before);
+        throw std::runtime_error(p.m_hosted->Desc().name + " did not keep the " + kind + " change; its state is back as it was");
+    }
+    e.touched.clear();
+    p.m_hostedParamsChanged.fetch_or(1);
+    p.MarkDirty();
+    return {{"instance", e.id}, {"kind", kind}, {"slot", slotName}, {"now", now}};
 }
 
 json McpHub::DumpState(Entry& e, const json& args)
@@ -1050,6 +1118,31 @@ json McpHub::Tools()
                              "clear": {"type": "boolean", "description": "free the slot (before set, if both)"}
                          })J",
                          json::array({"collection"}), false));
+    tools.push_back(tool("list_assets", "List wavetables and other assets",
+                         "Assets are parts of the patch replaced whole, such as Vital's oscillator wavetables. Without kind: "
+                         "the kinds and what each slot holds now. With kind: the library (the synth's own files and the assets "
+                         "inside installed presets), filtered by query, each with the id set_asset takes.",
+                         R"J({
+                             "kind": {"type": "string", "description": "e.g. \"wavetables\""},
+                             "query": {"type": "string", "description": "part of a name or file path"},
+                             "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "default 100"},
+                             "offset": {"type": "integer", "minimum": 0}
+                         })J",
+                         json::array(), true));
+    tools.push_back(tool("set_asset", "Load or make a wavetable",
+                         "Puts an asset into a slot (a wavetable into osc_1, osc_2 or osc_3 in Vital): one from the library by "
+                         "library_id, or one made from frames with generate. generate: {name, frames: [...], morph: smooth | "
+                         "crossfade | step}; each frame is {harmonics: [amplitude of harmonic 1, 2, 3, ...], phases_deg?: [...]}, "
+                         "{shape: sine | saw | square | triangle | pulse, width?: 0..1} or {samples: [one cycle]}, with an optional "
+                         "position (0..256); frames without one spread evenly. Each frame is normalized. The oscillator morphs "
+                         "between frames as its wave frame parameter moves. Chameleon reloads the synth and checks it kept the asset.",
+                         R"J({
+                             "kind": {"type": "string", "description": "e.g. \"wavetables\""},
+                             "slot": {"type": "string", "description": "e.g. \"osc_1\""},
+                             "library_id": {"type": "string"},
+                             "generate": {"type": "object"}
+                         })J",
+                         json::array({"kind", "slot"}), false));
     tools.push_back(tool("dump_state", "Show the synth's state",
                          "The synth's own state decoded as JSON or XML text, or the part at path (a JSON Pointer such as "
                          "/settings/lfos, or an XML element such as mod). For finding where a synth keeps something, e.g. to "

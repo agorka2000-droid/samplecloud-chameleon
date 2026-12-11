@@ -105,6 +105,42 @@ int Run()
     d = DescribePatch(*vp, *doc);
     Expect("vital cleared", d["collections"]["modulations"]["free"] == 63, d["collections"]["modulations"].dump());
 
+    // Vital wavetables: made from frames, put into a slot, read back
+    {
+        json wt0 = {{"name", "Init"}, {"groups", json::array({{{"components", json::array({{{"type", "Wave Source"}, {"keyframes", json::array({{{"position", 0}}})}}})}}})}};
+        json& settingsRef = st["settings"];
+        settingsRef["wavetables"] = json::array({wt0, wt0, wt0});
+        std::string wtText = st.dump();
+        wtText.push_back('\0');
+        auto wdoc = DecodePatch("json", Bytes(wtText), error);
+        Expect("vital wavetable doc", wdoc != nullptr, error);
+        json assets = DescribeAssets(*vp, *wdoc);
+        Expect("vital wavetable slots", assets["wavetables"]["slots"]["osc_2"]["name"] == "Init" && assets["wavetables"]["slots"]["osc_2"]["keyframes"] == 1,
+               assets.dump());
+        json spec = {{"name", "Sine to Saw"},
+                     {"frames", json::array({{{"shape", "sine"}}, {{"harmonics", json::array({1, 0.5, 0.33, 0.25})}}, {{"shape", "saw"}}})}};
+        json made;
+        Expect("vital generate", GenerateAsset(*vp, "wavetables", spec, made, error), error);
+        const json& kfs = made["groups"][0]["components"][0]["keyframes"];
+        Expect("vital keyframes", kfs.size() == 3 && kfs[1]["position"] == 128 && kfs[2]["position"] == 256 &&
+                                      kfs[0]["wave_data"].get<std::string>().size() == 10924,
+               kfs.dump().substr(0, 200));
+        Expect("vital morph", made["groups"][0]["components"][0]["interpolation"] == 1 && made["name"] == "Sine to Saw");
+        std::string slotName;
+        Expect("vital set slot", SetAsset(*vp, *wdoc, "wavetables", "OSC 2", made, slotName, error) && slotName == "osc_2", error);
+        Expect("vital set by number", SetAsset(*vp, *wdoc, "wavetables", "3", made, slotName, error) && slotName == "osc_3", error);
+        Expect("vital bad slot", !SetAsset(*vp, *wdoc, "wavetables", "osc_4", made, slotName, error));
+        auto back = DecodePatch("json", wdoc->Encode(), error);
+        assets = DescribeAssets(*vp, *back);
+        Expect("vital wavetable set", assets["wavetables"]["slots"]["osc_2"]["name"] == "Sine to Saw" && assets["wavetables"]["slots"]["osc_2"]["keyframes"] == 3 &&
+                                          assets["wavetables"]["slots"]["osc_1"]["name"] == "Init",
+               assets.dump());
+        json badSpec = {{"frames", json::array({{{"shape", "blob"}}})}};
+        Expect("vital bad shape", !GenerateAsset(*vp, "wavetables", badSpec, made, error));
+        badSpec = {{"frames", json::array({{{"shape", "sine"}, {"position", 10}}, {{"shape", "saw"}, {"position", 5}}})}};
+        Expect("vital positions go up", !GenerateAsset(*vp, "wavetables", badSpec, made, error));
+    }
+
     // Odin 2: a JUCE state block with <misc patch_name> and <mod> rows of codes
     host::PluginDesc odin;
     odin.format = host::Format::Clap;
