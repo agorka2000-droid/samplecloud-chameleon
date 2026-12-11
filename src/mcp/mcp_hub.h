@@ -101,6 +101,9 @@ private:
     void Render(Entry& e, const nlohmann::json& args, Reply reply);
     nlohmann::json Snapshot(Entry& e, const nlohmann::json& args);
     nlohmann::json SetPresetName(Entry& e, const nlohmann::json& args);
+    nlohmann::json DescribePatch(Entry& e, const nlohmann::json& args);
+    nlohmann::json EditCollection(Entry& e, const nlohmann::json& args);
+    nlohmann::json DumpState(Entry& e, const nlohmann::json& args);
 
     /// Waits until the audio thread played the instance's queued parameter values (or they were
     /// flushed), then runs then(). timeoutMs: then() runs anyway, with timedOut = true.

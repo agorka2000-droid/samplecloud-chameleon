@@ -103,7 +103,9 @@ set(SCC_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts)
 scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
     FontRegular ${SCC_FONT_DIR}/IBMPlexSansCondensed-Regular.ttf
     FontMedium ${SCC_FONT_DIR}/IBMPlexSansCondensed-Medium.ttf
-    FontSemiBold ${SCC_FONT_DIR}/IBMPlexSansCondensed-SemiBold.ttf)
+    FontSemiBold ${SCC_FONT_DIR}/IBMPlexSansCondensed-SemiBold.ttf
+    ProfileVital ${CMAKE_CURRENT_SOURCE_DIR}/profiles/vital.json
+    ProfileOdin2 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/odin2.json)
 
 set(SCC_SOURCES
     src/chameleon_plugin.cpp
@@ -137,6 +139,8 @@ set(SCC_SOURCES
     src/scan_process.h
     src/settings.cpp
     src/settings.h
+    src/synth_profile.cpp
+    src/synth_profile.h
     src/theme.cpp
     src/theme.h)
 if(WIN32)
@@ -242,6 +246,13 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(state-layers-test)
     set_target_properties(state-layers-test PROPERTIES FOLDER tools)
     add_test(NAME state_layers COMMAND state-layers-test)
+
+    add_executable(synth-profile-test tools/synth_profile_test.cpp src/synth_profile.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp)
+    target_include_directories(synth-profile-test PRIVATE src)
+    target_link_libraries(synth-profile-test PRIVATE scc_host)
+    scc_set_warnings(synth-profile-test)
+    set_target_properties(synth-profile-test PROPERTIES FOLDER tools)
+    add_test(NAME synth_profile COMMAND synth-profile-test)
 endif()
 
 # ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)

@@ -1,0 +1,93 @@
+#pragma once
+// Synth profiles: data that says where the meaningful parts of a synth's own state are (its patch
+// name, its modulation matrix, ...) and how to read and change them, so that an assistant can work
+// with more than the synth's parameters. A profile picks one of the container decoders built in
+// here (JSON, JUCE XML) and addresses values inside it; it carries no code. See
+// docs/synth-profiles.md in the SampleCloud repository for the format.
+//
+// Addressing: for "json" a JSON Pointer (/settings/modulations/{i}/source); for "juce-xml"
+// element@attribute (misc@patch_name) or element[key=value]@attribute. {i} is a slot's index from 0,
+// {n} from 1. A collection field path without a leading '/' or an '@' is relative to the item.
+
+#include "host/hosted_plugin.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace scc
+{
+
+/// A synth's own state (HostedPlugin::SaveOwnState), decoded so that values can be read and set.
+class PatchDoc
+{
+public:
+    virtual ~PatchDoc() = default;
+    const std::string& Container() const { return m_container; }
+    /// The value at path; false when it is not there.
+    virtual bool Get(const std::string& path, nlohmann::json& out) const = 0;
+    /// Replaces the value at a path that is there; false otherwise (nothing is added).
+    virtual bool Set(const std::string& path, const nlohmann::json& value) = 0;
+    /// The state again, with the changes.
+    virtual std::vector<uint8_t> Encode() const = 0;
+    /// The decoded state, or the part at path, as text, cut at maxChars.
+    virtual std::string Dump(const std::string& path, size_t maxChars) const = 0;
+    /// The keys under path that hold numbers (JSON objects), for "keys_of" vocabularies.
+    virtual std::vector<std::string> NumericKeys(const std::string& path) const = 0;
+
+protected:
+    std::string m_container;
+};
+
+/// Decodes state with a container decoder: "json", "juce-xml", or "" to try each. Null and error if
+/// the state is not that.
+std::unique_ptr<PatchDoc> DecodePatch(const std::string& container, const std::vector<uint8_t>& state, std::string& error);
+
+struct SynthProfile
+{
+    nlohmann::json j;   ///< the profile as written
+    std::string id;
+    std::string title;
+    std::string source; ///< "built-in" or the file it came from
+};
+
+/// The profiles: those built into Chameleon, each replaced by a file with the same id in
+/// overrideDir (*.json), and the files' new ones. problems: files that could not be read.
+std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vector<std::string>* problems = nullptr);
+/// Reads one profile; false and error if it is not a schema-1 profile.
+bool ParseProfile(const std::string& text, SynthProfile& out, std::string& error);
+/// The profile for a plugin class (by its CLAP id or VST3 class id), or nullptr.
+const SynthProfile* MatchProfile(const std::vector<SynthProfile>& profiles, const host::PluginDesc& plugin);
+
+struct DescribeOptions
+{
+    bool vocabularies = false;   ///< list each vocabulary's values
+    std::string vocabularyQuery; ///< only values containing this (case-insensitive)
+    bool emptyItems = false;     ///< free slots too
+};
+
+/// The patch as the profile sees it: fields, the used items of each collection, hints.
+nlohmann::json DescribePatch(const SynthProfile& profile, const PatchDoc& doc, const DescribeOptions& options = {});
+
+/// One item of a collection as describe shows it (values by name), or null if the index is out of range.
+nlohmann::json ReadItem(const SynthProfile& profile, const PatchDoc& doc, const std::string& collection, int index);
+
+struct ItemEdit
+{
+    std::string collection;
+    int index = -1;      ///< -1: the first free item
+    nlohmann::json set;  ///< field -> value (names from the vocabulary, or raw values)
+    bool clear = false;  ///< free the item (then set, if any)
+};
+
+/// Changes an item in doc. index: the item changed. False and error (naming what is allowed) when a
+/// field, a value or the index does not fit the profile.
+bool EditCollection(const SynthProfile& profile, PatchDoc& doc, const ItemEdit& edit, int& index, std::string& error);
+
+/// True if the item at index of the doc has the values edit.set asked for (after a synth reloaded it).
+bool ItemMatches(const SynthProfile& profile, const PatchDoc& doc, const ItemEdit& edit, int index);
+
+} // namespace scc

@@ -7,6 +7,7 @@
 #include "plugin_info.h"
 #include "plugin_registry.h"
 #include "settings.h"
+#include "synth_profile.h"
 
 #include <algorithm>
 #include <cctype>
@@ -89,6 +90,16 @@ std::string ArgString(const json& args, const char* key)
     if (!args[key].is_string()) throw std::runtime_error(std::string("\"") + key + "\" must be a string");
     return args[key].get<std::string>();
 }
+
+bool ArgFlag(const json& args, const char* key)
+{
+    if (!args.contains(key) || args[key].is_null()) return false;
+    if (!args[key].is_boolean()) throw std::runtime_error(std::string("\"") + key + "\" must be true or false");
+    return args[key].get<bool>();
+}
+
+/// Synth profiles: the built-in ones, and files in this folder (same id: the file wins)
+std::string ProfilesFolder() { return (std::filesystem::u8path(CloudSession::DataFolder()) / "profiles").u8string(); }
 
 /// A note given as "C3", "F#2", 48 or "48".
 int NoteArg(const json& v)
@@ -253,6 +264,9 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "render") return Render(*e, args, reply);
         if (name == "snapshot") return reply(Ok(Snapshot(*e, args)));
         if (name == "set_preset_name") return reply(Ok(SetPresetName(*e, args)));
+        if (name == "describe_patch") return reply(Ok(DescribePatch(*e, args)));
+        if (name == "edit_collection") return reply(Ok(EditCollection(*e, args)));
+        if (name == "dump_state") return reply(Ok(DumpState(*e, args)));
         reply(mcp::ToolError("unknown tool: " + name));
     }
     catch (const std::exception& ex)
@@ -537,6 +551,126 @@ json McpHub::SetPresetName(Entry& e, const json& args)
     r["note"] = inSynth ? "the synth shows the name too, and its saved presets carry it"
                         : e.plugin->m_hosted->Desc().name + " keeps no name Chameleon can change; Chameleon's title and the upload form use it";
     return r;
+}
+
+// ---------------------------------------------------------------------------- synth profiles
+
+namespace
+{
+
+struct ProfiledState
+{
+    std::vector<SynthProfile> profiles;
+    const SynthProfile* profile = nullptr;
+    std::unique_ptr<PatchDoc> doc;
+    std::vector<std::string> problems;
+};
+
+/// The hosted synth's profile and its own state decoded by it (doc stays null without a profile).
+ProfiledState Profiled(ChameleonPlugin& p)
+{
+    ProfiledState s;
+    s.profiles = LoadProfiles(ProfilesFolder(), &s.problems);
+    s.profile = MatchProfile(s.profiles, p.Hosted()->Desc());
+    if (!s.profile) return s;
+    std::vector<uint8_t> own;
+    if (!p.Hosted()->SaveOwnState(own)) throw std::runtime_error(p.Hosted()->Desc().name + " did not save its state");
+    std::string error;
+    s.doc = DecodePatch(s.profile->j.value("container", ""), own, error);
+    if (!s.doc) throw std::runtime_error("the " + s.profile->title + " profile does not fit this state: " + error);
+    return s;
+}
+
+} // namespace
+
+json McpHub::DescribePatch(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    ProfiledState s = Profiled(p);
+    json r;
+    if (!s.profile)
+    {
+        r = {{"profile", nullptr},
+             {"note", "Chameleon has no profile for " + p.m_hosted->Desc().name +
+                          ": only its parameters (list_parameters) are known. dump_state shows its decoded state when it is JSON or JUCE XML."},
+             {"profiles_folder", ProfilesFolder()}};
+    }
+    else
+    {
+        DescribeOptions o;
+        o.vocabularies = ArgFlag(args, "vocabularies");
+        o.vocabularyQuery = ArgString(args, "vocabulary_query");
+        o.emptyItems = ArgFlag(args, "include_free");
+        r = scc::DescribePatch(*s.profile, *s.doc, o);
+    }
+    if (!s.problems.empty()) r["profile_problems"] = s.problems;
+    r["instance"] = e.id;
+    r["preset"] = p.m_preset.title;
+    return r;
+}
+
+json McpHub::EditCollection(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    ProfiledState s = Profiled(p);
+    if (!s.profile) throw std::runtime_error("Chameleon has no profile for " + p.m_hosted->Desc().name + ", so it cannot change its structure");
+    ItemEdit edit;
+    edit.collection = ArgString(args, "collection");
+    edit.index = ArgInt(args, "index", -1);
+    edit.clear = ArgFlag(args, "clear");
+    if (args.contains("set") && !args["set"].is_null())
+    {
+        if (!args["set"].is_object()) throw std::runtime_error("\"set\" is an object: field -> value");
+        edit.set = args["set"];
+    }
+    int index = -1;
+    std::string error;
+    if (!scc::EditCollection(*s.profile, *s.doc, edit, index, error)) throw std::runtime_error(error);
+
+    // into the synth, then read back: a synth may refuse a value or move a connection to another slot
+    std::vector<uint8_t> before, check;
+    if (!p.m_hosted->SaveState(before)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
+    if (!p.m_hosted->LoadOwnState(s.doc->Encode())) throw std::runtime_error(p.m_hosted->Desc().name + " did not take the changed state");
+    std::unique_ptr<PatchDoc> after;
+    if (p.m_hosted->SaveOwnState(check)) after = DecodePatch(s.profile->j.value("container", ""), check, error);
+    int found = -1;
+    if (after)
+    {
+        if (ItemMatches(*s.profile, *after, edit, index)) found = index;
+        else if (!edit.set.empty())
+            for (int i = 0; i < 4096 && found < 0; ++i)
+            {
+                if (ReadItem(*s.profile, *after, edit.collection, i).is_null()) break;
+                if (ItemMatches(*s.profile, *after, edit, i)) found = i;
+            }
+    }
+    if (found < 0)
+    {
+        p.m_hosted->LoadState(before);
+        throw std::runtime_error(p.m_hosted->Desc().name + " did not keep the change; its state is back as it was");
+    }
+    e.touched.clear();
+    p.m_hostedParamsChanged.fetch_or(1);
+    p.MarkDirty();
+    return {{"instance", e.id}, {"collection", edit.collection}, {"index", found}, {"item", ReadItem(*s.profile, *after, edit.collection, found)}};
+}
+
+json McpHub::DumpState(Entry& e, const json& args)
+{
+    ChameleonPlugin& p = *e.plugin;
+    std::vector<SynthProfile> profiles = LoadProfiles(ProfilesFolder());
+    const SynthProfile* profile = MatchProfile(profiles, p.m_hosted->Desc());
+    std::vector<uint8_t> own;
+    if (!p.m_hosted->SaveOwnState(own)) throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state");
+    std::string error;
+    auto doc = DecodePatch(profile ? profile->j.value("container", "") : std::string(), own, error);
+    if (!doc) throw std::runtime_error(error + " (" + std::to_string(own.size()) + " bytes)");
+    const int maxChars = std::clamp(ArgInt(args, "max_chars", 20000), 100, 200000);
+    return {{"instance", e.id},
+            {"container", doc->Container()},
+            {"profile", profile ? json(profile->id) : json(nullptr)},
+            {"bytes", own.size()},
+            {"text", doc->Dump(ArgString(args, "path"), size_t(maxChars))}};
 }
 
 // ---------------------------------------------------------------------------- render
@@ -894,6 +1028,37 @@ json McpHub::Tools()
                              "name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "e.g. \"Glassy Pluck\""}
                          })J",
                          json::array({"name"}), false));
+    tools.push_back(tool("describe_patch", "Describe the patch",
+                         "What the synth's own state holds beyond its parameters, as Chameleon's profile of the synth reads it: the "
+                         "patch name and other fields, and collections such as the modulation matrix (each used slot's source, "
+                         "destination and amount). Vocabularies list the values a field takes (sources, destinations). Synths "
+                         "without a profile say so; their parameters are still in list_parameters.",
+                         R"J({
+                             "vocabularies": {"type": "boolean", "description": "list the allowed values of each vocabulary"},
+                             "vocabulary_query": {"type": "string", "description": "only vocabulary values containing this, e.g. \"filter\""},
+                             "include_free": {"type": "boolean", "description": "free slots too"}
+                         })J",
+                         json::array(), true));
+    tools.push_back(tool("edit_collection", "Edit the patch structure",
+                         "Changes one item of a collection describe_patch shows, such as a modulation connection: sets its fields "
+                         "(by vocabulary name, e.g. source \"lfo_1\", destination \"filter_1_cutoff\", amount 0.3) or clears it. "
+                         "Without index it uses the first free slot. Chameleon reloads the synth with the change and checks it kept it.",
+                         R"J({
+                             "collection": {"type": "string", "description": "e.g. \"modulations\""},
+                             "index": {"type": "integer", "minimum": 0, "description": "the slot; leave out for the first free one"},
+                             "set": {"type": "object", "description": "field -> value, fields as describe_patch lists them"},
+                             "clear": {"type": "boolean", "description": "free the slot (before set, if both)"}
+                         })J",
+                         json::array({"collection"}), false));
+    tools.push_back(tool("dump_state", "Show the synth's state",
+                         "The synth's own state decoded as JSON or XML text, or the part at path (a JSON Pointer such as "
+                         "/settings/lfos, or an XML element such as mod). For finding where a synth keeps something, e.g. to "
+                         "write a profile for it.",
+                         R"J({
+                             "path": {"type": "string"},
+                             "max_chars": {"type": "integer", "minimum": 100, "maximum": 200000, "description": "default 20000"}
+                         })J",
+                         json::array(), true));
     tools.push_back(tool("snapshot", "Synth snapshots",
                          "Saves the synth's whole current sound under a name, restores it, deletes it, or lists them: for A/B comparisons "
                          "and to get back to where you started. Kept while the DAW runs (not saved with the project).",

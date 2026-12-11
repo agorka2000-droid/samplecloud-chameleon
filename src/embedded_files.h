@@ -18,6 +18,9 @@ namespace embedded
 EmbeddedFile FontRegular();
 EmbeddedFile FontMedium();
 EmbeddedFile FontSemiBold();
+// synth profiles (profiles/*.json, synth_profile.h)
+EmbeddedFile ProfileVital();
+EmbeddedFile ProfileOdin2();
 } // namespace embedded
 
 } // namespace scc

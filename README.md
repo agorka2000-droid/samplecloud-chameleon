@@ -136,7 +136,18 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |
 | `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound and returns an analysis, a spectrogram and a spectrum (PNG), and the WAV path |
 | `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
+| `describe_patch` | what the synth's own state holds beyond its parameters, read through its profile: patch fields, collections such as the modulation matrix (source, destination, amount per used slot), vocabularies of allowed values |
+| `edit_collection` | change or clear an item of a collection (a modulation connection); Chameleon reloads the synth with it and checks the synth kept it |
+| `dump_state` | the synth's own state decoded as JSON or XML text (or a part of it), for writing profiles |
 | `set_preset_name` | name the current sound: Chameleon's preset title (saved with the project, the upload form's title) and the synth's own patch name where its JSON or XML state keeps one (Vital) |
+
+**Synth profiles** (`profiles/*.json`, `src/synth_profile.h`) say where a synth keeps the parts of a
+patch that are not parameters (its name, its modulation matrix) and how to read and change them: a
+container decoder built into Chameleon (`json`, `juce-xml`) and paths inside it, with vocabularies
+that turn codes into names. They are data, not code. Built in: Vital and Odin 2. A file in
+`%LOCALAPPDATA%\sample.cloud\chameleon\profiles\` replaces a built-in profile with the same `id`,
+so a profile can be tried without a build. The format and the plan to serve profiles from
+sample.cloud are in `docs/synth-profiles.md` of the SampleCloud repository.
 
 The analysis (`src/host/sound_analysis.h`) has levels and clipping, stereo correlation and width,
 the envelope (attack, decay, sustain, release, a level curve), and for the first note: the

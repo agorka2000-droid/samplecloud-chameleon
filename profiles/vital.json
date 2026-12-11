@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "id": "vital",
+  "title": "Vital",
+  "match": {
+    "clap": [
+      "audio.vital.synth"
+    ],
+    "vst3": [
+      "56535456697461766974616C00000000"
+    ]
+  },
+  "container": "json",
+  "version": {
+    "path": "/synth_version"
+  },
+  "fields": {
+    "name": {
+      "path": "/preset_name",
+      "writable": true
+    },
+    "author": {
+      "path": "/author",
+      "writable": true
+    },
+    "category": {
+      "path": "/preset_style",
+      "writable": true
+    },
+    "comment": {
+      "path": "/comments",
+      "writable": true
+    },
+    "macro_1": {
+      "path": "/macro1",
+      "writable": true
+    },
+    "macro_2": {
+      "path": "/macro2",
+      "writable": true
+    },
+    "macro_3": {
+      "path": "/macro3",
+      "writable": true
+    },
+    "macro_4": {
+      "path": "/macro4",
+      "writable": true
+    }
+  },
+  "collections": {
+    "modulations": {
+      "title": "Modulation matrix",
+      "description": "64 slots. A connection takes a source (an envelope, LFO, random, macro or MIDI source) to a destination, any of Vital's parameters by its internal name (filter_1_cutoff, osc_1_wave_frame, ...), with an amount from -1 to 1. A slot is free when its source is empty.",
+      "count": 64,
+      "item": "/settings/modulations/{i}",
+      "empty": {
+        "source": "",
+        "destination": "",
+        "amount": 0,
+        "bipolar": 0
+      },
+      "fields": {
+        "source": {
+          "path": "source",
+          "values": "sources"
+        },
+        "destination": {
+          "path": "destination",
+          "values": "destinations"
+        },
+        "amount": {
+          "path": "/settings/modulation_{n}_amount",
+          "type": "number",
+          "min": -1,
+          "max": 1
+        },
+        "bipolar": {
+          "path": "/settings/modulation_{n}_bipolar",
+          "type": "number",
+          "values": [
+            0,
+            1
+          ]
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "values": [
+        "",
+        "env_1",
+        "env_2",
+        "env_3",
+        "env_4",
+        "env_5",
+        "env_6",
+        "lfo_1",
+        "lfo_2",
+        "lfo_3",
+        "lfo_4",
+        "lfo_5",
+        "lfo_6",
+        "lfo_7",
+        "lfo_8",
+        "random_1",
+        "random_2",
+        "random_3",
+        "random_4",
+        "macro_control_1",
+        "macro_control_2",
+        "macro_control_3",
+        "macro_control_4",
+        "mod_wheel",
+        "pitch_wheel",
+        "velocity",
+        "aftertouch",
+        "lift",
+        "note",
+        "note_in_octave",
+        "random",
+        "stereo"
+      ]
+    },
+    "destinations": {
+      "keys_of": "/settings",
+      "numeric": true,
+      "extra": [
+        ""
+      ]
+    }
+  },
+  "hints": [
+    "Destinations are Vital's internal parameter names: the numeric keys of the state's settings (filter_1_cutoff, osc_1_level, env_1_attack). describe_patch with vocabularies lists them.",
+    "macro_control_1..4 are the four macro knobs; the macro_N fields are their labels.",
+    "bipolar 1 makes the source swing both ways around the destination's value."
+  ]
+}

@@ -1,0 +1,246 @@
+{
+  "schema": 1,
+  "id": "odin2",
+  "title": "Odin 2",
+  "match": {
+    "clap": [
+      "com.thewavewarden.odin2"
+    ],
+    "vst3": [
+      "ABCDEF019182FAEB574157414F44494E"
+    ]
+  },
+  "container": "juce-xml",
+  "version": {
+    "path": "misc@version_minor"
+  },
+  "fields": {
+    "name": {
+      "path": "misc@patch_name",
+      "writable": true
+    }
+  },
+  "collections": {
+    "modulations": {
+      "title": "Modulation matrix",
+      "description": "9 rows. Each row has a source, two destinations with their own amounts, and an optional scale source that scales the modulation by scale_amount. A row is free when its source is 0.",
+      "count": 9,
+      "item": "mod",
+      "empty": {
+        "source": 0,
+        "destination_1": 0,
+        "amount_1": 0,
+        "destination_2": 0,
+        "amount_2": 0,
+        "scale": 0,
+        "scale_amount": 0
+      },
+      "fields": {
+        "source": {
+          "path": "mod@source_row_{i}",
+          "values": "sources"
+        },
+        "destination_1": {
+          "path": "mod@dest_1_row_{i}",
+          "values": "destinations"
+        },
+        "amount_1": {
+          "path": "mod@amount_0_row_{i}",
+          "type": "number",
+          "min": -1,
+          "max": 1
+        },
+        "destination_2": {
+          "path": "mod@dest_2_row_{i}",
+          "values": "destinations"
+        },
+        "amount_2": {
+          "path": "mod@amount_1_row_{i}",
+          "type": "number",
+          "min": -1,
+          "max": 1
+        },
+        "scale": {
+          "path": "mod@scale_row_{i}",
+          "values": "sources"
+        },
+        "scale_amount": {
+          "path": "mod@amount_2_row_{i}",
+          "type": "number",
+          "min": -1,
+          "max": 1
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "map": {
+        "0": "(none)",
+        "1": "Off",
+        "100": "Oscillator 1",
+        "101": "Oscillator 2",
+        "102": "Oscillator 3",
+        "110": "Filter 1 Out",
+        "111": "Filter 2 Out",
+        "200": "Amp Envelope",
+        "201": "Filter Envelope",
+        "202": "Mod Envelope",
+        "203": "Global Envelope",
+        "300": "LFO 1",
+        "301": "LFO 2",
+        "302": "LFO 3",
+        "303": "Global LFO",
+        "400": "X",
+        "401": "Y",
+        "402": "ModWheel",
+        "403": "PitchBend",
+        "404": "MIDI Note",
+        "405": "MIDI Velocity",
+        "407": "MIDI Breath",
+        "409": "Channel Pressure",
+        "420": "Unison Index",
+        "430": "Arp Mod 1",
+        "435": "Arp Mod 2",
+        "440": "Sustain Pedal",
+        "450": "Soft Pedal",
+        "999": "Random",
+        "1000": "Constant"
+      }
+    },
+    "destinations": {
+      "map": {
+        "0": "(none)",
+        "1": "Off",
+        "2": "Osc1 Pitch Exp",
+        "3": "Osc1 Pitch Lin",
+        "4": "Osc1 Volume",
+        "10": "Osc1 Pulse Width",
+        "20": "Osc1 Position",
+        "21": "Osc1 Detune",
+        "22": "Osc1 Spread",
+        "30": "Osc1 X",
+        "31": "Osc1 Y",
+        "40": "Osc1 Arp Speed",
+        "50": "Osc1 FM/PM Amount",
+        "51": "Osc1 Carrier Ratio",
+        "52": "Osc1 Modulator Ratio",
+        "60": "Osc1 LP Frequency",
+        "61": "Osc1 HP Frequency",
+        "102": "Osc2 Pitch Exp",
+        "103": "Osc2 Pitch Lin",
+        "104": "Osc2 Volume",
+        "110": "Osc2 Pulse Width",
+        "120": "Osc2 Position",
+        "121": "Osc2 Detune",
+        "122": "Osc2 Spread",
+        "130": "Osc2 X",
+        "131": "Osc2 Y",
+        "140": "Osc2 Arp Speed",
+        "150": "Osc2 FM/PM Amount",
+        "151": "Osc2 Carrier Ratio",
+        "152": "Osc2 Modulator Ratio",
+        "160": "Osc2 LP Frequency",
+        "161": "Osc2 HP Frequency",
+        "202": "Osc3 Pitch Exp",
+        "203": "Osc3 Pitch Lin",
+        "204": "Osc3 Volume",
+        "210": "Osc3 Pulse Width",
+        "220": "Osc3 Position",
+        "221": "Osc3 Detune",
+        "222": "Osc3 Spread",
+        "230": "Osc3 X",
+        "231": "Osc3 Y",
+        "240": "Osc3 Arp Speed",
+        "250": "Osc3 FM/PM Amount",
+        "251": "Osc3 Carrier Ratio",
+        "252": "Osc3 Modulator Ratio",
+        "260": "Osc3 LP Frequency",
+        "261": "Osc3 HP Frequency",
+        "301": "Filter1 Frequency",
+        "302": "Filter1 Resonance",
+        "303": "Filter1 Gain",
+        "304": "Filter1 Env Amount",
+        "305": "Filter1 Vel Amount",
+        "306": "Filter1 Kbd Amount",
+        "307": "Filter1 Saturation",
+        "310": "Filter1 SEM Transition",
+        "320": "Filter1 Formant Transition",
+        "330": "Filter1 RingMod Amount",
+        "401": "Filter2 Frequency",
+        "402": "Filter2 Resonance",
+        "403": "Filter2 Gain",
+        "404": "Filter2 Env Amount",
+        "405": "Filter2 Vel Amount",
+        "406": "Filter2 Kbd Amount",
+        "407": "Filter2 Saturation",
+        "410": "Filter2 SEM Transition",
+        "420": "Filter2 Formant Transition",
+        "430": "Filter2 RingMod Amount",
+        "501": "Filter3 Frequency",
+        "502": "Filter3 Resonance",
+        "503": "Filter3 Gain",
+        "504": "Filter3 Env Amount",
+        "505": "Filter3 Vel Amount",
+        "506": "Filter3 Kbd Amount",
+        "507": "Filter3 Saturation",
+        "510": "Filter3 SEM Transition",
+        "520": "Filter3 Formant Transition",
+        "530": "Filter3 RingMod Amount",
+        "601": "Amp Env Attack",
+        "602": "Amp Env Decay",
+        "603": "Amp Env Sustain",
+        "604": "Amp Env Release",
+        "611": "Filter Env Attack",
+        "612": "Filter Env Decay",
+        "613": "Filter Env Sustain",
+        "614": "Filter Env Release",
+        "621": "Mod Env Attack",
+        "622": "Mod Env Decay",
+        "623": "Mod Env Sustain",
+        "624": "Mod Env Release",
+        "631": "Global Env Attack",
+        "632": "Global Env Decay",
+        "633": "Global Env Sustain",
+        "634": "Global Env Release",
+        "651": "LFO1 Freq",
+        "661": "LFO2 Freq",
+        "671": "LFO3 Freq",
+        "681": "Global LFO Freq",
+        "701": "Delay Time",
+        "702": "Delay Feedback",
+        "703": "Delay HP Freq",
+        "704": "Delay Dry",
+        "705": "Delay Wet",
+        "751": "Phaser Rate",
+        "752": "Phaser Amount",
+        "753": "Phaser Freq",
+        "754": "Phaser Feedback",
+        "755": "Phaser DryWet",
+        "801": "Flanger Rate",
+        "802": "Flanger Amount",
+        "803": "Flanger Feedback",
+        "804": "Flanger DryWet",
+        "851": "Chorus Rate",
+        "852": "Chorus Amount",
+        "853": "Chorus Feedback",
+        "854": "Chorus DryWet",
+        "900": "Amp Gain",
+        "901": "Amp Pan",
+        "950": "Distortion Boost",
+        "951": "Distortion DryWet",
+        "970": "Arp Speed",
+        "973": "Arp Gate",
+        "980": "XY-Pad X",
+        "982": "XY-Pad Y",
+        "999": "Glide",
+        "1000": "Master"
+      }
+    }
+  },
+  "hints": [
+    "Modulation amounts go from -1 to 1. Pitch destinations react strongly: try 0.05 to 0.2 first.",
+    "Oscillator destinations depend on the oscillator type (an FM oscillator has FM Amount, a wavetable one Position); a destination the current type lacks does nothing.",
+    "Codes come from Odin 2's source (Source/gui/ModMatrixComponent.cpp)."
+  ]
+}
