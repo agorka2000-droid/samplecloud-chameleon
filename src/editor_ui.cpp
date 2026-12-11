@@ -581,11 +581,27 @@ void EditorUi::DrawPluginMenu()
     if (!ImGui::IsPopupOpen("##pluginMenu")) m_synthQuery[0] = 0;
     if (!ImGui::BeginPopup("##pluginMenu")) return;
     const auto plugins = PluginRegistry::Instance().Plugins(true);
+    std::string prefer = GetSettings().preferFormat;
+    if (prefer != "vst3") prefer = "clap";
     if (plugins.empty())
         ImGui::TextDisabled("No instruments found yet. See Settings > Plugins.");
     else
     {
-        ImGui::TextDisabled("Load a synth without a preset:");
+        // the same switch as in Settings > Presets
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Load a synth without a preset. Installed as both, load the");
+        ImGui::SameLine();
+        for (const char* f : {"clap", "vst3"})
+        {
+            if (ImGui::RadioButton(f == std::string("clap") ? "CLAP" : "VST3", prefer == f) && prefer != f)
+            {
+                Settings s = GetSettings();
+                s.preferFormat = f;
+                if (SetSettings(s)) prefer = f;
+            }
+            ImGui::SameLine();
+        }
+        ImGui::NewLine();
         if (plugins.size() > 8)
         {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -593,15 +609,40 @@ void EditorUi::DrawPluginMenu()
             ImGui::InputTextWithHint("##synth-filter", "Filter", m_synthQuery, sizeof m_synthQuery);
         }
     }
+
+    // One row per synth: its CLAP and VST3 builds together. A sample.cloud product groups its
+    // plugins by their ids; other synths go by name ("Odin2" and "Odin 2" are one).
+    struct Group
+    {
+        std::string key;
+        const InstalledProduct* product = nullptr;
+        std::vector<const host::PluginDesc*> builds;
+    };
+    std::vector<Group> groups;
+    for (const auto& d : plugins)
+    {
+        const InstalledProduct* p = ProductOf(m_installed, d);
+        const std::string key = p ? "product:" + p->product.slug : "name:" + NormalizeName(d.name);
+        auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.key == key; });
+        if (g == groups.end()) g = groups.insert(groups.end(), Group{key, p, {}});
+        g->builds.push_back(&d);
+    }
+    auto pick = [&](const Group& g) {
+        for (const auto* d : g.builds)
+            if (host::FormatName(d->format) == prefer) return d;
+        return g.builds.front();
+    };
+
     const std::string query = Lower(m_synthQuery);
+    const auto* h = m_plugin.Hosted();
     // the ones sample.cloud has presets for first
-    auto withPresets = [&](const host::PluginDesc& d) { return ProductOf(m_installed, d) != nullptr; };
     for (int pass = 0; pass < 2; ++pass)
     {
         bool header = false;
-        for (const auto& d : plugins)
+        for (const Group& g : groups)
         {
-            if (withPresets(d) != (pass == 0)) continue;
+            if ((g.product != nullptr) != (pass == 0)) continue;
+            const host::PluginDesc& d = *pick(g);
             if (!query.empty() && Lower(d.name).find(query) == std::string::npos && Lower(d.vendor).find(query) == std::string::npos) continue;
             if (!header)
             {
@@ -611,10 +652,32 @@ void EditorUi::DrawPluginMenu()
                 ImGui::PopFont();
                 header = true;
             }
-            const auto* h = m_plugin.Hosted();
-            const bool current = h && h->Desc().format == d.format && h->Desc().id == d.id;
-            const std::string label = d.name + "  (" + FormatLabel(d.format) + (d.vendor.empty() ? "" : ", " + d.vendor) + ")##" + d.path + d.id;
+            const bool current = h && std::any_of(g.builds.begin(), g.builds.end(), [&](const host::PluginDesc* b) {
+                                     return h->Desc().format == b->format && h->Desc().id == b->id;
+                                 });
+            std::string formats = FormatLabel(d.format);
+            for (const auto* b : g.builds)
+                if (b->format != d.format && formats.find(FormatLabel(b->format)) == std::string::npos) formats += std::string(" + ") + FormatLabel(b->format);
+            const std::string label = d.name + "  (" + formats + (d.vendor.empty() ? "" : ", " + d.vendor) + ")##" + g.key;
             if (ImGui::Selectable(label.c_str(), current)) LoadSynth(d);
+            if (g.builds.size() > 1)
+            {
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Loads the %s, as set above. Right-click to load another build.", FormatLabel(d.format));
+                if (ImGui::BeginPopupContextItem())
+                {
+                    for (const auto* b : g.builds)
+                    {
+                        const std::string other = std::string("Load the ") + FormatLabel(b->format) + "##" + b->path + b->id;
+                        if (ImGui::Selectable(other.c_str(), h && h->Desc().format == b->format && h->Desc().id == b->id))
+                        {
+                            LoadSynth(*b);
+                            ImGui::CloseCurrentPopup();
+                        }
+                    }
+                    ImGui::EndPopup();
+                }
+            }
         }
     }
     if (m_plugin.Hosted())
@@ -1682,7 +1745,8 @@ void EditorUi::DrawSettingsPresets(Settings& s, bool& changed)
         s.preferFormat = "vst3";
         changed = true;
     }
-    Hint("Which one to load when a synth is installed in both formats.");
+    Hint("Which one to load when a synth is installed in both formats (the synth menu has the same switch). Catalog presets "
+         "apply to either; a preset uploaded from Chameleon needs the build it was saved from, and that build loads for it.");
     ImGui::EndGroup();
     FormGap(m_scale);
 

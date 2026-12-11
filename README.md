@@ -281,6 +281,9 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 - Slots are continuous 0–1 parameters with a default of 0: a DAW cannot know a synth's steps or
   defaults when it reads the list. The text shown for a value is the synth's own.
 - One stereo output, no audio input (instruments only); effects are listed but not offered.
+- The synth menu has one row per synth: a synth installed as CLAP and VST3 loads the build Settings
+  prefer (CLAP by default; the menu has the same switch), and a right-click loads the other one.
+  Catalog presets are the synth's own files and apply to either build.
 - An uploaded `.clap-preset` applies only to the CLAP build of its synth, and a `.vstpreset` only to
   the VST3 build: Chameleon loads that build for it, whatever Settings prefer, and says the synth
   is not installed when only the other build is.
