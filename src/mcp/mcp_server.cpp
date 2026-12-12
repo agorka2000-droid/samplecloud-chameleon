@@ -90,6 +90,8 @@ nlohmann::json RpcError(const nlohmann::json& id, int code, const std::string& m
 
 nlohmann::json TextContent(const std::string& text) { return {{"type", "text"}, {"text", text}}; }
 
+std::string Base64Of(const std::vector<uint8_t>& bytes) { return Base64(bytes); }
+
 nlohmann::json ImageContent(const std::vector<uint8_t>& png) { return {{"type", "image"}, {"data", Base64(png)}, {"mimeType", "image/png"}}; }
 
 nlohmann::json ToolError(const std::string& message) { return {{"content", nlohmann::json::array({TextContent(message)})}, {"isError", true}}; }
@@ -140,6 +142,12 @@ Server& Server::Instance()
 }
 
 Server::~Server() { Stop(); }
+
+void Server::SetResources(ResourceProvider provider)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_resources = std::move(provider);
+}
 
 void Server::SetTools(nlohmann::json tools, std::string instructions)
 {
@@ -251,8 +259,13 @@ void Server::Handle(const std::string& body, const std::string& host, const std:
             if (params.contains("clientInfo") && params["clientInfo"].is_object())
                 m_status.lastClient = params["clientInfo"].value("name", "") + " " + params["clientInfo"].value("version", "");
         }
+        nlohmann::json caps = {{"tools", {{"listChanged", false}}}};
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_resources) caps["resources"] = {{"listChanged", false}};
+        }
         result = {{"protocolVersion", version},
-                  {"capabilities", {{"tools", {{"listChanged", false}}}}},
+                  {"capabilities", caps},
                   {"serverInfo", {{"name", "samplecloud-chameleon"}, {"title", "SampleCloud Chameleon"}, {"version", SCC_VERSION}}},
                   {"instructions", instructions}};
     }
@@ -265,6 +278,28 @@ void Server::Handle(const std::string& body, const std::string& host, const std:
     }
     else if (method == "tools/call")
         result = CallTool(params);
+    else if (method == "resources/list" || method == "resources/read" || method == "resources/templates/list")
+    {
+        ResourceProvider provider;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            provider = m_resources;
+        }
+        if (!provider)
+        {
+            response = RpcError(id, -32601, "method not found: " + method).dump();
+            return;
+        }
+        try
+        {
+            result = method == "resources/templates/list" ? nlohmann::json{{"resourceTemplates", nlohmann::json::array()}} : provider(method, params);
+        }
+        catch (const std::exception& e)
+        {
+            response = RpcError(id, -32002, e.what()).dump();
+            return;
+        }
+    }
     else
     {
         response = RpcError(id, -32601, "method not found: " + method).dump();

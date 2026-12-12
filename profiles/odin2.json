@@ -238,6 +238,30 @@
       }
     }
   },
+  "bypass": {
+    "effects": {
+      "PARAM[id=chorus_on]@value": 0,
+      "PARAM[id=delay_on]@value": 0,
+      "PARAM[id=flanger_on]@value": 0,
+      "PARAM[id=phaser_on]@value": 0,
+      "PARAM[id=reverb_on]@value": 0
+    },
+    "chorus": {
+      "PARAM[id=chorus_on]@value": 0
+    },
+    "delay": {
+      "PARAM[id=delay_on]@value": 0
+    },
+    "flanger": {
+      "PARAM[id=flanger_on]@value": 0
+    },
+    "phaser": {
+      "PARAM[id=phaser_on]@value": 0
+    },
+    "reverb": {
+      "PARAM[id=reverb_on]@value": 0
+    }
+  },
   "hints": [
     "Modulation amounts go from -1 to 1. Pitch destinations react strongly: try 0.05 to 0.2 first.",
     "Oscillator destinations depend on the oscillator type (an FM oscillator has FM Amount, a wavetable one Position); a destination the current type lacks does nothing.",

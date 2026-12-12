@@ -141,6 +141,15 @@ nlohmann::json ReadAsset(const SynthProfile& profile, const std::string& kind, c
 /// the slot's name.
 bool SetAsset(const SynthProfile& profile, PatchDoc& doc, const std::string& kind, const std::string& slot, const nlohmann::json& asset,
               std::string& slotName, std::string& error);
+/// Where a slot of an asset kind is in the state (slot names as SetAsset takes them).
+bool AssetSlotPath(const SynthProfile& profile, const std::string& kind, const std::string& slot, std::string& path, std::string& slotName,
+                   std::string& error);
+
+/// The state values a "bypass" group of the profile sets (the effects off, an oscillator off), or
+/// false and error naming the groups there are.
+bool BypassValues(const SynthProfile& profile, const std::string& group, std::vector<std::pair<std::string, nlohmann::json>>& values,
+                  std::string& error);
+
 /// The asset in a slot of doc (slot names as SetAsset takes them).
 bool GetAsset(const SynthProfile& profile, const PatchDoc& doc, const std::string& kind, const std::string& slot, nlohmann::json& asset,
               std::string& slotName, std::string& error);

@@ -134,7 +134,10 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `list_synths`, `load_synth` | installed synths; load one into an instance |
 | `list_parameters` | the synth's parameters with values and display text, filtered by `query`, `changed_only`, paged |
 | `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |
-| `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound and returns an analysis, a spectrogram and a spectrum (PNG), and the WAV path |
+| `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound, reset before each render, and returns a `render_id`, an analysis, a spectrogram and a spectrum (PNG), and the WAV (a path and an MCP resource). For this render only, the synth keeping its sound: a snapshot, a library preset (`preset`), assets, `bypass` groups from the profile (effects, one effect, an oscillator, Vital's random phase), `state_values`, parameter `overrides`, a `fresh_instance`; `compare_to` an earlier render |
+| `render_batch` | up to 16 such variations with the same notes, as a table; `baseline` compares each to one of them |
+| `read_render` | a render's samples as an embedded `audio/wav` resource, not normalized (32-bit float or 16-bit, stereo or mono, a time window); the renders are also MCP resources `chameleon://renders/<id>.wav` (the newest 64) |
+| `compare_renders` | how two renders differ: in samples (phase counts) and in magnitude spectra over time (phase does not), with the analysis numbers side by side |
 | `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
 | `describe_patch` | what the synth's own state holds beyond its parameters, read through its profile: patch fields, collections such as the modulation matrix (source, destination, amount per used slot), vocabularies of allowed values |
 | `edit_collection` | change or clear an item of a collection (a modulation connection); Chameleon reloads the synth with it and checks the synth kept it |
@@ -254,7 +257,8 @@ Other tools:
 The MCP server without a DAW: `--serve <seconds>` keeps scc-test-host running (audio in real time,
 the main thread pumped), and `SCC_MCP_PORT` with `SCC_MCP_TOKEN` (16+ characters) start the server
 whatever the settings say, without changing them. `tools/mcp_client.py` then runs a list of tool
-calls against it and saves the pictures:
+calls against it and saves the pictures and audio (`"${0.render_id}"` in the arguments takes a field of
+an earlier call's result; `["$rpc", "resources/list", {}]` makes a plain JSON-RPC call):
 
 ```powershell
 $env:SCC_MCP_PORT = "8799"; $env:SCC_MCP_TOKEN = "a-test-token-of-some-length"

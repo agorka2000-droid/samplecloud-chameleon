@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <complex>
 #include <cstdio>
 #include <ctime>
 #include <cmath>
@@ -71,6 +72,74 @@ double Snap(const host::ParamInfo& p, double v)
     v = std::clamp(v, std::min(p.min, p.max), std::max(p.min, p.max));
     if (p.steps > 0 && p.max > p.min) v = p.min + std::round((v - p.min) / (p.max - p.min) * p.steps) * (p.max - p.min) / p.steps;
     return v;
+}
+
+/// The first number in a display text ("12", "-3.5 dB", "1.2 kHz" = 1200), or false.
+bool TextNumber(const std::string& text, double& out)
+{
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const char c = text[i];
+        if (!(std::isdigit(static_cast<unsigned char>(c)) || ((c == '-' || c == '+' || c == '.') && i + 1 < text.size() &&
+                                                                 (std::isdigit(static_cast<unsigned char>(text[i + 1])) || text[i + 1] == '.'))))
+            continue;
+        char* end = nullptr;
+        out = std::strtod(text.c_str() + i, &end);
+        if (end == text.c_str() + i) return false;
+        while (*end == ' ') ++end;
+        if (*end == 'k' || *end == 'K') out *= 1000;
+        return true;
+    }
+    return false;
+}
+
+/// A parameter value for a display text. The synth's own parser comes first, checked by showing
+/// its answer again: Vital's CLAP parameters run 0..1 but parse "12" as 12. When that does not
+/// hold, a number is found by bisection over what the synth displays (which must grow or shrink
+/// with the value).
+bool ValueForText(host::HostedPlugin& plugin, const host::ParamInfo& info, const std::string& text, double& value)
+{
+    const double lo = std::min(info.min, info.max), hi = std::max(info.min, info.max);
+    double want = 0;
+    const bool numeric = TextNumber(text, want);
+    auto shown = [&](double v, double& number) {
+        std::string t;
+        return plugin.ParamToText(info.id, v, t) && TextNumber(t, number);
+    };
+    auto close = [&](double got) { return std::fabs(got - want) <= std::max(1e-6, std::fabs(want) * 0.002); };
+    double v = 0;
+    if (plugin.ParamFromText(info.id, text, v) && v >= lo - 1e-9 && v <= hi + 1e-9)
+    {
+        double got = 0;
+        if (!numeric || !shown(v, got) || close(got))
+        {
+            value = v;
+            return true;
+        }
+    }
+    if (!numeric) return false;
+    double atLo = 0, atHi = 0;
+    if (!shown(lo, atLo) || !shown(hi, atHi) || atLo == atHi) return false;
+    if (want < std::min(atLo, atHi) - 1e-9 || want > std::max(atLo, atHi) + 1e-9) return false;
+    double a = lo, b = hi;
+    const bool rising = atHi > atLo;
+    for (int i = 0; i < 60; ++i)
+    {
+        const double mid = 0.5 * (a + b);
+        double got = 0;
+        if (!shown(mid, got)) return false;
+        if ((got < want) == rising) a = mid;
+        else b = mid;
+    }
+    double got = 0;
+    for (const double candidate : {a, b, Snap(info, 0.5 * (a + b))})
+        if (shown(candidate, got) && close(got))
+        {
+            value = candidate;
+            return true;
+        }
+    value = 0.5 * (a + b); // the display rounds: the nearest the bisection reached
+    return shown(value, got) && std::fabs(got - want) <= std::max(0.01, std::fabs(want) * 0.02);
 }
 
 int ArgInt(const json& args, const char* key, int def)
@@ -173,6 +242,8 @@ McpHub& McpHub::Instance()
     return hub;
 }
 
+json RenderResources(const std::string& method, const json& params);
+
 McpHub::Renderer::~Renderer()
 {
     cancel = true;
@@ -192,6 +263,7 @@ void McpHub::Register(ChameleonPlugin* plugin)
     if (!m_toolsSet)
     {
         mcp::Server::Instance().SetTools(Tools(), Instructions());
+        mcp::Server::Instance().SetResources(RenderResources);
         m_toolsSet = true;
     }
     if (m_entries.size() == 1) ApplySettings();
@@ -316,6 +388,9 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "list_parameters") return reply(Ok(ListParameters(*e, args)));
         if (name == "set_parameters") return SetParameters(*e, args, reply);
         if (name == "render") return Render(*e, args, reply);
+        if (name == "render_batch") return RenderBatch(*e, args, reply);
+        if (name == "read_render") return reply(ReadRender(args));
+        if (name == "compare_renders") return reply(Ok(CompareRenders(args)));
         if (name == "snapshot") return reply(Ok(Snapshot(*e, args)));
         if (name == "set_preset_name") return reply(Ok(SetPresetName(*e, args)));
         if (name == "describe_patch") return reply(Ok(DescribePatch(*e, args)));
@@ -518,7 +593,7 @@ void McpHub::SetParameters(Entry& e, const json& args, Reply reply)
             v = c["value"].get<double>();
         else if (c.contains("text") && c["text"].is_string())
         {
-            if (!p.m_hosted->ParamFromText(info.id, c["text"].get<std::string>(), v))
+            if (!ValueForText(*p.m_hosted, info, c["text"].get<std::string>(), v))
                 throw std::runtime_error(info.name + " does not take the text \"" + c["text"].get<std::string>() + "\"; give a value");
         }
         else
@@ -1010,9 +1085,262 @@ json McpHub::ImportState(Entry& e, const json& args)
 
 // ---------------------------------------------------------------------------- render
 
-void McpHub::Render(Entry& e, const json& args, Reply reply)
+namespace
 {
-    std::vector<host::Note> notes;
+
+std::filesystem::path RendersFolder()
+{
+    const auto dir = std::filesystem::u8path(CloudSession::DataFolder()) / "mcp" / "renders";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+constexpr size_t kKeepRenders = 64;
+
+bool ValidRenderId(const std::string& id)
+{
+    return id.size() >= 2 && id.size() <= 24 && id[0] == 'r' && std::all_of(id.begin() + 1, id.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+std::string RenderUri(const std::string& id) { return "chameleon://renders/" + id + ".wav"; }
+
+/// The newest renders on disk stay; older files go (they outlive the process for the resources).
+void PruneRenders()
+{
+    std::error_code ec;
+    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+    for (const auto& f : std::filesystem::directory_iterator(RendersFolder(), ec))
+        if (f.path().extension() == ".wav") files.emplace_back(f.last_write_time(ec), f.path());
+    if (files.size() < kKeepRenders) return;
+    std::sort(files.begin(), files.end());
+    for (size_t i = 0; i + kKeepRenders <= files.size(); ++i) std::filesystem::remove(files[i].second, ec);
+}
+
+/// A WAV file (32-bit float or 16-bit PCM) as two float channels (mono doubled).
+bool ReadWav(const std::filesystem::path& path, std::vector<float>& l, std::vector<float>& r, int& rate)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (b.size() < 44 || std::memcmp(b.data(), "RIFF", 4) != 0 || std::memcmp(b.data() + 8, "WAVE", 4) != 0) return false;
+    auto u16 = [&](size_t at) { return uint32_t(b[at]) | uint32_t(b[at + 1]) << 8; };
+    auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
+    int format = 0, channels = 0, bits = 0;
+    for (size_t at = 12; at + 8 <= b.size();)
+    {
+        const uint32_t size = u32(at + 4);
+        if (std::memcmp(b.data() + at, "fmt ", 4) == 0 && size >= 16 && at + 24 <= b.size())
+        {
+            format = int(u16(at + 8));
+            channels = int(u16(at + 10));
+            rate = int(u32(at + 12));
+            bits = int(u16(at + 22));
+        }
+        else if (std::memcmp(b.data() + at, "data", 4) == 0 && channels > 0)
+        {
+            if (!((format == 3 && bits == 32) || (format == 1 && bits == 16))) return false;
+            const size_t bytes = std::min<size_t>(size, b.size() - at - 8);
+            const size_t width = size_t(bits / 8), frames = bytes / (width * size_t(channels));
+            l.resize(frames);
+            r.resize(frames);
+            for (size_t i = 0; i < frames; ++i)
+                for (int c = 0; c < 2; ++c)
+                {
+                    const size_t off = at + 8 + (i * size_t(channels) + size_t(std::min(c, channels - 1))) * width;
+                    float v = 0;
+                    if (format == 3)
+                    {
+                        const uint32_t x = u32(off);
+                        std::memcpy(&v, &x, 4);
+                    }
+                    else
+                        v = float(int16_t(uint16_t(u16(off)))) / 32768.0f;
+                    (c == 0 ? l : r)[i] = v;
+                }
+            return true;
+        }
+        at += 8 + size + (size & 1);
+    }
+    return false;
+}
+
+std::vector<uint8_t> WavPcm16(const std::vector<float>& l, const std::vector<float>* r, int rate)
+{
+    const int channels = r ? 2 : 1;
+    const uint32_t data = uint32_t(l.size() * size_t(channels) * 2);
+    std::vector<uint8_t> out;
+    out.reserve(44 + data);
+    auto put = [&](uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) out.push_back(uint8_t(v >> (8 * i)));
+    };
+    out.insert(out.end(), {'R', 'I', 'F', 'F'});
+    put(36 + data, 4);
+    out.insert(out.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+    put(16, 4);
+    put(1, 2);
+    put(uint32_t(channels), 2);
+    put(uint32_t(rate), 4);
+    put(uint32_t(rate * channels * 2), 4);
+    put(uint32_t(channels * 2), 2);
+    put(16, 2);
+    out.insert(out.end(), {'d', 'a', 't', 'a'});
+    put(data, 4);
+    for (size_t i = 0; i < l.size(); ++i)
+        for (int c = 0; c < channels; ++c)
+        {
+            const float v = std::clamp(c == 0 ? l[i] : (*r)[i], -1.0f, 1.0f);
+            put(uint32_t(uint16_t(int16_t(std::lround(v * 32767.0f)))), 2);
+        }
+    return out;
+}
+
+double Db(double v) { return v > 1e-12 ? 20 * std::log10(v) : -240.0; }
+
+/// In-place radix-2 FFT (n a power of two).
+void Fft(std::vector<std::complex<double>>& x)
+{
+    const size_t n = x.size();
+    for (size_t i = 1, j = 0; i < n; ++i)
+    {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(x[i], x[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1)
+    {
+        const double a = -2 * 3.14159265358979323846 / double(len);
+        const std::complex<double> w(std::cos(a), std::sin(a));
+        for (size_t i = 0; i < n; i += len)
+        {
+            std::complex<double> wk(1, 0);
+            for (size_t k = 0; k < len / 2; ++k)
+            {
+                const auto u = x[i + k], v = x[i + k + len / 2] * wk;
+                x[i + k] = u + v;
+                x[i + k + len / 2] = u - v;
+                wk *= w;
+            }
+        }
+    }
+}
+
+/// Magnitude spectra of the mono mix, 2048-point Hann frames every 1024 samples.
+std::vector<std::vector<double>> Stft(const std::vector<float>& l, const std::vector<float>& r, size_t frames)
+{
+    constexpr size_t n = 2048, hop = 1024;
+    std::vector<std::vector<double>> out;
+    std::vector<std::complex<double>> buf(n);
+    for (size_t at = 0; at + n <= frames; at += hop)
+    {
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double w = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * double(i) / double(n));
+            buf[i] = {w * 0.5 * (double(l[at + i]) + double(r[at + i])), 0.0};
+        }
+        Fft(buf);
+        std::vector<double> mag(n / 2);
+        for (size_t k = 0; k < n / 2; ++k) mag[k] = std::abs(buf[k]);
+        out.push_back(std::move(mag));
+    }
+    return out;
+}
+double Round1(double v) { return std::round(v * 10) / 10; }
+
+/// How b differs from a: in the samples (the difference's level against a, correlation), and in
+/// the analysis numbers both have.
+json CompareSound(const std::vector<float>& al, const std::vector<float>& ar, const std::vector<float>& bl, const std::vector<float>& br,
+                  const json& aa, const json& ba)
+{
+    const size_t n = std::min(al.size(), bl.size());
+    double ea = 0, eb = 0, ed = 0, cross = 0, maxDiff = 0;
+    for (size_t i = 0; i < n; ++i)
+        for (int c = 0; c < 2; ++c)
+        {
+            const double x = c == 0 ? al[i] : ar[i], y = c == 0 ? bl[i] : br[i];
+            ea += x * x;
+            eb += y * y;
+            ed += (x - y) * (x - y);
+            cross += x * y;
+            maxDiff = std::max(maxDiff, std::fabs(x - y));
+        }
+    const double diffDb = Db(std::sqrt(ed / std::max(ea, 1e-24)));
+    // the magnitude spectra over time: blind to phase, so a free-running oscillator phase does not count
+    const auto sa = Stft(al, ar, n), sb = Stft(bl, br, n);
+    double sref = 0, sdiff = 0;
+    for (size_t f = 0; f < sa.size(); ++f)
+        for (size_t k = 0; k < sa[f].size(); ++k)
+        {
+            sref += sa[f][k] * sa[f][k];
+            sdiff += (sa[f][k] - sb[f][k]) * (sa[f][k] - sb[f][k]);
+        }
+    const double specDb = sa.empty() ? diffDb : Db(std::sqrt(sdiff / std::max(sref, 1e-24)));
+    json out = {{"frames_compared", n},
+                {"length_difference_s", (double(bl.size()) - double(al.size())) / kRate},
+                {"identical", maxDiff == 0.0},
+                {"max_sample_difference", maxDiff},
+                {"difference_db_vs_reference", Round1(diffDb)},
+                {"spectral_difference_db", Round1(specDb)},
+                {"level_change_db", Round1(Db(std::sqrt(eb)) - Db(std::sqrt(ea)))},
+                {"correlation", ea > 0 && eb > 0 ? std::round(cross / std::sqrt(ea * eb) * 1000) / 1000 : 0.0}};
+    out["reading"] = maxDiff == 0.0  ? "the same samples"
+                     : diffDb < -60  ? "practically the same (the difference is over 60 dB down)"
+                     : specDb < -25  ? "the same spectrum over time; the waveforms differ (oscillator phase, free-running modulation)"
+                     : specDb < -12  ? "close: a small change in level or timbre"
+                     : specDb < -4   ? "clearly different"
+                                     : "a very different sound";
+    out["how_to_read"] = "difference_db compares samples (phase counts); spectral_difference_db compares magnitude spectra over time "
+                         "(phase does not). Below -25 dB the spectra match; two renders of one patch show the synth's own variation.";
+    json deltas = json::object();
+    const std::vector<std::pair<const char*, const char*>> keys = {
+        {"level", "rms_dbfs"}, {"level", "peak_dbfs"}, {"spectrum", "centroid_hz"}, {"spectrum", "rolloff85_hz"}, {"spectrum", "flatness"},
+        {"envelope", "attack_ms"}, {"envelope", "decay_ms"}, {"envelope", "sustain_db"}, {"envelope", "release_ms"}, {"stereo", "correlation"}};
+    for (const auto& [group, key] : keys)
+        if (aa.contains(group) && ba.contains(group) && aa[group].is_object() && ba[group].is_object() && aa[group].contains(key) &&
+            ba[group].contains(key) && aa[group][key].is_number() && ba[group][key].is_number())
+            deltas[std::string(group) + "." + key] = {{"reference", aa[group][key]}, {"this", ba[group][key]}};
+    if (!deltas.empty()) out["analysis"] = deltas;
+    return out;
+}
+
+} // namespace
+
+/// MCP resources: the renders on disk. Runs on the server's threads: files only.
+json RenderResources(const std::string& method, const json& params)
+{
+    const auto dir = RendersFolder();
+    std::error_code ec;
+    if (method == "resources/list")
+    {
+        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+        for (const auto& f : std::filesystem::directory_iterator(dir, ec))
+            if (f.path().extension() == ".wav" && ValidRenderId(f.path().stem().u8string())) files.emplace_back(f.last_write_time(ec), f.path());
+        std::sort(files.rbegin(), files.rend());
+        json list = json::array();
+        for (const auto& [time, path] : files)
+            list.push_back({{"uri", RenderUri(path.stem().u8string())},
+                            {"name", path.stem().u8string() + ".wav"},
+                            {"title", "Chameleon render " + path.stem().u8string()},
+                            {"mimeType", "audio/wav"},
+                            {"size", std::filesystem::file_size(path, ec)}});
+        return {{"resources", list}};
+    }
+    const std::string uri = params.value("uri", "");
+    const std::string prefix = "chameleon://renders/";
+    if (uri.rfind(prefix, 0) != 0 || uri.size() < prefix.size() + 6 || uri.compare(uri.size() - 4, 4, ".wav") != 0)
+        throw std::runtime_error("no resource " + uri);
+    const std::string id = uri.substr(prefix.size(), uri.size() - prefix.size() - 4);
+    if (!ValidRenderId(id)) throw std::runtime_error("no resource " + uri);
+    std::ifstream in(dir / (id + ".wav"), std::ios::binary);
+    if (!in) throw std::runtime_error("render " + id + " is gone (the newest 64 are kept)");
+    const std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return {{"contents", json::array({{{"uri", uri}, {"mimeType", "audio/wav"}, {"blob", mcp::Base64Of(data)}}})}};
+}
+
+void McpHub::RenderArgs(const json& args, RenderJob& job, bool batch)
+{
+    std::vector<host::Note>& notes = job.notes;
     const std::string phrase = ArgString(args, "phrase");
     if (args.contains("notes") && !args["notes"].is_null())
     {
@@ -1047,45 +1375,256 @@ void McpHub::Render(Entry& e, const json& args, Reply reply)
     double end = 0;
     for (const auto& n : notes) end = std::max(end, n.start + n.length);
     if (end > kMaxNotesEnd) throw std::runtime_error("the notes must end within 20 s");
-    const double tail = std::clamp(ArgDouble(args, "tail_max_s", 2.0), 0.0, kMaxTail);
-    bool spectrogram = true, spectrum = true;
+    job.tail = std::clamp(ArgDouble(args, "tail_max_s", 2.0), 0.0, kMaxTail);
+    job.spectrogram = job.spectrum = !batch;
     if (args.contains("images") && args["images"].is_array())
     {
-        spectrogram = spectrum = false;
+        job.spectrogram = job.spectrum = false;
         for (const auto& i : args["images"])
         {
-            spectrogram |= i == "spectrogram";
-            spectrum |= i == "spectrum";
+            job.spectrogram |= i == "spectrogram";
+            job.spectrum |= i == "spectrum";
         }
     }
+}
 
+void McpHub::PrepareRender(Entry& e, const json& v, RenderJob& job)
+{
+    ChameleonPlugin& p = *e.plugin;
+    if (!ArgString(v, "label").empty()) job.label = ArgString(v, "label");
+    // the state it starts from
+    const std::string snapshot = ArgString(v, "snapshot");
+    if (!snapshot.empty())
+    {
+        const auto it = e.snapshots.find(snapshot);
+        if (it == e.snapshots.end()) throw std::runtime_error("no snapshot \"" + snapshot + "\"");
+        job.state = it->second;
+        job.applied["snapshot"] = snapshot;
+    }
+    else if (!p.m_hosted->SaveState(job.state))
+        throw std::runtime_error(p.m_hosted->Desc().name + " did not save its state for the render");
+
+    std::vector<SynthProfile> profiles = LoadProfiles(ProfilesFolder());
+    const SynthProfile* profile = MatchProfile(profiles, p.m_hosted->Desc());
+    auto needProfile = [&](const char* what) {
+        if (!profile) throw std::runtime_error(std::string(what) + " needs Chameleon's profile of " + p.m_hosted->Desc().name + ", and there is none");
+    };
+    if (profile) job.container = profile->j.value("container", "");
+    bool wholePatch = !snapshot.empty();
+
+    // assets for this render only: a preset, a wavetable
+    json assets = v.contains("assets") && v["assets"].is_array() ? v["assets"] : json::array();
+    if (!ArgString(v, "preset").empty()) assets.push_back({{"kind", "presets"}, {"slot", "patch"}, {"library_id", ArgString(v, "preset")}});
+    for (const auto& a : assets)
+    {
+        needProfile("an asset");
+        const std::string kind = ArgString(a, "kind");
+        std::string path, slotName, error;
+        if (!AssetSlotPath(*profile, kind, ArgString(a, "slot"), path, slotName, error)) throw std::runtime_error(error);
+        json asset;
+        if (a.contains("generate") ? !GenerateAsset(*profile, kind, a["generate"], asset, error)
+                                   : !LoadLibraryAsset(*profile, kind, ArgString(a, "library_id"), asset, error))
+            throw std::runtime_error(error);
+        if (profile->j["assets"][kind].value("whole_patch", false)) wholePatch = true;
+        json shown = {{"kind", kind}, {"slot", slotName}, {"asset", AssetSummary(*profile, kind, asset)}};
+        if (!ArgString(a, "library_id").empty()) shown["library_id"] = ArgString(a, "library_id");
+        job.applied["assets"].push_back(shown);
+        job.edits.emplace_back(path, std::move(asset));
+    }
+    if (v.contains("bypass") && !v["bypass"].is_null())
+    {
+        needProfile("bypass");
+        if (!v["bypass"].is_array()) throw std::runtime_error("\"bypass\" is a list of group names");
+        for (const auto& g : v["bypass"])
+        {
+            std::string error = "a bypass group is a name";
+            if (!g.is_string() || !BypassValues(*profile, g.get<std::string>(), job.edits, error)) throw std::runtime_error(error);
+        }
+        job.applied["bypass"] = v["bypass"];
+    }
+    if (v.contains("state_values") && !v["state_values"].is_null())
+    {
+        if (!v["state_values"].is_object()) throw std::runtime_error("\"state_values\" is an object: path -> value");
+        for (auto it = v["state_values"].begin(); it != v["state_values"].end(); ++it) job.edits.emplace_back(it.key(), it.value());
+        job.applied["state_values"] = v["state_values"];
+    }
+
+    // parameters: the model's live values (on the live sound only), then this render's own
+    if (!wholePatch && e.touchedFor == p.m_hosted.get() && e.touchedPreset == p.m_preset.path)
+        for (uint32_t id : e.touched)
+        {
+            double value = 0.0;
+            if (p.m_hosted->GetParamValue(id, value)) job.overrides.push_back({0, id, value});
+        }
+    if (v.contains("overrides") && !v["overrides"].is_null())
+    {
+        if (!v["overrides"].is_array()) throw std::runtime_error("\"overrides\" is a list of {\"id\" or \"name\", \"value\" or \"text\"}");
+        json shown = json::array();
+        for (const auto& c : v["overrides"])
+        {
+            const host::ParamInfo* info = nullptr;
+            if (c.contains("id") && c["id"].is_number_integer())
+            {
+                for (const auto& pi : p.m_params)
+                    if (pi.id == c["id"].get<uint32_t>()) info = &pi;
+            }
+            else if (c.contains("name") && c["name"].is_string())
+                for (const auto& pi : p.m_params)
+                    if (Lower(pi.name) == Lower(c["name"].get<std::string>()))
+                    {
+                        if (info) throw std::runtime_error("several parameters are named \"" + pi.name + "\": use the id");
+                        info = &pi;
+                    }
+            if (!info) throw std::runtime_error("an override names no parameter: " + c.dump() + " (list_parameters finds them)");
+            double value = 0.0;
+            if (c.contains("text") && c["text"].is_string())
+            {
+                if (!ValueForText(*p.m_hosted, *info, c["text"].get<std::string>(), value))
+                    throw std::runtime_error(info->name + " does not take the text \"" + c["text"].get<std::string>() + "\"");
+                value = Snap(*info, value);
+            }
+            else if (c.contains("value") && c["value"].is_number())
+                value = Snap(*info, c["value"].get<double>());
+            else
+                throw std::runtime_error("each override needs \"value\" or \"text\"");
+            job.overrides.push_back({0, info->id, value});
+            shown.push_back({{"id", info->id}, {"name", info->name}, {"value", value}});
+        }
+        job.applied["overrides"] = shown;
+    }
+    job.fresh = ArgFlag(v, "fresh_instance");
+    if (job.fresh) job.applied["fresh_instance"] = true;
+    job.compareId = ArgString(v, "compare_to");
+    if (!job.compareId.empty() && job.compareId[0] != '#')
+    {
+        const RenderRecord* rec = FindRender(job.compareId);
+        if (!rec) throw std::runtime_error("no render " + job.compareId + " to compare to (this session's newest 64)");
+        job.comparePath = rec->path;
+        job.compareAnalysis = rec->analysis;
+    }
+}
+
+const McpHub::RenderRecord* McpHub::FindRender(const std::string& id) const
+{
+    for (const auto& r : m_renders)
+        if (r.id == id) return &r;
+    return nullptr;
+}
+
+void McpHub::Render(Entry& e, const json& args, Reply reply)
+{
+    RenderJob job;
+    RenderArgs(args, job, false);
+    PrepareRender(e, args, job);
+    std::vector<RenderJob> jobs;
+    jobs.push_back(std::move(job));
+    RunRenders(e, std::move(jobs), false, reply);
+}
+
+void McpHub::RenderBatch(Entry& e, const json& args, Reply reply)
+{
+    if (!args.contains("items") || !args["items"].is_array() || args["items"].empty() || args["items"].size() > 16)
+        throw std::runtime_error("\"items\" is a list of 1 to 16 variations");
+    RenderJob common;
+    RenderArgs(args, common, true);
+    double length = 0;
+    for (const auto& n : common.notes) length = std::max(length, n.start + n.length);
+    if ((length + common.tail) * double(args["items"].size()) > 160)
+        throw std::runtime_error("too much to render in one call: fewer items or shorter notes (about 160 s of sound at most)");
+    const int baseline = args.contains("baseline") && args["baseline"].is_number_integer() ? args["baseline"].get<int>() : -1;
+    if (baseline >= int(args["items"].size())) throw std::runtime_error("\"baseline\" is the index of an item");
+    std::vector<RenderJob> jobs;
+    int i = 0;
+    for (const auto& item : args["items"])
+    {
+        if (!item.is_object()) throw std::runtime_error("each item is an object (an empty one renders the current sound)");
+        RenderJob job = common;
+        try
+        {
+            PrepareRender(e, item, job);
+        }
+        catch (const std::exception& ex)
+        {
+            throw std::runtime_error("item " + std::to_string(i) + ": " + ex.what());
+        }
+        if (job.label.empty()) job.label = "item " + std::to_string(i);
+        job.batchIndex = i;
+        if (job.compareId.empty() && baseline >= 0 && baseline != i) job.compareId = "#" + std::to_string(baseline);
+        jobs.push_back(std::move(job));
+        ++i;
+    }
+    // the baseline goes first so that the others can compare to it
+    if (baseline > 0) std::rotate(jobs.begin(), jobs.begin() + baseline, jobs.begin() + baseline + 1);
+    RunRenders(e, std::move(jobs), true, reply);
+}
+
+void McpHub::RunRenders(Entry& e, std::vector<RenderJob> jobs, bool batch, Reply reply)
+{
+    auto shared = std::make_shared<std::vector<RenderJob>>(std::move(jobs));
     // the model's latest values first reach the live synth; then a second instance renders
-    AfterApplied(e, reply, [this, id = e.id, notes, tail, spectrogram, spectrum](bool, Reply reply) {
+    AfterApplied(e, reply, [this, id = e.id, shared, batch](bool, Reply reply) {
         Entry* e = ById(id);
         if (!e || !e->plugin->m_hosted) return reply(mcp::ToolError("the synth went away"));
         Op op;
         op.instance = id;
-        op.deadline = Clock::now() + std::chrono::seconds(100);
+        op.deadline = Clock::now() + std::chrono::seconds(110);
         op.reply = reply;
-        bool started = false;
-        op.step = [this, id, notes, tail, spectrogram, spectrum, started, reply](bool timedOut) mutable {
+        size_t next = 0;
+        bool running = false;
+        json results = json::array(), images = json::array();
+        std::map<std::string, std::string> byLabel; // batch item index ("#k") -> its render id
+        op.step = [this, id, shared, batch, next, running, results, images, byLabel, reply](bool timedOut) mutable {
+            std::vector<RenderJob>& jobs = *shared;
             Entry* e = ById(id);
             if (!e) return true;
-            if (!started)
+            auto finish = [&] {
+                json content = json::array({mcp::TextContent(json{{"instance", id}, {"renders", results}}.dump(-1, ' ', false, json::error_handler_t::replace))});
+                for (auto& i : images) content.push_back(std::move(i));
+                reply({{"content", content}, {"isError", false}});
+            };
+            if (!running)
             {
                 if (timedOut)
                 {
-                    reply(mcp::ToolError("another render of this instance took too long"));
+                    if (batch && next > 0)
+                    {
+                        results.push_back({{"error", "out of time: the items from here on were not rendered"}});
+                        finish();
+                    }
+                    else
+                        reply(mcp::ToolError("another render of this instance took too long"));
                     return true;
                 }
                 if (e->renderer && e->renderer->busy) return false; // the one before is still going
-                std::string error;
-                if (!StartRender(*e, notes, tail, spectrogram, spectrum, error))
+                RenderJob& job = jobs[next];
+                if (!job.compareId.empty() && job.compareId[0] == '#') // the batch's baseline
                 {
-                    reply(mcp::ToolError(error));
-                    return true;
+                    const auto found = byLabel.find(job.compareId);
+                    const RenderRecord* rec = found == byLabel.end() ? nullptr : FindRender(found->second);
+                    job.compareId = rec ? rec->id : std::string();
+                    if (rec)
+                    {
+                        job.comparePath = rec->path;
+                        job.compareAnalysis = rec->analysis;
+                    }
                 }
-                started = true;
+                std::string error;
+                if (!StartRender(*e, job, error))
+                {
+                    if (!batch)
+                    {
+                        reply(mcp::ToolError(error));
+                        return true;
+                    }
+                    results.push_back({{"label", job.label}, {"error", error}});
+                    if (++next == jobs.size())
+                    {
+                        finish();
+                        return true;
+                    }
+                    return false;
+                }
+                running = true;
                 return false;
             }
             Renderer& r = *e->renderer;
@@ -1096,7 +1635,13 @@ void McpHub::Render(Entry& e, const json& args, Reply reply)
                     r.cancel = true;
                     if (r.thread.joinable()) r.thread.join();
                     r.busy = false;
-                    reply(mcp::ToolError("the render took too long"));
+                    if (batch && next > 0)
+                    {
+                        results.push_back({{"label", jobs[next].label}, {"error", "out of time: this item and the ones after were not rendered"}});
+                        finish();
+                    }
+                    else
+                        reply(mcp::ToolError("the render took too long"));
                     return true;
                 }
                 r.plugin->Idle();
@@ -1104,37 +1649,47 @@ void McpHub::Render(Entry& e, const json& args, Reply reply)
             }
             if (r.thread.joinable()) r.thread.join();
             r.busy = false;
-            reply(std::move(r.result));
-            r.result = {};
+            running = false;
+            const RenderJob& job = jobs[next];
+            if (r.info.is_null())
+            {
+                reply(mcp::ToolError("the render was cancelled"));
+                return true;
+            }
+            m_renders.push_back({r.id, job.label, r.info.value("wav", ""), r.info.value("synth", ""), r.info.value("analysis", json::object())});
+            if (m_renders.size() > kKeepRenders) m_renders.erase(m_renders.begin());
+            if (!batch)
+            {
+                json content = json::array({mcp::TextContent(r.info.dump(-1, ' ', false, json::error_handler_t::replace))});
+                for (auto& i : r.images) content.push_back(std::move(i));
+                reply({{"content", content}, {"isError", false}});
+                return true;
+            }
+            byLabel["#" + std::to_string(job.batchIndex)] = r.id;
+            results.push_back(std::move(r.info));
+            if (!r.images.empty())
+            {
+                images.push_back(mcp::TextContent("Pictures of " + job.label + " (" + r.id + "):"));
+                for (auto& i : r.images) images.push_back(std::move(i));
+            }
+            r.info = {};
+            r.images = json::array();
+            if (++next < jobs.size()) return false;
+            finish();
             return true;
         };
         m_ops.push_back(std::move(op));
     });
 }
 
-bool McpHub::StartRender(Entry& e, const std::vector<host::Note>& notes, double tailMax, bool spectrogram, bool spectrum, std::string& error)
+bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
 {
     ChameleonPlugin& p = *e.plugin;
     const host::PluginDesc desc = p.m_hosted->Desc();
-    std::vector<uint8_t> state;
-    if (!p.m_hosted->SaveState(state))
-    {
-        error = desc.name + " did not save its state for the render";
-        return false;
-    }
-    // the parameters the model set, as the live synth has them now
-    std::vector<host::ParamChange> overrides;
-    if (e.touchedFor == p.m_hosted.get() && e.touchedPreset == p.m_preset.path)
-        for (uint32_t id : e.touched)
-        {
-            double v = 0.0;
-            if (p.m_hosted->GetParamValue(id, v)) overrides.push_back({0, id, v});
-        }
-
     if (!e.renderer) e.renderer = std::make_unique<Renderer>();
     Renderer& r = *e.renderer;
     if (r.thread.joinable()) r.thread.join();
-    if (r.plugin && r.key != PluginKey(desc))
+    if (r.plugin && (r.key != PluginKey(desc) || job.fresh))
     {
         if (r.plugin->IsActive()) r.plugin->Deactivate();
         r.plugin.reset();
@@ -1150,33 +1705,55 @@ bool McpHub::StartRender(Entry& e, const std::vector<host::Note>& notes, double 
         r.key = PluginKey(desc);
     }
     else if (r.plugin->IsActive())
-        r.plugin->Deactivate(); // a clean start: no voices of the last render
+        r.plugin->Deactivate(); // a clean start: no voices or effect tails of the last render
     if (!r.plugin->Activate(kRate, 1, kBlock))
     {
         r.plugin.reset();
         error = "a second instance of " + desc.name + " would not start";
         return false;
     }
-    if (!r.plugin->LoadState(state))
+    if (!r.plugin->LoadState(job.state))
     {
         error = "a second instance of " + desc.name + " did not take the state";
         return false;
     }
+    if (!job.edits.empty()) // this render's own changes to the state
+    {
+        std::vector<uint8_t> own;
+        std::unique_ptr<PatchDoc> doc;
+        if (r.plugin->SaveOwnState(own)) doc = DecodePatch(job.container, own, error);
+        if (!doc)
+        {
+            error = "the render's changes need the state decoded: " + error;
+            return false;
+        }
+        for (const auto& [path, value] : job.edits)
+            if (!doc->Set(path, value))
+            {
+                error = "the state has nothing at " + (path.empty() ? std::string("/") : path);
+                return false;
+            }
+        if (!r.plugin->LoadOwnState(doc->Encode()))
+        {
+            error = "the render instance did not take the changed state";
+            return false;
+        }
+    }
 
-    std::error_code ec;
-    const auto dir = std::filesystem::u8path(CloudSession::DataFolder()) / "mcp";
-    std::filesystem::create_directories(dir, ec);
-    const std::string wavPath = (dir / ("render-" + std::to_string(e.id) + "-" + std::to_string(e.renders++ % 8) + ".wav")).u8string();
-
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    r.id = "r" + std::to_string(ms % 100000000000LL) + std::to_string(++m_renderCount % 10);
+    PruneRenders();
+    const std::string wavPath = (RendersFolder() / (r.id + ".wav")).u8string();
     r.busy = true;
     r.finished = false;
     r.cancel = false;
-    r.result = {};
-    r.thread = std::thread([&r, notes, tailMax, spectrogram, spectrum, overrides, wavPath, id = e.id, synth = desc.name] {
+    r.info = {};
+    r.images = json::array();
+    r.thread = std::thread([&r, job, wavPath, id = e.id, synth = desc.name] {
         host::HostedPlugin& plugin = *r.plugin;
         plugin.StartProcessing();
         // the state settles in a few silent blocks (some synths apply it on another thread); the
-        // model's values go in at the start and again at the end of them
+        // parameter values go in at the start and again at the end of them
         std::vector<float> l(kBlock), rr(kBlock);
         for (int i = 0; i < 20 && !r.cancel; ++i)
         {
@@ -1186,14 +1763,14 @@ bool McpHub::StartRender(Entry& e, const std::vector<host::Note>& notes, double 
             b.out[1] = rr.data();
             if (i == 0 || i == 19)
             {
-                b.params = overrides.data();
-                b.paramCount = uint32_t(overrides.size());
+                b.params = job.overrides.data();
+                b.paramCount = uint32_t(job.overrides.size());
             }
             plugin.Process(b);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         host::PhraseResult res;
-        if (!r.cancel) res = host::RenderNotes(plugin, notes, kRate, kBlock, {}, &r.cancel, tailMax);
+        if (!r.cancel) res = host::RenderNotes(plugin, job.notes, kRate, kBlock, {}, &r.cancel, job.tail);
         plugin.StopProcessing();
         if (r.cancel)
         {
@@ -1202,44 +1779,119 @@ bool McpHub::StartRender(Entry& e, const std::vector<host::Note>& notes, double 
         }
 
         json played = json::array();
-        for (const auto& n : notes)
+        for (const auto& n : job.notes)
             played.push_back({{"note", host::NoteName(n.note)}, {"midi", n.note}, {"start", n.start}, {"length", n.length}, {"velocity", n.velocity}});
         {
             const auto wav = host::WavFloat32(res.l, res.r, kRate);
             std::ofstream f(std::filesystem::u8path(wavPath), std::ios::binary | std::ios::trunc);
             f.write(reinterpret_cast<const char*>(wav.data()), std::streamsize(wav.size()));
         }
-        json info = {{"instance", id},
+        json info = {{"render_id", r.id},
+                     {"instance", id},
                      {"synth", synth},
                      {"sample_rate", kRate},
+                     {"channels", 2},
+                     {"frames", res.l.size()},
                      {"played", played},
                      {"tail_cut_with_fade", res.faded},
                      {"wav", wavPath},
-                     {"analysis", host::AnalyzeSound(res.l, res.r, kRate, notes)}};
+                     {"uri", RenderUri(r.id)},
+                     {"analysis", host::AnalyzeSound(res.l, res.r, kRate, job.notes)}};
+        if (!job.label.empty()) info["label"] = job.label;
+        if (!job.applied.empty()) info["changed_for_this_render"] = job.applied;
         if (res.nonFinite) info["non_finite_samples"] = res.nonFinite;
-        json content = json::array({mcp::TextContent(info.dump(-1, ' ', false, json::error_handler_t::replace))});
-        const bool silent = res.peak < host::kPreviewSilentPeak;
-        if (!silent && spectrogram)
+        if (!job.comparePath.empty())
         {
-            content.push_back(mcp::TextContent("Spectrogram: time to the right, log frequency up (20 Hz at the bottom, 20 kHz at the top; faint lines at "
-                                               "C1..C9), level as color from black (90 dB down) through purple and orange to white; "
-                                               "faint vertical lines every 0.5 s."));
-            content.push_back(mcp::ImageContent(host::SpectrogramPng(res.l, res.r, kRate)));
+            std::vector<float> al, ar;
+            int rate = 0;
+            if (ReadWav(std::filesystem::u8path(job.comparePath), al, ar, rate))
+            {
+                info["compared_to"] = job.compareId;
+                info["comparison"] = CompareSound(al, ar, res.l, res.r, job.compareAnalysis, info["analysis"]);
+            }
+            else
+                info["comparison"] = "render " + job.compareId + " is gone";
         }
-        if (!silent && spectrum && !notes.empty())
+        const bool silent = res.peak < host::kPreviewSilentPeak;
+        if (!silent && job.spectrogram)
         {
-            const auto& first = *std::min_element(notes.begin(), notes.end(), [](const host::Note& a, const host::Note& b) { return a.start < b.start; });
+            r.images.push_back(mcp::TextContent("Spectrogram: time to the right, log frequency up (20 Hz at the bottom, 20 kHz at the top; faint lines at "
+                                                "C1..C9), level as color from black (90 dB down) through purple and orange to white; "
+                                                "faint vertical lines every 0.5 s."));
+            r.images.push_back(mcp::ImageContent(host::SpectrogramPng(res.l, res.r, kRate)));
+        }
+        if (!silent && job.spectrum && !job.notes.empty())
+        {
+            const auto& first = *std::min_element(job.notes.begin(), job.notes.end(), [](const host::Note& a, const host::Note& b) { return a.start < b.start; });
             const double from = first.start + std::min(0.1, first.length * 0.3);
             const double to = std::min(first.start + first.length, from + 1.0);
-            content.push_back(mcp::TextContent("Spectrum of the first note held (" + host::NoteName(first.note) +
-                                               "): log frequency to the right (20 Hz .. 20 kHz, lines at C1..C9), level up (0 dB = the strongest "
-                                               "component, 10 dB grid down to -100 dB); orange ticks at the top mark the note's harmonics."));
-            content.push_back(mcp::ImageContent(host::SpectrumPng(res.l, res.r, kRate, from, to, 440.0 * std::pow(2.0, (first.note - 69) / 12.0))));
+            r.images.push_back(mcp::TextContent("Spectrum of the first note held (" + host::NoteName(first.note) +
+                                                "): log frequency to the right (20 Hz .. 20 kHz, lines at C1..C9), level up (0 dB = the strongest "
+                                                "component, 10 dB grid down to -100 dB); orange ticks at the top mark the note's harmonics."));
+            r.images.push_back(mcp::ImageContent(host::SpectrumPng(res.l, res.r, kRate, from, to, 440.0 * std::pow(2.0, (first.note - 69) / 12.0))));
         }
-        r.result = {{"content", content}, {"isError", false}};
+        r.info = std::move(info);
         r.finished = true;
     });
     return true;
+}
+
+json McpHub::ReadRender(const json& args)
+{
+    const std::string id = ArgString(args, "render_id");
+    if (!ValidRenderId(id)) throw std::runtime_error("\"render_id\" is a render's id, as render gives it (r...)");
+    std::vector<float> l, r;
+    int rate = 0;
+    if (!ReadWav(RendersFolder() / (id + ".wav"), l, r, rate)) throw std::runtime_error("render " + id + " is gone (the newest 64 are kept)");
+    const double total = double(l.size()) / rate;
+    const double from = std::clamp(ArgDouble(args, "start_s", 0.0), 0.0, total);
+    const double to = std::clamp(ArgDouble(args, "end_s", total), from, total);
+    const size_t a = size_t(from * rate), b = std::min(l.size(), size_t(to * rate));
+    std::vector<float> wl(l.begin() + long(a), l.begin() + long(b)), wr(r.begin() + long(a), r.begin() + long(b));
+    const std::string format = ArgString(args, "format").empty() ? "f32" : ArgString(args, "format");
+    const bool mono = ArgString(args, "channels") == "mono";
+    if (mono)
+        for (size_t i = 0; i < wl.size(); ++i) wl[i] = 0.5f * (wl[i] + wr[i]);
+    float peak = 0;
+    for (size_t i = 0; i < wl.size(); ++i) peak = std::max({peak, std::fabs(wl[i]), mono ? 0.0f : std::fabs(wr[i])});
+    std::vector<uint8_t> wav;
+    if (format == "f32")
+        wav = host::WavFloat32(wl, mono ? wl : wr, rate);
+    else if (format == "s16")
+        wav = WavPcm16(wl, mono ? nullptr : &wr, rate);
+    else
+        throw std::runtime_error("\"format\" is f32 (32-bit float, as rendered) or s16 (16-bit PCM, clipped at full scale)");
+    if (wav.size() > (24u << 20)) throw std::runtime_error("over 24 MB: give start_s and end_s, or s16, or mono");
+    json meta = {{"render_id", id},
+                 {"uri", RenderUri(id)},
+                 {"sample_rate", rate},
+                 {"channels", format == "s16" && mono ? 1 : 2},
+                 {"sample_format", format == "f32" ? "32-bit float, as rendered (not normalized)" : "16-bit PCM (not normalized)"},
+                 {"start_s", from},
+                 {"end_s", to},
+                 {"frames", wl.size()},
+                 {"peak", peak},
+                 {"peak_dbfs", Round1(Db(peak))},
+                 {"bytes", wav.size()}};
+    if (mono && format == "f32") meta["note"] = "the mono mix in both channels of the 32-bit float file";
+    json content = json::array({mcp::TextContent(meta.dump()),
+                                {{"type", "resource"}, {"resource", {{"uri", RenderUri(id)}, {"mimeType", "audio/wav"}, {"blob", mcp::Base64Of(wav)}}}}});
+    return {{"content", content}, {"isError", false}};
+}
+
+json McpHub::CompareRenders(const json& args)
+{
+    const std::string a = ArgString(args, "reference"), b = ArgString(args, "render_id");
+    std::vector<float> al, ar, bl, br;
+    int rate = 0;
+    if (!ValidRenderId(a) || !ReadWav(RendersFolder() / (a + ".wav"), al, ar, rate)) throw std::runtime_error("no render " + a);
+    if (!ValidRenderId(b) || !ReadWav(RendersFolder() / (b + ".wav"), bl, br, rate)) throw std::runtime_error("no render " + b);
+    const RenderRecord* ra = FindRender(a);
+    const RenderRecord* rb = FindRender(b);
+    json out = CompareSound(al, ar, bl, br, ra ? ra->analysis : json::object(), rb ? rb->analysis : json::object());
+    out["reference"] = a;
+    out["render_id"] = b;
+    return out;
 }
 
 // ---------------------------------------------------------------------------- tool list
@@ -1320,11 +1972,14 @@ json McpHub::Tools()
                          json::array({"changes"}), false));
     tools.push_back(tool("render", "Render notes and analyze",
                          "Plays notes on a second instance of the synth with the current sound (the DAW is not disturbed) and returns: a "
-                         "JSON analysis (level, stereo, envelope: attack/decay/sustain/release; spectrum of the first note: fundamental "
-                         "and its pitch error in cents, harmonics 1..16 in dB, odd/even balance, centroid and rolloff (brightness), "
-                         "flatness (0 tonal .. 1 noise), energy per band, strongest peaks; brightness over time), a spectrogram picture, a "
-                         "spectrum picture of the first note, and the WAV file's path. Default: one C3 held 1.5 s. Render one long note to "
-                         "judge a timbre, short notes for attack and release, a chord for width and beating.",
+                         "render_id, a JSON analysis (level, stereo, envelope: attack/decay/sustain/release; spectrum of the first note: "
+                         "fundamental and its pitch error in cents, harmonics 1..16 in dB, odd/even balance, centroid and rolloff "
+                         "(brightness), flatness (0 tonal .. 1 noise), energy per band, strongest peaks; brightness over time), a "
+                         "spectrogram picture, a spectrum picture of the first note, and the WAV as a file path and an MCP resource "
+                         "(uri; read_render gives its samples). Default: one C3 held 1.5 s. The render instance is reset before each "
+                         "render (no voices or effect tails left). Changes for this render only, the synth keeps its sound: snapshot, "
+                         "preset, assets, bypass (effects off, one oscillator alone), state_values, overrides. compare_to an earlier "
+                         "render tells how far apart they are; render the same thing twice to see the synth's own randomness.",
                          R"J({
                              "notes": {
                                  "type": "array", "maxItems": 128,
@@ -1352,9 +2007,77 @@ json McpHub::Tools()
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8,
                                             "description": "release tail kept after the last note-off, until silence; default 2"},
                              "images": {"type": "array", "items": {"type": "string", "enum": ["spectrogram", "spectrum"]},
-                                        "description": "pictures to return; default both, [] for none"}
+                                        "description": "pictures to return; default both, [] for none"},
+                             "label": {"type": "string"},
+                             "snapshot": {"type": "string", "description": "start from this snapshot instead of the current sound"},
+                             "preset": {"type": "string", "description": "a library id from list_assets kind presets: render that preset instead"},
+                             "assets": {"type": "array", "items": {"type": "object"}, "description": "[{kind, slot, library_id | generate}] for this render only, as set_asset takes them"},
+                             "bypass": {"type": "array", "items": {"type": "string"}, "description": "the profile's groups to switch off for this render: effects, reverb, osc_2, ..."},
+                             "state_values": {"type": "object", "description": "path -> value in the synth's state for this render only (dump_state paths)"},
+                             "overrides": {"type": "array", "items": {"type": "object"}, "description": "[{id or name, value or text}]: parameters for this render only"},
+                             "fresh_instance": {"type": "boolean", "description": "a new render instance: nothing left from earlier renders, the synth's start-up randomness"},
+                             "compare_to": {"type": "string", "description": "a render_id: adds how this render differs from it"}
                          })J",
                          json::array(), true));
+    tools.push_back(tool("render_batch", "Render several variations alike",
+                         "Renders up to 16 variations with the same notes, one after another, and returns a table: each item's "
+                         "render_id, analysis and, with baseline, how it differs from that item. An item is {} (the current sound) or "
+                         "takes render's changes: snapshot, preset (a library preset), assets, bypass, state_values, overrides, "
+                         "fresh_instance, label. For A/B of snapshots, layers alone, effects on and off, a bank of presets. No pictures "
+                         "unless images asks.",
+                         R"J({
+                             "notes": {
+                                 "type": "array", "maxItems": 128,
+                                 "description": "what to play; everything must end within 20 s",
+                                 "items": {
+                                     "oneOf": [
+                                         {"type": "string", "description": "a note name: C3, F#2, Bb4 (C4 = MIDI 60)"},
+                                         {"type": "integer", "minimum": 0, "maximum": 127},
+                                         {
+                                             "type": "object",
+                                             "properties": {
+                                                 "note": {"description": "note name (C3, F#2; C4 = MIDI 60) or MIDI number"},
+                                                 "start": {"type": "number", "description": "seconds from the start; default 0"},
+                                                 "length": {"type": "number", "description": "seconds held; default 1"},
+                                                 "velocity": {"type": "integer", "minimum": 1, "maximum": 127, "description": "default 100"}
+                                             },
+                                             "required": ["note"]
+                                         }
+                                     ]
+                                 }
+                             },
+                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"],
+                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM)"},
+                             "root": {"description": "the phrase's root note; default C3"},
+                             "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8,
+                                            "description": "release tail kept after the last note-off, until silence; default 2"},
+                             "images": {"type": "array", "items": {"type": "string", "enum": ["spectrogram", "spectrum"]},
+                                        "description": "pictures to return; default both, [] for none"},
+                             "items": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object"}},
+                             "baseline": {"type": "integer", "minimum": 0, "description": "the item the others are compared to"}
+                         })J",
+                         json::array({"items"}), true));
+    tools.push_back(tool("read_render", "Get a render's audio",
+                         "A render's WAV as an embedded MCP resource (audio/wav, base64), with its sample rate, channels and frames: "
+                         "the samples as rendered, not normalized. A window by start_s and end_s; s16 or mono for smaller files. "
+                         "The same files are MCP resources (chameleon://renders/<id>.wav) for clients that read resources.",
+                         R"J({
+                             "render_id": {"type": "string"},
+                             "format": {"type": "string", "enum": ["f32", "s16"], "description": "f32 (default): 32-bit float as rendered; s16: 16-bit PCM"},
+                             "channels": {"type": "string", "enum": ["stereo", "mono"]},
+                             "start_s": {"type": "number", "minimum": 0},
+                             "end_s": {"type": "number", "minimum": 0}
+                         })J",
+                         json::array({"render_id"}), true));
+    tools.push_back(tool("compare_renders", "Compare two renders",
+                         "How a render differs from a reference: the difference's level in dB against the reference, correlation, level "
+                         "change, the largest sample difference, and the analysis numbers side by side. Two renders of the same patch "
+                         "show how much the synth varies on its own (free-running phase, random modulation).",
+                         R"J({
+                             "reference": {"type": "string", "description": "render_id"},
+                             "render_id": {"type": "string"}
+                         })J",
+                         json::array({"reference", "render_id"}), true));
     tools.push_back(tool("set_preset_name", "Name the preset",
                          "Names the current sound: the preset title Chameleon shows and saves with the project, which the upload "
                          "form starts from, and the synth's own patch name where its state keeps one (Vital and other synths with "

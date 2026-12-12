@@ -1567,4 +1567,41 @@ bool GetAsset(const SynthProfile& p, const PatchDoc& doc, const std::string& kin
     return false;
 }
 
+bool AssetSlotPath(const SynthProfile& p, const std::string& kind, const std::string& slot, std::string& path, std::string& slotName,
+                   std::string& error)
+{
+    const json* k = AssetKind(p, kind, error);
+    if (!k) return false;
+    const json& slots = Child(*k, "slots");
+    const std::string want = SlotKey(slot);
+    std::string names;
+    for (auto it = slots.begin(); it != slots.end(); ++it)
+    {
+        const std::string key = SlotKey(it.key());
+        names += (names.empty() ? "" : ", ") + it.key();
+        const bool digitMatch = !want.empty() && std::all_of(want.begin(), want.end(), ::isdigit) && key.size() > want.size() &&
+                                key.compare(key.size() - want.size(), want.size(), want) == 0 && !std::isdigit(static_cast<unsigned char>(key[key.size() - want.size() - 1]));
+        if (key != want && !digitMatch && !(slots.size() == 1 && want.empty())) continue;
+        slotName = it.key();
+        path = it.value().get<std::string>();
+        return true;
+    }
+    error = "no slot \"" + slot + "\"; " + kind + " slots: " + names;
+    return false;
+}
+
+bool BypassValues(const SynthProfile& p, const std::string& group, std::vector<std::pair<std::string, json>>& values, std::string& error)
+{
+    const json& groups = Child(p.j, "bypass");
+    if (groups.contains(group) && groups[group].is_object())
+    {
+        for (auto it = groups[group].begin(); it != groups[group].end(); ++it) values.emplace_back(it.key(), it.value());
+        return true;
+    }
+    std::string names;
+    for (auto it = groups.begin(); it != groups.end(); ++it) names += (names.empty() ? "" : ", ") + it.key();
+    error = "no bypass group \"" + group + "\" in the " + p.title + " profile; it has: " + (names.empty() ? "none" : names);
+    return false;
+}
+
 } // namespace scc

@@ -35,6 +35,8 @@ namespace scc::mcp
 /// The text of a tool result, the "content" items of an MCP CallToolResult.
 nlohmann::json TextContent(const std::string& text);
 nlohmann::json ImageContent(const std::vector<uint8_t>& png);
+/// Base64 (RFC 4648) of bytes, for blobs.
+std::string Base64Of(const std::vector<uint8_t>& bytes);
 /// A CallToolResult with isError set and one text item.
 nlohmann::json ToolError(const std::string& message);
 
@@ -58,6 +60,12 @@ public:
     /// The tools (the tools/list "tools" array) and the instructions initialize returns. Set once
     /// before the first Configure.
     void SetTools(nlohmann::json tools, std::string instructions);
+
+    /// MCP resources (resources/list, resources/read): called on the server's threads, so it
+    /// must be safe there. method is "resources/list" or "resources/read"; it returns the
+    /// result, or throws std::runtime_error. Set once before the first Configure.
+    using ResourceProvider = std::function<nlohmann::json(const std::string& method, const nlohmann::json& params)>;
+    void SetResources(ResourceProvider provider);
 
     /// Starts, restarts or stops the server to match. Main thread.
     void Configure(bool enabled, int port, const std::string& token);
@@ -87,6 +95,7 @@ private:
 
     std::mutex m_mutex; ///< everything below
     nlohmann::json m_tools = nlohmann::json::array();
+    ResourceProvider m_resources;
     std::string m_instructions;
     std::unique_ptr<httplib::Server> m_http;
     std::thread m_thread;

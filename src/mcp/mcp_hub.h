@@ -60,8 +60,35 @@ private:
         std::atomic<bool> finished{false};
         std::atomic<bool> cancel{false};
         bool busy = false;
-        nlohmann::json result; ///< written by the thread until finished
+        std::string id;       ///< the render it is making
+        nlohmann::json info;  ///< written by the thread until finished: the result as JSON
+        nlohmann::json images; ///< and its picture content items
         ~Renderer();
+    };
+
+    /// One render: what to play, on which state, with which changes for this render only.
+    struct RenderJob
+    {
+        std::string label;
+        std::vector<host::Note> notes;
+        double tail = 2.0;
+        bool spectrogram = true, spectrum = true;
+        std::vector<uint8_t> state;   ///< the whole state the render instance starts from
+        std::string container;        ///< the profile's, for edits
+        std::vector<std::pair<std::string, nlohmann::json>> edits; ///< own-state path -> value
+        std::vector<host::ParamChange> overrides;
+        bool fresh = false;           ///< a new render instance
+        int batchIndex = 0;
+        nlohmann::json applied = nlohmann::json::object(); ///< what was changed, for the result
+        std::string compareId, comparePath;
+        nlohmann::json compareAnalysis;
+    };
+
+    /// A render kept for read_render, compare and the MCP resources.
+    struct RenderRecord
+    {
+        std::string id, label, path, synth;
+        nlohmann::json analysis;
     };
 
     struct Entry
@@ -114,7 +141,21 @@ private:
     /// Waits until the audio thread played the instance's queued parameter values (or they were
     /// flushed), then runs then(). timeoutMs: then() runs anyway, with timedOut = true.
     void AfterApplied(Entry& e, Reply reply, std::function<void(bool timedOut, Reply reply)> then, int timeoutMs = 1500);
-    bool StartRender(Entry& e, const std::vector<host::Note>& notes, double tailMax, bool spectrogram, bool spectrum, std::string& error);
+    /// The common render arguments (notes or phrase, tail, images) into job.
+    static void RenderArgs(const nlohmann::json& args, RenderJob& job, bool batch);
+    /// A variation (snapshot, preset, assets, bypass, state_values, overrides, fresh_instance,
+    /// compare_to) into job; throws on what does not fit.
+    void PrepareRender(Entry& e, const nlohmann::json& variation, RenderJob& job);
+    bool StartRender(Entry& e, RenderJob& job, std::string& error);
+    /// Renders jobs one after another and replies: one render's content, or a batch table.
+    void RunRenders(Entry& e, std::vector<RenderJob> jobs, bool batch, Reply reply);
+    void RenderBatch(Entry& e, const nlohmann::json& args, Reply reply);
+    nlohmann::json ReadRender(const nlohmann::json& args);
+    nlohmann::json CompareRenders(const nlohmann::json& args);
+    const RenderRecord* FindRender(const std::string& id) const;
+
+    std::vector<RenderRecord> m_renders; ///< the newest last
+    uint64_t m_renderCount = 0;
 
     std::vector<std::unique_ptr<Entry>> m_entries;
     std::vector<Op> m_ops;

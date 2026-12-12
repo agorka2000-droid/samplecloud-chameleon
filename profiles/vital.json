@@ -230,12 +230,119 @@
           "version": "1.6.4"
         }
       }
+    },
+    "presets": {
+      "title": "Presets",
+      "description": "A whole patch. The library is Vital's installed presets (.vital); set_asset loads one into the synth, render with preset renders one on the render instance and leaves the synth as it is.",
+      "whole_patch": true,
+      "slots": {
+        "patch": ""
+      },
+      "summary": {
+        "name": "/preset_name",
+        "author": "/author",
+        "style": "/preset_style"
+      },
+      "library": {
+        "roots": [
+          {
+            "config": "{appdata}/vital/Vital.config",
+            "key": "/data_directory"
+          },
+          {
+            "config": "{home}/Library/Application Support/vital/Vital.config",
+            "key": "/data_directory"
+          },
+          {
+            "config": "{home}/.local/share/vital/Vital.config",
+            "key": "/data_directory"
+          },
+          {
+            "folder": "{documents}/Vital"
+          },
+          {
+            "folder": "{home}/Music/Vital"
+          }
+        ],
+        "files": [
+          {
+            "extension": ".vital",
+            "path": ""
+          }
+        ]
+      }
+    }
+  },
+  "bypass": {
+    "effects": {
+      "/settings/chorus_on": 0,
+      "/settings/compressor_on": 0,
+      "/settings/delay_on": 0,
+      "/settings/distortion_on": 0,
+      "/settings/eq_on": 0,
+      "/settings/filter_fx_on": 0,
+      "/settings/flanger_on": 0,
+      "/settings/phaser_on": 0,
+      "/settings/reverb_on": 0
+    },
+    "chorus": {
+      "/settings/chorus_on": 0
+    },
+    "compressor": {
+      "/settings/compressor_on": 0
+    },
+    "delay": {
+      "/settings/delay_on": 0
+    },
+    "distortion": {
+      "/settings/distortion_on": 0
+    },
+    "eq": {
+      "/settings/eq_on": 0
+    },
+    "filter_fx": {
+      "/settings/filter_fx_on": 0
+    },
+    "flanger": {
+      "/settings/flanger_on": 0
+    },
+    "phaser": {
+      "/settings/phaser_on": 0
+    },
+    "reverb": {
+      "/settings/reverb_on": 0
+    },
+    "osc_1": {
+      "/settings/osc_1_on": 0
+    },
+    "osc_2": {
+      "/settings/osc_2_on": 0
+    },
+    "osc_3": {
+      "/settings/osc_3_on": 0
+    },
+    "sample": {
+      "/settings/sample_on": 0
+    },
+    "filter_1": {
+      "/settings/filter_1_on": 0
+    },
+    "filter_2": {
+      "/settings/filter_2_on": 0
+    },
+    "random_phase": {
+      "/settings/osc_1_random_phase": 0,
+      "/settings/osc_2_random_phase": 0,
+      "/settings/osc_3_random_phase": 0,
+      "/settings/sample_random_phase": 0
     }
   },
   "hints": [
     "Destinations are Vital's internal parameter names: the numeric keys of the state's settings (filter_1_cutoff, osc_1_level, env_1_attack). describe_patch with vocabularies lists them.",
     "macro_control_1..4 are the four macro knobs; the macro_N fields are their labels.",
     "bipolar 1 makes the source swing both ways around the destination's value.",
-    "To hear a wavetable move, sweep osc_N_wave_frame: a modulation from an LFO or envelope (edit_collection) or the parameter itself. A wavetable of one frame sounds the same at every position."
+    "To hear a wavetable move, sweep osc_N_wave_frame: a modulation from an LFO or envelope (edit_collection) or the parameter itself. A wavetable of one frame sounds the same at every position.",
+    "render takes bypass groups (effects, reverb, osc_2, ...) to hear a part alone; they change only the render, not the synth.",
+    "Vital starts each note's oscillators at a random phase (osc_N_random_phase 1, the default), so two renders of one patch differ in their samples. For an exact A/B, render with bypass [\"random_phase\"]; compare_renders' spectral difference ignores phase anyway. Random LFOs are seeded by the patch (settings.random_values)."
   ]
 }
