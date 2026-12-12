@@ -880,6 +880,10 @@ void CloudSession::RunUpload(const PresetUpload& u)
                 v.uploadedAssetId = JsonString(*st, "asset_id");
                 v.uploadedPageUrl = JsonString(*st, "page_url");
                 v.uploadedPublic = u.makePublic;
+                v.uploadedTitle = u.title;
+                v.uploadedSynth = u.pluginName;
+                v.uploadedCategory = u.category;
+                v.uploadedPreview = !u.previewWav.empty();
                 v.uploadConfig.uploadsToday += 1;
                 v.uploadConfig.usedBytes += int64_t(u.preset.size() + u.previewWav.size());
             });

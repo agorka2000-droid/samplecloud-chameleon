@@ -88,6 +88,7 @@ private:
     void FormLabel(const char* label);
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
+    void DrawUploadDone(const CloudSession::View& v);
     void OpenUpload();
     void SubmitUpload(const CloudSession::View& v);
     void DrawNothingInstalled(const CloudSession::View& v);

@@ -180,7 +180,9 @@ public:
         std::string uploadError;
         bool uploadRetryable = false;
         std::string uploadedAssetId, uploadedPageUrl;
+        std::string uploadedTitle, uploadedSynth, uploadedCategory; ///< what the done page shows
         bool uploadedPublic = false;
+        bool uploadedPreview = false; ///< it went with a preview
 
         bool termsNeeded = false;
         std::string termsUrl;

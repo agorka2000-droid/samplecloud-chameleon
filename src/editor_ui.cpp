@@ -1360,10 +1360,10 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
     ImGui::PushTextWrapPos(std::min(ImGui::GetContentRegionAvail().x, 620.0f * m_scale));
 
     ImGui::PushFont(m_fontTitle);
-    ImGui::TextUnformatted("Upload to your sample.cloud profile");
+    ImGui::TextUnformatted(v.uploadDone ? "Uploaded to sample.cloud" : "Upload to your sample.cloud profile");
     ImGui::PopFont();
     auto* hosted = m_plugin.Hosted();
-    if (hosted) ImGui::TextDisabled("The current sound of %s (%s), with a preview Chameleon plays.", hosted->Desc().name.c_str(), FormatLabel(hosted->Desc().format));
+    if (hosted && !v.uploadDone) ImGui::TextDisabled("The current sound of %s (%s), with a preview Chameleon plays.", hosted->Desc().name.c_str(), FormatLabel(hosted->Desc().format));
     ImGui::Spacing();
 
     // after a new sign-in, the form needs its config again
@@ -1397,17 +1397,7 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
         else if (v.uploading)
             ImGui::TextUnformatted(v.uploadStage.c_str());
         else if (v.uploadDone)
-        {
-            ImGui::TextColored(ColV(Th().accentText), "Uploaded.");
-            ImGui::TextWrapped("%s", v.uploadedPublic ? "It is published: in the catalog and on your profile."
-                                                      : "It is private: only you see it. Publish it on sample.cloud when it is ready.");
-            if (!v.uploadedPageUrl.empty() && AccentButton("Open on sample.cloud")) Later([url = v.uploadedPageUrl] { platform::OpenUrl(url.c_str()); });
-            ImGui::SameLine();
-            if (ImGui::Button(v.uploadedPublic ? "Your profile" : "Your presets"))
-                Later([url = v.uploadedPublic ? v.uploadConfig.profileUrl : v.uploadConfig.accountUrl] { platform::OpenUrl(url.c_str()); });
-            ImGui::SameLine();
-            if (ImGui::Button("Upload another")) OpenUpload();
-        }
+            DrawUploadDone(v);
         else
             DrawUploadForm(v);
 
@@ -1423,6 +1413,91 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
     }
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
+}
+
+void EditorUi::DrawUploadDone(const CloudSession::View& v)
+{
+    const float s = m_scale;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float pad = 16.0f * s, iconR = 15.0f * s;
+    const float width = std::min(ImGui::GetContentRegionAvail().x, 620.0f * s);
+    const uint32_t tone = v.uploadedPublic ? Th().ok : Th().accent;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float textX = p0.x + pad + iconR * 2 + 14.0f * s;
+
+    // the content first, on top; the card behind it once its height is known
+    dl->ChannelsSplit(2);
+    dl->ChannelsSetCurrent(1);
+    ImGui::SetCursorScreenPos(ImVec2(textX, p0.y + pad));
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (p0.x + width - pad - textX));
+
+    // the title, and whether others see it
+    ImGui::PushFont(m_fontTitle);
+    const std::string title = v.uploadedTitle.empty() ? std::string("Uploaded") : v.uploadedTitle;
+    const char* pill = v.uploadedPublic ? "Public" : "Private";
+    const float pillW = ImGui::CalcTextSize(pill).x * 0.85f + 16.0f * s;
+    ImGui::TextUnformatted(Ellipsize(title, p0.x + width - pad - textX - pillW - 10.0f * s).c_str());
+    const ImVec2 t0 = ImGui::GetItemRectMin(), t1 = ImGui::GetItemRectMax();
+    ImGui::PopFont();
+    {
+        const float fs = ImGui::GetFontSize() * 0.85f;
+        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, pill);
+        const ImVec2 a(t1.x + 10.0f * s, (t0.y + t1.y) * 0.5f - ts.y * 0.5f - 3.0f * s);
+        const ImVec2 b(a.x + ts.x + 16.0f * s, a.y + ts.y + 6.0f * s);
+        dl->AddRectFilled(a, b, Col(tone, 0.16f), (b.y - a.y) * 0.5f);
+        dl->AddRect(a, b, Col(tone, 0.45f), (b.y - a.y) * 0.5f);
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(a.x + 8.0f * s, a.y + 3.0f * s), Col(v.uploadedPublic ? Th().ok : Th().accentText), pill);
+    }
+
+    // what went up
+    std::string meta = v.uploadedSynth;
+    if (!v.uploadedCategory.empty()) meta += (meta.empty() ? "" : "  \xC2\xB7  ") + v.uploadedCategory;
+    meta += std::string(meta.empty() ? "" : "  \xC2\xB7  ") + (v.uploadedPreview ? "with a preview" : "no preview: it made no sound");
+    ImGui::TextDisabled("%s", meta.c_str());
+    ImGui::Dummy(ImVec2(0, 4.0f * s));
+    ImGui::TextWrapped("%s", v.uploadedPublic ? "Published: it is in the sample.cloud catalog and on your profile."
+                                              : "Only you see it. Publish it on sample.cloud when it is ready.");
+    ImGui::Dummy(ImVec2(0, 6.0f * s));
+    if (!v.uploadedPageUrl.empty())
+    {
+        if (AccentButton("Open on sample.cloud")) Later([url = v.uploadedPageUrl] { platform::OpenUrl(url.c_str()); });
+        ImGui::SameLine();
+    }
+    const std::string& listUrl = v.uploadedPublic ? v.uploadConfig.profileUrl : v.uploadConfig.accountUrl;
+    if (!listUrl.empty() && ImGui::Button(v.uploadedPublic ? "Your profile" : "Your presets"))
+        Later([url = listUrl] { platform::OpenUrl(url.c_str()); });
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    const ImVec2 p1(p0.x + width, ImGui::GetItemRectMax().y + pad);
+
+    // the card and its check mark
+    dl->ChannelsSetCurrent(0);
+    const float r = 8.0f * s;
+    dl->AddRectFilled(p0, p1, Col(Th().panel), r);
+    dl->AddRectFilled(p0, p1, Col(tone, 0.06f), r);
+    dl->AddRect(p0, p1, Col(tone, 0.30f), r);
+    const ImVec2 c(p0.x + pad + iconR, p0.y + pad + iconR);
+    dl->AddCircleFilled(c, iconR, Col(tone, 0.18f), 32);
+    dl->AddCircle(c, iconR, Col(tone, 0.55f), 32, 1.5f * s);
+    const ImVec2 check[3] = {ImVec2(c.x - iconR * 0.42f, c.y + iconR * 0.02f), ImVec2(c.x - iconR * 0.10f, c.y + iconR * 0.34f),
+                             ImVec2(c.x + iconR * 0.45f, c.y - iconR * 0.32f)};
+    dl->AddPolyline(check, 3, Col(tone), ImDrawFlags_None, 2.2f * s);
+    dl->ChannelsMerge();
+
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
+    ImGui::Dummy(ImVec2(width, st.ItemSpacing.y + 6.0f * s));
+
+    // the next one, and how many are left today
+    if (ImGui::Button("Upload another")) OpenUpload();
+    const UploadConfig& cfg = v.uploadConfig;
+    if (cfg.uploadsPerDay > 0)
+    {
+        ImGui::SameLine(0, 12.0f * s);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%lld of %lld uploads today", static_cast<long long>(cfg.uploadsToday), static_cast<long long>(cfg.uploadsPerDay));
+    }
 }
 
 void EditorUi::DrawUploadForm(const CloudSession::View& v)
