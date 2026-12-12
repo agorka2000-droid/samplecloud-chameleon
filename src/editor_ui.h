@@ -55,6 +55,10 @@ private:
 
     void ApplyThemeColors();
     void DrawBar(const CloudSession::View& v, float height);
+    /// The MCP server's badge at the cursor: gray waiting, green a client lately, red a refused
+    /// request, crossed out when it is not running. Width it takes, or 0 when the server is off.
+    float McpBadgeWidth() const;
+    void DrawMcpBadge(float barHeight);
     void DrawPluginMenu();
     /// Loads a synth without a preset and lists its presets (when sample.cloud has some).
     void LoadSynth(const host::PluginDesc& d);

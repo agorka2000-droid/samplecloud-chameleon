@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -74,6 +75,24 @@ public:
     /// The calls waiting for the main thread.
     std::vector<ToolCall> TakeCalls();
 
+    /// What the clients did lately (kRecentSeconds): the editor's badge colors by it.
+    enum class Activity
+    {
+        Idle,     ///< no request lately
+        Accepted, ///< a client was served
+        Rejected, ///< the latest request was refused (a wrong token, another origin)
+    };
+    static constexpr int kRecentSeconds = 30;
+
+    struct Client
+    {
+        std::string name, version; ///< clientInfo of its initialize, when it sent one
+        std::string userAgent;
+        std::string address;
+        int port = 0;
+        std::chrono::steady_clock::time_point seen;
+    };
+
     struct Status
     {
         bool running = false;
@@ -81,7 +100,12 @@ public:
         std::string error; ///< why it is not running (the port is taken)
         uint64_t calls = 0; ///< tools/call requests served
         std::string lastClient; ///< clientInfo name and version of the last initialize
+        Activity activity = Activity::Idle;
+        std::vector<Client> clients;  ///< served lately, the newest first
+        std::string rejectionReason;  ///< why the latest refused request was refused
+        bool invalidToken = false;    ///< a request with a wrong token lately: a client has an old one
     };
+    /// The status, with activity and clients worked out for now.
     Status GetStatus();
 
     ~Server();
@@ -89,8 +113,14 @@ public:
 private:
     Server() = default;
     struct Pending;
-    void Handle(const std::string& body, const std::string& host, const std::string& origin, const std::string& auth, int& status,
-                std::string& response);
+    struct Request
+    {
+        std::string body, host, origin, auth, userAgent, address;
+        int port = 0;
+    };
+    void Handle(const Request& req, int& status, std::string& response);
+    void Seen(const Request& req, const nlohmann::json* clientInfo);
+    void Refused(const std::string& reason, bool badToken);
     nlohmann::json CallTool(const nlohmann::json& params);
 
     std::mutex m_mutex; ///< everything below
@@ -103,6 +133,8 @@ private:
     int m_port = 0;
     std::string m_token;
     Status m_status;
+    std::vector<Client> m_clients; ///< the clients seen, the newest first (at most 8)
+    std::chrono::steady_clock::time_point m_lastAccepted, m_lastRejected, m_lastBadToken;
     std::deque<std::shared_ptr<Pending>> m_queue;
     std::vector<std::weak_ptr<Pending>> m_inflight; ///< every call not answered yet, for Stop
 };

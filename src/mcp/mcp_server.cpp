@@ -205,9 +205,57 @@ nlohmann::json Server::CallTool(const nlohmann::json& params)
     return p->result;
 }
 
-void Server::Handle(const std::string& body, const std::string& host, const std::string& origin, const std::string& auth, int& status,
-                    std::string& response)
+void Server::Seen(const Request& req, const nlohmann::json* clientInfo)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    m_lastAccepted = now;
+    // one row per connection (address and port); a client keeps its connection between requests
+    Client c;
+    for (auto it = m_clients.begin(); it != m_clients.end(); ++it)
+        if (it->address == req.address && it->port == req.port)
+        {
+            c = *it;
+            m_clients.erase(it);
+            break;
+        }
+    // a new connection of the same program (same User-Agent) keeps the name it gave in initialize
+    if (c.name.empty() && !clientInfo)
+        for (const auto& other : m_clients)
+            if (other.userAgent == req.userAgent && other.address == req.address && !other.name.empty())
+            {
+                c.name = other.name;
+                c.version = other.version;
+                break;
+            }
+    if (clientInfo && clientInfo->is_object())
+    {
+        c.name = clientInfo->value("name", "");
+        c.version = clientInfo->value("version", "");
+    }
+    c.userAgent = req.userAgent;
+    c.address = req.address;
+    c.port = req.port;
+    c.seen = now;
+    m_clients.insert(m_clients.begin(), c);
+    if (m_clients.size() > 8) m_clients.resize(8);
+}
+
+void Server::Refused(const std::string& reason, bool badToken)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    m_lastRejected = now;
+    if (badToken) m_lastBadToken = now;
+    m_status.rejectionReason = reason;
+}
+
+void Server::Handle(const Request& in, int& status, std::string& response)
+{
+    const std::string& body = in.body;
+    const std::string& host = in.host;
+    const std::string& origin = in.origin;
+    const std::string& auth = in.auth;
     int port = 0;
     std::string token, instructions;
     nlohmann::json tools;
@@ -220,6 +268,7 @@ void Server::Handle(const std::string& body, const std::string& host, const std:
     {
         status = 403;
         response = R"({"error":"Chameleon's MCP server takes requests from this computer only"})";
+        Refused("A request from another site or address (Host " + host + (origin.empty() ? "" : ", Origin " + origin) + ") was refused.", false);
         return;
     }
     const std::string bearer = "Bearer ";
@@ -228,9 +277,16 @@ void Server::Handle(const std::string& body, const std::string& host, const std:
     {
         status = 401;
         response = R"({"error":"missing or wrong bearer token: copy it from Chameleon's Settings page"})";
+        Refused(auth.empty() ? "A request came without a token." : "A request came with a wrong token (a client has an old one?).", !auth.empty());
         return;
     }
 
+    {
+        const nlohmann::json parsed = nlohmann::json::parse(body, nullptr, false);
+        const bool init = parsed.is_object() && parsed.value("method", "") == "initialize" && parsed.contains("params") &&
+                          parsed["params"].is_object() && parsed["params"].contains("clientInfo");
+        Seen(in, init ? &parsed["params"]["clientInfo"] : nullptr);
+    }
     nlohmann::json req = nlohmann::json::parse(body, nullptr, false);
     status = 200;
     if (req.is_discarded() || !req.is_object())
@@ -336,7 +392,9 @@ void Server::Configure(bool enabled, int port, const std::string& token)
     http->Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) {
         int status = 200;
         std::string body;
-        Handle(req.body, req.get_header_value("Host"), req.get_header_value("Origin"), req.get_header_value("Authorization"), status, body);
+        Handle({req.body, req.get_header_value("Host"), req.get_header_value("Origin"), req.get_header_value("Authorization"),
+                req.get_header_value("User-Agent"), req.remote_addr, req.remote_port},
+               status, body);
         res.status = status;
         if (status == 401) res.set_header("WWW-Authenticate", "Bearer");
         if (!body.empty()) res.set_content(body, "application/json");
@@ -354,6 +412,8 @@ void Server::Configure(bool enabled, int port, const std::string& token)
     m_token = token;
     m_status = {};
     m_status.port = port;
+    m_clients.clear();
+    m_lastAccepted = m_lastRejected = m_lastBadToken = {};
     if (!http->bind_to_port("127.0.0.1", port))
     {
         m_status.error = "port " + std::to_string(port) + " is taken (another DAW running Chameleon, or another program)";
@@ -388,7 +448,18 @@ void Server::Stop()
 Server::Status Server::GetStatus()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_status;
+    Status s = m_status;
+    const auto now = std::chrono::steady_clock::now();
+    const auto recent = std::chrono::seconds(kRecentSeconds);
+    auto lately = [&](std::chrono::steady_clock::time_point t) { return t.time_since_epoch().count() != 0 && now - t < recent; };
+    if (lately(m_lastRejected) && m_lastRejected >= m_lastAccepted)
+        s.activity = Activity::Rejected;
+    else if (lately(m_lastAccepted))
+        s.activity = Activity::Accepted;
+    s.invalidToken = lately(m_lastBadToken);
+    for (const auto& c : m_clients)
+        if (lately(c.seen)) s.clients.push_back(c);
+    return s;
 }
 
 } // namespace scc::mcp

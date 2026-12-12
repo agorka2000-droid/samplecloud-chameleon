@@ -456,7 +456,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::SameLine();
 
     // the preset: arrows and its title (or the last status)
-    const float rightW = 380.0f * m_scale;
+    const float rightW = 380.0f * m_scale + (McpBadgeWidth() > 0 ? McpBadgeWidth() + 10.0f * m_scale : 0.0f);
     ImGui::SetCursorPosY(y);
     bool stepPrev = ImGui::ArrowButton("##prev", ImGuiDir_Left);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous preset in the list");
@@ -492,11 +492,16 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         if (ImGui::IsItemHovered() && !m_plugin.StatusText().empty()) ImGui::SetTooltip("%s", m_plugin.StatusText().c_str());
     }
 
-    // right side: the view, settings
+    // right side: the MCP badge, the view, settings
     const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin;
     const float bw = 70.0f * m_scale;
     const float uw = 70.0f * m_scale;
     float x = w - ImGui::GetStyle().WindowPadding.x - (bw * 2 + 4.0f * m_scale) - 84.0f * m_scale - 8.0f * m_scale - uw - 8.0f * m_scale;
+    if (const float badgeW = McpBadgeWidth(); badgeW > 0)
+    {
+        ImGui::SetCursorPos(ImVec2(x - badgeW - 10.0f * m_scale, 0));
+        DrawMcpBadge(height);
+    }
     ImGui::SetCursorPos(ImVec2(x, y));
     ImGui::BeginDisabled(!m_plugin.Hosted());
     if (ToggleButton("Upload", !pluginView && m_page == Page::Upload, ImVec2(uw, 0))) OpenUpload();
@@ -521,6 +526,105 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
     }
     ImGui::SetCursorPos(ImVec2(0, height));
+}
+
+float EditorUi::McpBadgeWidth() const
+{
+    // on in the settings, or started by SCC_MCP_PORT (the test host) whatever they say
+    const auto status = mcp::Server::Instance().GetStatus();
+    if (!GetSettings().mcpEnabled && !status.running && status.error.empty()) return 0.0f;
+    const float fontSize = ImGui::GetFontSize() * 0.85f;
+    float w = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "mcp").x + 2 * fontSize * 0.55f;
+    if (status.running && status.invalidToken)
+        w += ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "invalid token").x + fontSize * 0.5f;
+    return w;
+}
+
+void EditorUi::DrawMcpBadge(float barHeight)
+{
+    using mcp::Server;
+    const Server::Status status = Server::Instance().GetStatus();
+    const float fontSize = ImGui::GetFontSize() * 0.85f;
+    const ImVec2 textSize = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "mcp");
+    const ImVec2 padding(fontSize * 0.55f, fontSize * 0.15f);
+    const ImVec2 size(textSize.x + 2 * padding.x, textSize.y + 2 * padding.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (status.running && status.invalidToken)
+    {
+        // a client keeps sending an old token: say so before the badge
+        const ImVec2 noticeSize = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "invalid token");
+        ImGui::SetCursorPosY((barHeight - noticeSize.y) * 0.5f);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(noticeSize);
+        dl->AddText(ImGui::GetFont(), fontSize, at, IM_COL32(235, 80, 80, 255), "invalid token");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A client sent a wrong token lately. Copy the token again from Settings, AI assistants.");
+        ImGui::SameLine(0.0f, fontSize * 0.5f);
+    }
+    ImGui::SetCursorPosY((barHeight - size.y) * 0.5f);
+    const ImVec2 position = ImGui::GetCursorScreenPos();
+    const std::string endpoint = "http://127.0.0.1:" + std::to_string(status.port) + "/mcp";
+    if (ImGui::InvisibleButton("##mcpBadge", size))
+    {
+        if (status.running)
+            ImGui::SetClipboardText(endpoint.c_str());
+        else
+        {
+            m_page = Page::Settings; // what is wrong, and the port to change
+            m_settingsSection = SettingsSection::Ai;
+            Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
+        }
+    }
+    const bool rejected = status.running && status.activity == Server::Activity::Rejected;
+    const bool accepted = status.running && status.activity == Server::Activity::Accepted;
+    const ImU32 background = rejected ? IM_COL32(166, 55, 55, 255) : accepted ? IM_COL32(39, 119, 69, 255) : IM_COL32(76, 76, 76, 255);
+    dl->AddRectFilled(position, ImVec2(position.x + size.x, position.y + size.y), background, size.y * 0.5f);
+    dl->AddText(ImGui::GetFont(), fontSize, ImVec2(position.x + padding.x, position.y + padding.y), IM_COL32(240, 240, 240, 255), "mcp");
+    // on in the settings but not listening (the port is taken): crossed out, apart from idle gray
+    if (!status.running)
+        dl->AddLine(ImVec2(position.x + size.x * 0.15f, position.y + size.y * 0.8f), ImVec2(position.x + size.x * 0.85f, position.y + size.y * 0.2f),
+                    IM_COL32(240, 240, 240, 255), std::max(1.5f, fontSize * 0.1f));
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+        if (!status.running)
+        {
+            ImGui::TextUnformatted("MCP: server not running");
+            ImGui::TextUnformatted(status.error.empty() ? "Starting." : ("Not running: " + status.error + ".").c_str());
+            ImGui::TextUnformatted("Click to open the settings and choose another port.");
+        }
+        else
+        {
+            if (rejected)
+            {
+                ImGui::TextUnformatted("MCP: request rejected");
+                if (!status.rejectionReason.empty()) ImGui::TextUnformatted(status.rejectionReason.c_str());
+            }
+            else if (accepted)
+            {
+                ImGui::TextUnformatted("MCP: recent client activity");
+                for (const auto& client : status.clients)
+                {
+                    ImGui::Separator();
+                    ImGui::Text("Reported client: %s", client.name.empty() ? "Unknown client" : client.name.c_str());
+                    if (!client.version.empty()) ImGui::Text("Version: %s", client.version.c_str());
+                    const std::string address =
+                        (client.address.find(':') == std::string::npos ? client.address : "[" + client.address + "]") + ":" + std::to_string(client.port);
+                    ImGui::Text("Address: %s", address.c_str());
+                    if (!client.userAgent.empty()) ImGui::Text("User-Agent: %s", client.userAgent.c_str());
+                }
+                ImGui::Separator();
+            }
+            else
+                ImGui::TextUnformatted("MCP: waiting for a client");
+            if (status.calls > 0) ImGui::Text("%llu tool calls since it started", static_cast<unsigned long long>(status.calls));
+            ImGui::TextUnformatted(endpoint.c_str());
+            ImGui::TextUnformatted("Click to copy URL");
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+
 }
 
 void EditorUi::LoadSynth(const host::PluginDesc& d)
