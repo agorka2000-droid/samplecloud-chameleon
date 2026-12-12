@@ -50,6 +50,22 @@ bool ToggleButton(const char* label, bool on, const ImVec2& size = ImVec2(0, 0))
     return ImGui::Button(label, size);
 }
 
+/// A gear (the settings) in a circle of radius r.
+void DrawGear(ImDrawList* dl, ImVec2 c, float r, ImU32 col)
+{
+    const int teeth = 8;
+    const float body = r * 0.74f, hole = r * 0.30f;
+    for (int i = 0; i < teeth; ++i)
+    {
+        const float a = float(i) * 6.2831853f / float(teeth);
+        const ImVec2 d(std::cos(a), std::sin(a)), n(-d.y, d.x);
+        const float base = r * 0.21f, tip = r * 0.15f; // half-widths
+        auto at = [&](float along, float across) { return ImVec2(c.x + d.x * along + n.x * across, c.y + d.y * along + n.y * across); };
+        dl->AddQuadFilled(at(body - r * 0.1f, -base), at(r, -tip), at(r, tip), at(body - r * 0.1f, base), col);
+    }
+    dl->AddCircle(c, (body + hole) * 0.5f, col, 0, body - hole);
+}
+
 std::string Ellipsize(const std::string& s, float maxW)
 {
     if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
@@ -464,16 +480,18 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     dl->AddRectFilled(origin, ImVec2(origin.x + w, origin.y + height), Col(Th().panel));
     dl->AddLine(ImVec2(origin.x, origin.y + height - 1), ImVec2(origin.x + w, origin.y + height - 1), Col(Th().border));
 
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float s = m_scale;
     const float frameH = ImGui::GetFrameHeight();
     const float y = (height - frameH) * 0.5f;
-    ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x, y));
 
-    // name
-    ImGui::PushFont(m_fontTitle);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ColV(Th().accentText), "Chameleon");
-    ImGui::PopFont();
-    ImGui::SameLine(0, 16.0f * m_scale);
+    // The right side first: the MCP badge, the views and the settings gear. The left side gets
+    // what is left, so a narrow window (a small synth editor) shortens it instead of overlapping.
+    const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin;
+    const float bw = 70.0f * s, uw = 70.0f * s, gw = frameH;
+    const float badgeW = McpBadgeWidth();
+    const float rightX = w - st.WindowPadding.x - (uw + 8.0f * s + bw * 2 + 4.0f * s + 8.0f * s + gw);
+    const float leftEnd = rightX - (badgeW > 0 ? badgeW + 10.0f * s : 0.0f) - 12.0f * s;
 
     // the hosted plugin
     std::string pluginLabel;
@@ -484,10 +502,26 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     else
         pluginLabel = "Choose a synth";
     pluginLabel += "  v";
+    const float arrowsW = frameH * 2 + 2.0f * s + st.ItemSpacing.x * 2;
+    const float pluginW = std::min(ImGui::CalcTextSize(pluginLabel.c_str()).x, 220.0f * s) + st.FramePadding.x * 2;
+
+    // name, when the preset title keeps some room
+    ImGui::SetCursorPos(ImVec2(st.WindowPadding.x, y));
+    ImGui::PushFont(m_fontTitle);
+    const float titleW = ImGui::CalcTextSize("Chameleon").x + 16.0f * s;
+    if (leftEnd - st.WindowPadding.x - titleW - pluginW - arrowsW >= 140.0f * s)
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ColV(Th().accentText), "Chameleon");
+        ImGui::SameLine(0, 16.0f * s);
+    }
+    ImGui::PopFont();
+
     ImGui::SetCursorPosY(y);
+    const float pluginMax = std::clamp(leftEnd - ImGui::GetCursorPosX() - arrowsW - 60.0f * s, 60.0f * s, 220.0f * s);
     if (!m_plugin.Missing().name.empty() && !m_plugin.Hosted()) ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().warn));
     else ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().text));
-    if (ImGui::Button((Ellipsize(pluginLabel, 220.0f * m_scale) + "##plugin").c_str())) ImGui::OpenPopup("##pluginMenu");
+    if (ImGui::Button((Ellipsize(pluginLabel, pluginMax) + "##plugin").c_str())) ImGui::OpenPopup("##pluginMenu");
     ImGui::PopStyleColor();
     if (!m_plugin.MissingReason().empty() && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s: %s", m_plugin.Missing().name.c_str(), m_plugin.MissingReason().c_str());
@@ -502,17 +536,16 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::SameLine();
 
     // the preset: arrows and its title (or the last status)
-    const float rightW = 380.0f * m_scale + (McpBadgeWidth() > 0 ? McpBadgeWidth() + 10.0f * m_scale : 0.0f);
     ImGui::SetCursorPosY(y);
     bool stepPrev = ImGui::ArrowButton("##prev", ImGuiDir_Left);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous preset in the list");
-    ImGui::SameLine(0, 2.0f * m_scale);
+    ImGui::SameLine(0, 2.0f * s);
     bool stepNext = ImGui::ArrowButton("##next", ImGuiDir_Right);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Next preset in the list");
     if (stepPrev || stepNext) StepPreset(v, stepNext ? 1 : -1);
     ImGui::SameLine();
+    if (const float avail = leftEnd - ImGui::GetCursorPosX(); avail >= 24.0f * s)
     {
-        const float avail = std::max(40.0f, w - ImGui::GetCursorPosX() - rightW);
         std::string text = m_plugin.Preset().title;
         uint32_t color = Th().text;
         if (v.installing)
@@ -534,43 +567,51 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         }
         ImGui::SetCursorPosY(y);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(ColV(color), "%s", Ellipsize(text, avail).c_str());
-        if (ImGui::IsItemHovered() && !m_plugin.StatusText().empty()) ImGui::SetTooltip("%s", m_plugin.StatusText().c_str());
+        const std::string shown = Ellipsize(text, avail);
+        ImGui::TextColored(ColV(color), "%s", shown.c_str());
+        if (ImGui::IsItemHovered())
+        {
+            if (!m_plugin.StatusText().empty()) ImGui::SetTooltip("%s", m_plugin.StatusText().c_str());
+            else if (shown != text) ImGui::SetTooltip("%s", text.c_str());
+        }
     }
 
-    // right side: the MCP badge, the view, settings
-    const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin;
-    const float bw = 70.0f * m_scale;
-    const float uw = 70.0f * m_scale;
-    float x = w - ImGui::GetStyle().WindowPadding.x - (bw * 2 + 4.0f * m_scale) - 84.0f * m_scale - 8.0f * m_scale - uw - 8.0f * m_scale;
-    if (const float badgeW = McpBadgeWidth(); badgeW > 0)
+    // right side
+    if (badgeW > 0)
     {
-        ImGui::SetCursorPos(ImVec2(x - badgeW - 10.0f * m_scale, 0));
+        ImGui::SetCursorPos(ImVec2(rightX - badgeW - 10.0f * s, 0));
         DrawMcpBadge(height);
     }
-    ImGui::SetCursorPos(ImVec2(x, y));
+    ImGui::SetCursorPos(ImVec2(rightX, y));
     ImGui::BeginDisabled(!m_plugin.Hosted());
     if (ToggleButton("Upload", !pluginView && m_page == Page::Upload, ImVec2(uw, 0))) OpenUpload();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(m_plugin.Hosted() ? "Upload the synth's current sound to your sample.cloud profile" : "Load a synth first");
-    ImGui::SameLine(0, 8.0f * m_scale);
+    ImGui::SameLine(0, 8.0f * s);
     if (ToggleButton("Presets", !pluginView && m_page == Page::Browser, ImVec2(bw, 0)))
     {
         m_page = Page::Browser;
         Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
     }
-    ImGui::SameLine(0, 4.0f * m_scale);
+    ImGui::SameLine(0, 4.0f * s);
     ImGui::BeginDisabled(!m_plugin.Hosted() || !m_plugin.Hosted()->HasEditor());
     if (ToggleButton("Synth", pluginView, ImVec2(bw, 0))) Later([this] { m_plugin.SetView(ChameleonPlugin::View::Plugin); });
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The synth's own editor");
-    ImGui::SameLine(0, 8.0f * m_scale);
-    if (ToggleButton("Settings", !pluginView && m_page == Page::Settings, ImVec2(84.0f * m_scale, 0)))
+    ImGui::SameLine(0, 8.0f * s);
+    const bool settingsOn = !pluginView && m_page == Page::Settings;
+    if (ToggleButton("##settings", settingsOn, ImVec2(gw, gw)))
     {
         m_page = Page::Settings;
         Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
     }
+    {
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const bool hot = settingsOn || ImGui::IsItemHovered();
+        DrawGear(dl, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), gw * 0.29f, Col(hot ? Th().text : Th().textDim));
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Settings");
     ImGui::SetCursorPos(ImVec2(0, height));
 }
 
