@@ -389,6 +389,8 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "list_cloud_synths") return ListCloudSynths(*e, args, reply);
         if (name == "search_cloud_presets") return SearchCloudPresets(*e, args, reply);
         if (name == "load_cloud_preset") return LoadCloudPreset(*e, args, reply);
+        if (name == "list_my_cloud_presets") return ListMyCloudPresets(*e, args, reply);
+        if (name == "set_cloud_preset_tags") return SetCloudPresetTags(*e, args, reply);
         if (!e->plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded in instance " + std::to_string(e->id) + ": load_synth first"));
         if (name == "list_parameters") return reply(Ok(ListParameters(*e, args)));
         if (name == "set_parameters") return SetParameters(*e, args, reply);
@@ -2027,6 +2029,148 @@ void McpHub::WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Re
     m_ops.push_back(std::move(op));
 }
 
+namespace
+{
+/// The user's sample.cloud client, or an error the assistant can pass on when they are signed out.
+std::shared_ptr<samplecloud::Client> SignedInClient(CloudSession& cloud)
+{
+    CloudSession::Account account = CloudSession::Account::Checking;
+    cloud.Read([&](const CloudSession::View& v) { account = v.account; });
+    if (account == CloudSession::Account::SignedOut || account == CloudSession::Account::SigningIn)
+        throw std::runtime_error("the user is not signed in to sample.cloud: ask them to sign in in Chameleon's window (Settings > Account)");
+    return cloud.Client();
+}
+
+/// One of the user's uploaded presets as GET /v1/me/presets gives it, for the assistant.
+json MyPresetJson(const json& p)
+{
+    json j = {{"id", JStr(p, "id")}, {"title", JStr(p, "title")}, {"status", JStr(p, "status")}};
+    if (const auto pl = p.find("plugin"); pl != p.end() && pl->is_object()) j["synth"] = {{"slug", JStr(*pl, "slug")}, {"name", JStr(*pl, "name")}};
+    j["category"] = JStr(p, "category");
+    j["tags"] = p.contains("tags") && p["tags"].is_array() ? p["tags"] : json::array();
+    if (const std::string d = JStr(p, "description"); !d.empty()) j["description"] = d.size() > 300 ? d.substr(0, 300) + "..." : d;
+    j["page"] = JStr(p, "page_url");
+    return j;
+}
+
+std::vector<std::string> StringList(const json& args, const char* key)
+{
+    std::vector<std::string> out;
+    const auto it = args.find(key);
+    if (it == args.end() || it->is_null()) return out;
+    if (!it->is_array()) throw std::runtime_error(std::string(key) + " must be a list of strings");
+    for (const auto& t : *it)
+    {
+        if (!t.is_string()) throw std::runtime_error(std::string(key) + " must be a list of strings");
+        out.push_back(t.get<std::string>());
+    }
+    return out;
+}
+} // namespace
+
+void McpHub::ListMyCloudPresets(Entry& e, const json& args, Reply reply)
+{
+    auto client = SignedInClient(e.plugin->Cloud());
+    const std::string query = Lower(ArgString(args, "query"));
+    InBackground(e.id, reply, [client, query]() -> json {
+        auto r = client->Call("GET", "/v1/me/presets", {}, nullptr, samplecloud::Client::Auth::Required);
+        if (!r) throw std::runtime_error("could not list the user's presets on sample.cloud: " + CloudSession::Describe(r.error()));
+        json presets = json::array();
+        if (const auto d = r->find("data"); d != r->end() && d->is_array())
+            for (const auto& p : *d)
+            {
+                json j = MyPresetJson(p);
+                if (!query.empty())
+                {
+                    const std::string hay = Lower(j["title"].get<std::string>() + " " + JStr(j.value("synth", json::object()), "name") + " " +
+                                                  JStr(j.value("synth", json::object()), "slug"));
+                    if (hay.find(query) == std::string::npos) continue;
+                }
+                presets.push_back(std::move(j));
+            }
+        json out = {{"presets", presets}};
+        // the categories an upload may have: the same list set_cloud_preset_tags takes
+        if (auto c = client->Call("GET", "/v1/me/presets/upload-config", {}, nullptr, samplecloud::Client::Auth::Required))
+            if (const auto cats = c->find("categories"); cats != c->end() && cats->is_array())
+            {
+                json names = json::array();
+                for (const auto& x : *cats) names.push_back(JStr(x, "name"));
+                out["categories"] = names;
+            }
+        return out;
+    });
+}
+
+void McpHub::SetCloudPresetTags(Entry& e, const json& args, Reply reply)
+{
+    const std::string assetId = ArgString(args, "id");
+    if (assetId.empty()) throw std::runtime_error("give id: one of the user's presets from list_my_cloud_presets");
+    const std::string category = ArgString(args, "category");
+    const bool replace = args.contains("tags") && !args["tags"].is_null();
+    const std::vector<std::string> tags = StringList(args, "tags"), add = StringList(args, "add_tags"), remove = StringList(args, "remove_tags");
+    if (category.empty() && !replace && add.empty() && remove.empty()) throw std::runtime_error("give category, tags, add_tags or remove_tags");
+    auto client = SignedInClient(e.plugin->Cloud());
+    InBackground(e.id, reply, [client, assetId, category, replace, tags, add, remove]() -> json {
+        json body = json::object();
+        if (!category.empty()) body["category"] = category;
+        if (replace || !add.empty() || !remove.empty())
+        {
+            std::vector<std::string> next = tags;
+            if (!replace)
+            {
+                // add and remove work on the tags it has now
+                auto r = client->Call("GET", "/v1/me/presets", {}, nullptr, samplecloud::Client::Auth::Required);
+                if (!r) throw std::runtime_error("could not read the preset's tags on sample.cloud: " + CloudSession::Describe(r.error()));
+                bool found = false;
+                if (const auto d = r->find("data"); d != r->end() && d->is_array())
+                    for (const auto& p : *d)
+                        if (JStr(p, "id") == assetId && p.contains("tags") && p["tags"].is_array())
+                        {
+                            found = true;
+                            for (const auto& t : p["tags"])
+                                if (t.is_string()) next.push_back(t.get<std::string>());
+                        }
+                        else if (JStr(p, "id") == assetId)
+                            found = true;
+                if (!found) throw std::runtime_error(assetId + " is not one of the user's uploaded presets: only those can be edited (list_my_cloud_presets)");
+            }
+            for (const auto& t : add) next.push_back(t);
+            std::vector<std::string> kept;
+            for (const auto& t : next)
+            {
+                const std::string l = Lower(t);
+                bool drop = false;
+                for (const auto& r : remove) drop = drop || Lower(r) == l;
+                for (const auto& k : kept) drop = drop || Lower(k) == l;
+                if (!drop) kept.push_back(t);
+            }
+            body["tags"] = kept;
+        }
+        int status = 0;
+        auto r = client->Call("PATCH", "/v1/me/presets/" + assetId, {}, body, samplecloud::Client::Auth::Required, {}, &status);
+        if (!r)
+        {
+            const auto& err = r.error();
+            if (err.status == 404)
+            {
+                // a server from before this route answers 404 too: tell the two apart
+                bool mine = false;
+                if (auto l = client->Call("GET", "/v1/me/presets", {}, nullptr, samplecloud::Client::Auth::Required))
+                    if (const auto d = l->find("data"); d != l->end() && d->is_array())
+                        for (const auto& p : *d) mine = mine || JStr(p, "id") == assetId;
+                if (mine) throw std::runtime_error("sample.cloud cannot change presets' tags yet (its server is older than this Chameleon)");
+                throw std::runtime_error(assetId + " is not one of the user's uploaded presets: only those can be edited (list_my_cloud_presets)");
+            }
+            if (err.status == 403)
+                throw std::runtime_error("the user's sign-in cannot edit presets: ask them to open Upload in Chameleon's window and click "
+                                         "\"Sign in again\"");
+            throw std::runtime_error("sample.cloud did not take the change: " + CloudSession::Describe(err));
+        }
+        return json{{"id", assetId}, {"category", JStr(*r, "category")}, {"tags", r->contains("tags") ? (*r)["tags"] : json::array()},
+                    {"page", JStr(*r, "page_url")}};
+    });
+}
+
 void McpHub::ListCloudSynths(Entry& e, const json& args, Reply reply)
 {
     WithProducts(e, reply, [args](Entry& e, Reply reply) {
@@ -2286,7 +2430,9 @@ const char* McpHub::Instructions()
            "set_parameters also takes \"text\" (\"1200 Hz\", \"Saw\") where the synth parses it. Stepped parameters list their options. "
            "The user hears the same synth in the DAW: their project keeps your changes, and snapshot restore takes them back.\n"
            "To start from an existing sound: search_cloud_presets finds presets on sample.cloud for the hosted synth (or any other), "
-           "and load_cloud_preset loads one.";
+           "and load_cloud_preset loads one.\n"
+           "The user's own uploads to sample.cloud: list_my_cloud_presets lists them, and set_cloud_preset_tags sets the category "
+           "and tags of one (load_cloud_preset and render let you hear it first).";
 }
 
 json McpHub::Tools()
@@ -2349,6 +2495,27 @@ json McpHub::Tools()
                          "sample.cloud in Chameleon; a preset whose terms they have not accepted waits for them in Chameleon's window.",
                          R"J({"id": {"type": "string", "description": "a preset id from search_cloud_presets"}})J",
                          json::array({"id"}), false, true));
+    tools.back()["annotations"]["openWorldHint"] = true;
+    tools.push_back(tool("list_my_cloud_presets", "The user's presets on sample.cloud",
+                         "The presets the user uploaded to sample.cloud (from Chameleon's Upload page), newest first: id, title, "
+                         "whether it is published or private, synth, category, tags, page. Also the categories a preset may have. "
+                         "The user must be signed in to sample.cloud in Chameleon.",
+                         R"J({"query": {"type": "string", "description": "words in the title or the synth's name"}})J",
+                         json::array(), true));
+    tools.back()["annotations"]["openWorldHint"] = true;
+    tools.push_back(tool("set_cloud_preset_tags", "Set the category and tags of the user's preset",
+                         "Changes the category or the tags of one of the user's own uploaded presets on sample.cloud (others' presets "
+                         "cannot be changed). tags replaces all of them; add_tags and remove_tags change the ones it has. Tags are "
+                         "short lower-case words or phrases about the sound (\"warm\", \"evolving\", \"analog\", \"lo-fi\"), at most "
+                         "10. The change shows on sample.cloud at once, for published presets to everyone.",
+                         R"J({
+                             "id": {"type": "string", "description": "a preset id from list_my_cloud_presets"},
+                             "category": {"type": "string", "description": "one of the categories list_my_cloud_presets gives, e.g. \"Pads\""},
+                             "tags": {"type": "array", "items": {"type": "string"}, "description": "the new tags, in place of the old ones"},
+                             "add_tags": {"type": "array", "items": {"type": "string"}},
+                             "remove_tags": {"type": "array", "items": {"type": "string"}}
+                         })J",
+                         json::array({"id"}), false, false));
     tools.back()["annotations"]["openWorldHint"] = true;
     tools.push_back(tool("list_parameters", "List synth parameters",
                          "The hosted synth's automatable parameters with their current values: id, name, value, text (as the synth shows "
