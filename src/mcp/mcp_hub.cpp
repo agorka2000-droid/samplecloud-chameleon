@@ -6,6 +6,7 @@
 #include "mcp_server.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
+#include "product_match.h"
 #include "settings.h"
 #include "synth_profile.h"
 
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 
 namespace scc
 {
@@ -384,6 +386,9 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         Entry* e = Find(args, error);
         if (!e) return reply(mcp::ToolError(error));
         if (name == "load_synth") return reply(Ok(LoadSynth(*e, args)));
+        if (name == "list_cloud_synths") return ListCloudSynths(*e, args, reply);
+        if (name == "search_cloud_presets") return SearchCloudPresets(*e, args, reply);
+        if (name == "load_cloud_preset") return LoadCloudPreset(*e, args, reply);
         if (!e->plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded in instance " + std::to_string(e->id) + ": load_synth first"));
         if (name == "list_parameters") return reply(Ok(ListParameters(*e, args)));
         if (name == "set_parameters") return SetParameters(*e, args, reply);
@@ -794,8 +799,10 @@ json McpHub::ListAssets(Entry& e, const json& args)
 {
     ChameleonPlugin& p = *e.plugin;
     ProfiledState s = Profiled(p);
-    if (!s.profile) throw std::runtime_error("Chameleon has no profile for " + p.m_hosted->Desc().name);
     const std::string kind = ArgString(args, "kind");
+    if (!s.profile)
+        throw std::runtime_error("Chameleon has no profile for " + p.m_hosted->Desc().name + ", so it does not know its assets" +
+                                 (kind == "presets" ? "; presets on sample.cloud: search_cloud_presets" : ""));
     if (kind.empty())
     {
         json r = scc::DescribeAssets(*s.profile, *s.doc);
@@ -1894,6 +1901,378 @@ json McpHub::CompareRenders(const json& args)
     return out;
 }
 
+// ---------------------------------------------------------------------------- sample.cloud
+
+namespace
+{
+std::string JStr(const json& j, const char* k)
+{
+    const auto it = j.find(k);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+/// The sample.cloud product of a synth, or null.
+const PluginProduct* ProductOfSynth(const std::vector<PluginProduct>& products, const host::PluginDesc& d)
+{
+    for (const auto& p : products)
+        if (PluginIsProduct(d, p)) return &p;
+    return nullptr;
+}
+
+/// A preset of the search as the model sees it.
+json CloudPresetJson(const samplecloud::Asset& a, const std::set<std::string>& installedSlugs)
+{
+    json j = {{"id", a.id}, {"title", a.title}};
+    const json preset = a.raw.contains("preset") && a.raw["preset"].is_object() ? a.raw["preset"] : json::object();
+    if (const auto pl = preset.find("plugin"); pl != preset.end() && pl->is_object())
+    {
+        const std::string slug = JStr(*pl, "slug");
+        j["synth"] = {{"slug", slug}, {"name", JStr(*pl, "name")}, {"installed", installedSlugs.count(slug) > 0}};
+    }
+    if (const std::string c = JStr(preset, "category"); !c.empty()) j["category"] = c;
+    std::string author = JStr(preset, "author");
+    if (author.empty()) author = a.author;
+    if (!author.empty()) j["author"] = author;
+    if (!a.tags.empty()) j["tags"] = a.tags;
+    if (!a.description.empty()) j["description"] = a.description.size() > 300 ? a.description.substr(0, 300) + "..." : a.description;
+    if (a.license) j["license"] = a.license->title.empty() ? a.license->slug : a.license->title;
+    j["page"] = CloudSession::AssetPageUrl(a.id);
+    return j;
+}
+
+/// A result a worker thread leaves for the main thread.
+struct Pending
+{
+    std::mutex mutex;
+    bool done = false;
+    json value;
+    std::string error;
+};
+} // namespace
+
+void McpHub::InBackground(uint32_t instance, Reply reply, std::function<json()> work, int timeoutMs)
+{
+    auto pending = std::make_shared<Pending>();
+    std::thread([pending, work = std::move(work)] {
+        json value;
+        std::string error;
+        try
+        {
+            value = work();
+        }
+        catch (const std::exception& ex)
+        {
+            error = ex.what();
+        }
+        std::lock_guard<std::mutex> lock(pending->mutex);
+        pending->value = std::move(value);
+        pending->error = std::move(error);
+        pending->done = true;
+    }).detach();
+    Op op;
+    op.instance = instance;
+    op.deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    op.reply = reply;
+    op.step = [pending, reply](bool timedOut) {
+        std::lock_guard<std::mutex> lock(pending->mutex);
+        if (!pending->done)
+        {
+            if (timedOut) reply(mcp::ToolError("sample.cloud did not answer in time; try again"));
+            return timedOut;
+        }
+        if (!pending->error.empty()) reply(mcp::ToolError(pending->error));
+        else reply(Ok(pending->value));
+        return true;
+    };
+    m_ops.push_back(std::move(op));
+}
+
+void McpHub::WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then)
+{
+    CloudSession& cloud = e.plugin->Cloud();
+    bool loaded = false, loading = false;
+    cloud.Read([&](const CloudSession::View& v) {
+        loaded = v.productsLoaded;
+        loading = v.productsLoading;
+    });
+    if (loaded) return then(e, reply);
+    if (!loading) cloud.LoadProducts();
+    const uint32_t id = e.id;
+    Op op;
+    op.instance = id;
+    op.deadline = Clock::now() + std::chrono::seconds(30);
+    op.reply = reply;
+    op.step = [this, id, reply, then](bool timedOut) {
+        Entry* e = ById(id);
+        if (!e) return true;
+        bool loaded = false, loading = false;
+        std::string error;
+        e->plugin->Cloud().Read([&](const CloudSession::View& v) {
+            loaded = v.productsLoaded;
+            loading = v.productsLoading;
+            error = v.productsError;
+        });
+        if (loaded)
+        {
+            then(*e, reply);
+            return true;
+        }
+        if (!loading || timedOut)
+        {
+            reply(mcp::ToolError("could not get the list of synths from sample.cloud: " + (error.empty() ? std::string("no answer") : error)));
+            return true;
+        }
+        return false;
+    };
+    m_ops.push_back(std::move(op));
+}
+
+void McpHub::ListCloudSynths(Entry& e, const json& args, Reply reply)
+{
+    WithProducts(e, reply, [args](Entry& e, Reply reply) {
+        std::vector<PluginProduct> products;
+        e.plugin->Cloud().Read([&](const CloudSession::View& v) { products = v.products; });
+        const auto installed = MatchInstalled(products, PluginRegistry::Instance().Plugins(false));
+        const std::string query = ArgString(args, "query");
+        const bool installedOnly = args.value("installed_only", false);
+        json out = json::array();
+        for (const auto& p : products)
+        {
+            const auto inst = std::find_if(installed.begin(), installed.end(), [&](const InstalledProduct& i) { return i.product.slug == p.slug; });
+            if (installedOnly && inst == installed.end()) continue;
+            if (!query.empty() && !Matches(p.name + " " + p.vendor + " " + p.slug, query)) continue;
+            json s = {{"slug", p.slug}, {"name", p.name}, {"vendor", p.vendor}, {"installed", inst != installed.end()}};
+            if (p.presetCount >= 0) s["presets"] = p.presetCount;
+            if (inst != installed.end())
+            {
+                json formats = json::array();
+                for (const auto& d : inst->plugins) formats.push_back(host::FormatName(d.format));
+                s["installed_formats"] = formats;
+            }
+            out.push_back(s);
+        }
+        json result = {{"synths", out}};
+        if (e.plugin->m_hosted)
+        {
+            const PluginProduct* hosted = ProductOfSynth(products, e.plugin->m_hosted->Desc());
+            result["current_synth"] = hosted ? json(hosted->slug) : json(nullptr);
+        }
+        result["note"] = "search_cloud_presets takes a slug as synth; load_cloud_preset loads an installed synth for its preset";
+        reply(Ok(result));
+    });
+}
+
+void McpHub::SearchCloudPresets(Entry& e, const json& args, Reply reply)
+{
+    WithProducts(e, reply, [this, args](Entry& e, Reply reply) {
+        std::vector<PluginProduct> products;
+        e.plugin->Cloud().Read([&](const CloudSession::View& v) { products = v.products; });
+        const auto installed = MatchInstalled(products, PluginRegistry::Instance().Plugins(false));
+        std::set<std::string> installedSlugs;
+        for (const auto& i : installed) installedSlugs.insert(i.product.slug);
+
+        // which synths: the hosted one by default
+        std::string synth = Lower(ArgString(args, "synth"));
+        std::vector<std::string> slugs;
+        std::string searched;
+        if (synth.empty() || synth == "current")
+        {
+            if (!e.plugin->m_hosted)
+            {
+                if (synth == "current") throw std::runtime_error("no synth is loaded: give synth (a slug from list_cloud_synths, \"installed\" or \"all\")");
+                synth = "installed";
+            }
+            else
+            {
+                const PluginProduct* p = ProductOfSynth(products, e.plugin->m_hosted->Desc());
+                if (!p)
+                    throw std::runtime_error(e.plugin->m_hosted->Desc().name + " has no presets on sample.cloud; list_cloud_synths lists the synths that do");
+                slugs.push_back(p->slug);
+                searched = p->name;
+            }
+        }
+        if (synth == "installed")
+        {
+            for (const auto& s : installedSlugs) slugs.push_back(s);
+            if (slugs.empty()) throw std::runtime_error("none of the synths on sample.cloud is installed here; synth \"all\" searches them all");
+            searched = "the installed synths";
+        }
+        else if (synth == "all")
+            searched = "every synth";
+        else if (slugs.empty())
+        {
+            const PluginProduct* found = nullptr;
+            for (const auto& p : products)
+                if (Lower(p.slug) == synth || NormalizeName(p.name) == NormalizeName(synth)) found = &p;
+            if (!found)
+                for (const auto& p : products)
+                    if (Matches(p.name + " " + p.slug, synth)) found = &p;
+            if (!found) throw std::runtime_error("sample.cloud has no synth \"" + ArgString(args, "synth") + "\"; list_cloud_synths lists them");
+            slugs.push_back(found->slug);
+            searched = found->name;
+        }
+
+        samplecloud::AssetQuery q;
+        q.q = ArgString(args, "query");
+        q.kind = "preset";
+        if (!slugs.empty())
+        {
+            std::string joined;
+            for (const auto& s : slugs) joined += (joined.empty() ? "" : ",") + s;
+            q.extra.push_back({"plugin", joined});
+        }
+        const std::string category = ArgString(args, "category");
+        if (!category.empty()) q.extra.push_back({"preset_category", category});
+        q.sort = q.q.empty() ? "title" : "";
+        q.limit = std::clamp(ArgInt(args, "limit", 20), 1, 60);
+        q.cursor = ArgString(args, "cursor");
+        q.includeFacets = category.empty() && q.cursor.empty();
+        auto client = e.plugin->Cloud().Client();
+        InBackground(e.id, reply, [client, q, searched, installedSlugs]() -> json {
+            auto r = client->SearchAssets(q);
+            if (!r) throw std::runtime_error("the search on sample.cloud failed: " + CloudSession::Describe(r.error()));
+            json presets = json::array();
+            for (const auto& a : r->items) presets.push_back(CloudPresetJson(a, installedSlugs));
+            json out = {{"searched", searched}, {"presets", presets}};
+            if (r->total) out["total"] = *r->total;
+            if (r->hasMore && !r->nextCursor.empty()) out["next_cursor"] = r->nextCursor;
+            if (const auto f = r->facets.find("preset_category"); f != r->facets.end() && !f->second.empty()) out["categories"] = f->second;
+            out["note"] = "load_cloud_preset with an id puts the preset into the user's sample.cloud library and loads it here";
+            return out;
+        });
+    });
+}
+
+void McpHub::LoadCloudPreset(Entry& e, const json& args, Reply reply)
+{
+    const std::string assetId = ArgString(args, "id");
+    if (assetId.empty()) throw std::runtime_error("give id: a preset id from search_cloud_presets");
+    WithProducts(e, reply, [this, assetId](Entry& e, Reply reply) {
+        CloudSession& cloud = e.plugin->Cloud();
+        CloudSession::Account account = CloudSession::Account::Checking;
+        bool installing = false;
+        cloud.Read([&](const CloudSession::View& v) {
+            account = v.account;
+            installing = v.installing;
+        });
+        if (account == CloudSession::Account::SignedOut || account == CloudSession::Account::SigningIn)
+            throw std::runtime_error("the user is not signed in to sample.cloud: ask them to sign in in Chameleon's window (Settings > Account), "
+                                     "since getting a preset adds it to their library");
+        if (installing) throw std::runtime_error("Chameleon is getting another preset now; try again when it is done");
+
+        // the preset's synth and title first, then the same download as a click in the editor
+        auto client = cloud.Client();
+        auto pending = std::make_shared<Pending>();
+        std::thread([pending, client, assetId] {
+            json value;
+            std::string error;
+            auto r = client->GetAsset(assetId);
+            if (!r) error = "sample.cloud has no preset " + assetId + ": " + CloudSession::Describe(r.error());
+            else if (r->kind != "preset") error = assetId + " is a " + r->kind + ", not a preset";
+            else
+            {
+                const json preset = r->raw.contains("preset") && r->raw["preset"].is_object() ? r->raw["preset"] : json::object();
+                const json plugin = preset.contains("plugin") && preset["plugin"].is_object() ? preset["plugin"] : json::object();
+                value = {{"title", r->title}, {"slug", JStr(plugin, "slug")}, {"synth", JStr(plugin, "name")}};
+            }
+            std::lock_guard<std::mutex> lock(pending->mutex);
+            pending->value = std::move(value);
+            pending->error = std::move(error);
+            pending->done = true;
+        }).detach();
+
+        const uint32_t id = e.id;
+        const std::string before = e.plugin->m_preset.assetId;
+        bool started = false, finished = false;
+        Clock::time_point finishedAt{};
+        json asset;
+        Op op;
+        op.instance = id;
+        op.deadline = Clock::now() + std::chrono::minutes(3);
+        op.reply = reply;
+        op.step = [this, id, assetId, before, pending, started, finished, finishedAt, asset, reply](bool timedOut) mutable {
+            Entry* e = ById(id);
+            if (!e) return true;
+            ChameleonPlugin& p = *e->plugin;
+            if (!started)
+            {
+                std::lock_guard<std::mutex> lock(pending->mutex);
+                if (!pending->done)
+                {
+                    if (timedOut) reply(mcp::ToolError("sample.cloud did not answer in time; try again"));
+                    return timedOut;
+                }
+                if (!pending->error.empty())
+                {
+                    reply(mcp::ToolError(pending->error));
+                    return true;
+                }
+                asset = pending->value;
+                std::vector<PluginProduct> products;
+                p.Cloud().Read([&](const CloudSession::View& v) { products = v.products; });
+                const std::string slug = asset.value("slug", "");
+                const auto product = std::find_if(products.begin(), products.end(), [&](const PluginProduct& x) { return x.slug == slug; });
+                if (product != products.end() && MatchInstalled({*product}, PluginRegistry::Instance().Plugins(false)).empty())
+                {
+                    reply(mcp::ToolError(product->name + " is not installed on this computer, so its preset cannot load"));
+                    return true;
+                }
+                p.Cloud().GetPreset(assetId, asset.value("title", ""), slug);
+                started = true;
+                return false;
+            }
+            bool installing = false, failed = false, terms = false, signIn = false;
+            std::string message, termsUrl;
+            p.Cloud().Read([&](const CloudSession::View& v) {
+                installing = v.installing;
+                failed = v.installFailed;
+                terms = v.termsNeeded && v.termsAssetId == assetId;
+                signIn = v.installNeedsSignIn;
+                message = v.installMessage;
+                termsUrl = v.termsUrl;
+            });
+            if (terms)
+            {
+                reply(mcp::ToolError("this preset needs the user to accept sample.cloud's terms (" + termsUrl +
+                                     "): ask them to accept in Chameleon's window, where the question is shown; it loads after that"));
+                return true;
+            }
+            if (failed)
+            {
+                reply(mcp::ToolError((message.empty() ? std::string("the download failed") : message) +
+                                     (signIn ? " (ask the user to sign in to sample.cloud in Chameleon's window)" : "")));
+                return true;
+            }
+            if (p.m_preset.assetId == assetId && (before != assetId || !installing))
+            {
+                json out = {{"loaded", asset.value("title", "")}, {"id", assetId}, {"page", CloudSession::AssetPageUrl(assetId)}};
+                if (p.m_hosted) out["synth"] = SynthJson(p.m_hosted->Desc());
+                out["note"] = "the user hears it in the DAW now; snapshot save before changing it";
+                reply(Ok(out));
+                return true;
+            }
+            if (installing)
+            {
+                if (timedOut) reply(mcp::ToolError("the download is taking long; it goes on, see get_status for the preset applied"));
+                return timedOut;
+            }
+            // downloaded: the plugin applies it on its main thread; it says why when it cannot
+            if (!finished)
+            {
+                finished = true;
+                finishedAt = Clock::now();
+            }
+            if (Clock::now() - finishedAt > std::chrono::seconds(10) || timedOut)
+            {
+                reply(mcp::ToolError("the preset was downloaded but did not load" + (p.StatusText().empty() ? std::string() : ": " + p.StatusText())));
+                return true;
+            }
+            return false;
+        };
+        m_ops.push_back(std::move(op));
+    });
+}
+
 // ---------------------------------------------------------------------------- tool list
 
 const char* McpHub::Instructions()
@@ -1905,7 +2284,9 @@ const char* McpHub::Instructions()
            "Change a few parameters at a time and render after each step, so you learn what each one does on this synth. "
            "Values are the synth's own: VST3 values are normalized 0..1, CLAP values are in each parameter's min..max; "
            "set_parameters also takes \"text\" (\"1200 Hz\", \"Saw\") where the synth parses it. Stepped parameters list their options. "
-           "The user hears the same synth in the DAW: their project keeps your changes, and snapshot restore takes them back.";
+           "The user hears the same synth in the DAW: their project keeps your changes, and snapshot restore takes them back.\n"
+           "To start from an existing sound: search_cloud_presets finds presets on sample.cloud for the hosted synth (or any other), "
+           "and load_cloud_preset loads one.";
 }
 
 json McpHub::Tools()
@@ -1938,6 +2319,37 @@ json McpHub::Tools()
                              "format": {"type": "string", "enum": ["clap", "vst3"], "description": "when both are installed; default CLAP"}
                          })J",
                          json::array(), false, true));
+    tools.push_back(tool("list_cloud_synths", "Synths with presets on sample.cloud",
+                         "The synths sample.cloud has presets for, with how many and whether each is installed here (and as CLAP "
+                         "or VST3), and which of them the instance hosts now.",
+                         R"J({
+                             "query": {"type": "string", "description": "words that must be in the name or vendor"},
+                             "installed_only": {"type": "boolean"}
+                         })J",
+                         json::array(), true));
+    tools.back()["annotations"]["openWorldHint"] = true;
+    tools.push_back(tool("search_cloud_presets", "Search presets on sample.cloud",
+                         "Searches the presets on sample.cloud, the same catalog as Chameleon's Presets page: by default for the "
+                         "hosted synth. Each result has an id for load_cloud_preset, its synth (and whether it is installed), "
+                         "category, author, tags and its page. Without category the reply counts the presets per category; page "
+                         "on with next_cursor.",
+                         R"J({
+                             "query": {"type": "string", "description": "words in the title, tags or description; leave out to list them all"},
+                             "synth": {"type": "string", "description": "\"current\" (default: the hosted synth), \"installed\" (every installed synth with presets there), \"all\", or a slug or name from list_cloud_synths"},
+                             "category": {"type": "string", "description": "e.g. \"Bass\", \"Leads\", \"Pads\""},
+                             "limit": {"type": "integer", "minimum": 1, "maximum": 60, "description": "default 20"},
+                             "cursor": {"type": "string", "description": "next_cursor of the previous page"}
+                         })J",
+                         json::array(), true));
+    tools.back()["annotations"]["openWorldHint"] = true;
+    tools.push_back(tool("load_cloud_preset", "Load a preset from sample.cloud",
+                         "Gets a preset from sample.cloud as a click on the Presets page does: it is added to the user's "
+                         "sample.cloud library, downloaded and applied, loading its synth first when the instance hosts another "
+                         "one (the current sound is gone: snapshot save first if it matters). The user must be signed in to "
+                         "sample.cloud in Chameleon; a preset whose terms they have not accepted waits for them in Chameleon's window.",
+                         R"J({"id": {"type": "string", "description": "a preset id from search_cloud_presets"}})J",
+                         json::array({"id"}), false, true));
+    tools.back()["annotations"]["openWorldHint"] = true;
     tools.push_back(tool("list_parameters", "List synth parameters",
                          "The hosted synth's automatable parameters with their current values: id, name, value, text (as the synth shows "
                          "it), min, max, default; stepped ones (waveforms, modes) list their options. Synths have hundreds: filter with "

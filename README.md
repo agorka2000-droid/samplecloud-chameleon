@@ -132,6 +132,9 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | --- | --- |
 | `get_status` | instances, the synth each hosts, its preset, parameter count, snapshots |
 | `list_synths`, `load_synth` | installed synths; load one into an instance |
+| `list_cloud_synths` | the synths sample.cloud has presets for: how many, whether each is installed here (CLAP, VST3), which one the instance hosts |
+| `search_cloud_presets` | the preset search of the Presets page: for the hosted synth by default, or the installed ones, all, or one by slug or name; `query`, `category`, paged with `cursor`; ids, synth, category, author, tags, license, page, and counts per category |
+| `load_cloud_preset` | gets a preset by id as a click on the Presets page does (into the user's library, downloaded, applied), loading its synth first when another is hosted; needs the user signed in, and terms they have not accepted wait for them in the window |
 | `list_parameters` | the synth's parameters with values and display text, filtered by `query`, `changed_only`, paged |
 | `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |
 | `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound, reset before each render, and returns a `render_id`, an analysis, a spectrogram and a spectrum (PNG), and the WAV (a path and an MCP resource). For this render only, the synth keeping its sound: a snapshot, a library preset (`preset`), assets, `bypass` groups from the profile (effects, one effect, an oscillator, Vital's random phase), `state_values`, parameter `overrides`, a `fresh_instance`; `compare_to` an earlier render |

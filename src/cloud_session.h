@@ -229,6 +229,10 @@ public:
     std::optional<PresetFile> TakeLoad();
 
     static std::string AssetPageUrl(const std::string& assetId);
+    /// The shared client, for one-off calls outside the editor (MCP). Its calls block.
+    std::shared_ptr<samplecloud::Client> Client() const { return m_client; }
+    /// An error worded as the editor shows it.
+    static std::string Describe(const samplecloud::Error& e);
     /// Where Chameleon keeps its own files (plugin list, caches).
     static std::string DataFolder();
 

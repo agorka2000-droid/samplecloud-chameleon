@@ -889,6 +889,8 @@ void CloudSession::RunUpload(const PresetUpload& u)
     fail("sample.cloud is taking long: the preset will show up in your account when it is ready", false);
 }
 
+std::string CloudSession::Describe(const sc::Error& e) { return Friendly(e); }
+
 std::optional<CloudSession::PresetFile> CloudSession::TakeLoad()
 {
     std::lock_guard<std::mutex> lock(m_mutex);

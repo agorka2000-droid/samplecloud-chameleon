@@ -137,6 +137,15 @@ private:
     nlohmann::json SetStateValues(Entry& e, const nlohmann::json& args);
     nlohmann::json ExportState(Entry& e, const nlohmann::json& args);
     nlohmann::json ImportState(Entry& e, const nlohmann::json& args);
+    // sample.cloud: its catalog of synths with presets, the preset search, getting a preset
+    void ListCloudSynths(Entry& e, const nlohmann::json& args, Reply reply);
+    void SearchCloudPresets(Entry& e, const nlohmann::json& args, Reply reply);
+    void LoadCloudPreset(Entry& e, const nlohmann::json& args, Reply reply);
+    /// Runs then() once the instance has the list of sample.cloud's synths (loading it if needed).
+    void WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
+    /// Runs work on a worker thread (it may block on the network) and replies with its result
+    /// as tool content; a thrown error becomes the tool's error.
+    void InBackground(uint32_t instance, Reply reply, std::function<nlohmann::json()> work, int timeoutMs = 60000);
 
     /// Waits until the audio thread played the instance's queued parameter values (or they were
     /// flushed), then runs then(). timeoutMs: then() runs anyway, with timedOut = true.
