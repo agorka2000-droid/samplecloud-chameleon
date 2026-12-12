@@ -318,7 +318,7 @@ void EditorUi::TrackRetry(RetryWait& w, bool failed, bool busy)
     w.failed = failed;
 }
 
-bool EditorUi::RetryButton(const char* id, RetryWait& w)
+bool EditorUi::RetryButton(const char* id, RetryWait& w, bool small)
 {
     const int waitS = std::min(30, 5 << std::min(std::max(w.failures - 1, 0), 3));
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - w.since).count();
@@ -329,7 +329,7 @@ bool EditorUi::RetryButton(const char* id, RetryWait& w)
     else
         std::snprintf(label, sizeof label, "Retry###retry%s", id);
     ImGui::BeginDisabled(left > 0);
-    const bool clicked = ImGui::SmallButton(label) && left <= 0;
+    const bool clicked = (small ? ImGui::SmallButton(label) : ImGui::Button(label)) && left <= 0;
     ImGui::EndDisabled();
     if (clicked)
     {
@@ -337,6 +337,48 @@ bool EditorUi::RetryButton(const char* id, RetryWait& w)
         w.pending = true;
         w.since = std::chrono::steady_clock::now();
     }
+    return clicked;
+}
+
+bool EditorUi::ErrorNotice(const char* id, const char* title, const std::string& message, RetryWait* retry)
+{
+    const float s = m_scale;
+    const float pad = 12.0f * s, bar = 3.0f * s;
+    const float width = std::min(ImGui::GetContentRegionAvail().x, 620.0f * s);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+
+    // the content first, on top; the panel behind it once its height is known
+    dl->ChannelsSplit(2);
+    dl->ChannelsSetCurrent(1);
+    ImGui::PushID(id);
+    ImGui::SetCursorScreenPos(ImVec2(p0.x + bar + pad, p0.y + pad));
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - bar - 2 * pad);
+    ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().error));
+    ImGui::TextUnformatted(title);
+    ImGui::PopStyleColor();
+    ImGui::TextWrapped("%s", message.c_str());
+    ImGui::PopTextWrapPos();
+    bool clicked = false;
+    if (retry)
+    {
+        ImGui::Dummy(ImVec2(0, 2.0f * s));
+        clicked = RetryButton(id, *retry, false);
+    }
+    ImGui::EndGroup();
+    ImGui::PopID();
+    const ImVec2 p1(p0.x + width, ImGui::GetItemRectMax().y + pad);
+
+    dl->ChannelsSetCurrent(0);
+    const float r = 6.0f * s;
+    dl->AddRectFilled(p0, p1, Col(Th().error, 0.10f), r);
+    dl->AddRect(p0, p1, Col(Th().error, 0.35f), r);
+    dl->AddRectFilled(p0, ImVec2(p0.x + bar, p1.y), Col(Th().error), r, ImDrawFlags_RoundCornersLeft);
+    dl->ChannelsMerge();
+
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
+    ImGui::Dummy(ImVec2(width, ImGui::GetStyle().ItemSpacing.y));
     return clicked;
 }
 
@@ -1290,8 +1332,9 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
         ImGui::TextDisabled("Loading...");
     else if (!v.uploadConfigError.empty())
     {
-        ImGui::TextColored(ColV(Th().error), "%s", v.uploadConfigError.c_str());
-        if (v.uploadConfigRetryable && RetryButton("uploadConfig", m_uploadConfigRetry)) m_plugin.Cloud().LoadUploadConfig();
+        if (ErrorNotice("uploadConfig", "Could not open the upload form", v.uploadConfigError,
+                        v.uploadConfigRetryable ? &m_uploadConfigRetry : nullptr))
+            m_plugin.Cloud().LoadUploadConfig();
     }
     else if (v.uploadConfigLoaded)
     {
@@ -1321,8 +1364,9 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
             ImGui::TextColored(ColV(Th().error), "%s", m_plugin.UploadPrepareError().c_str());
         if (!v.uploadError.empty())
         {
-            ImGui::TextColored(ColV(Th().error), "%s", v.uploadError.c_str());
-            if (v.uploadRetryable && RetryButton("upload", m_uploadRetry)) m_plugin.Cloud().RetryUpload();
+            ImGui::Spacing();
+            if (ErrorNotice("upload", "The upload did not go through", v.uploadError, v.uploadRetryable ? &m_uploadRetry : nullptr))
+                m_plugin.Cloud().RetryUpload();
             if (v.uploadNeedsSignIn && AccentButton("Sign in again")) m_plugin.Cloud().SignInForUploads();
         }
     }

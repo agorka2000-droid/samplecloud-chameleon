@@ -109,7 +109,10 @@ private:
     /// Every frame: failed = a retryable error is on screen, busy = the request is running.
     static void TrackRetry(RetryWait& w, bool failed, bool busy);
     /// "Retry in N s" (disabled) while waiting, then "Retry"; true when clicked.
-    bool RetryButton(const char* id, RetryWait& w);
+    bool RetryButton(const char* id, RetryWait& w, bool small = true);
+    /// A failure in a tinted panel: a title, the message and, with retry, a Retry button.
+    /// True when Retry was clicked.
+    bool ErrorNotice(const char* id, const char* title, const std::string& message, RetryWait* retry);
 
     ChameleonPlugin& m_plugin;
     void* m_nativeWindow;

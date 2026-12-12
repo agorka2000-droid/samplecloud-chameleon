@@ -102,7 +102,9 @@ bool Retryable(const sc::Error& e)
     case sc::Error::Kind::Network:
     case sc::Error::Kind::Parse: // a proxy's HTML error page instead of JSON
     case sc::Error::Kind::Checksum: return true;
-    case sc::Error::Kind::Api: return e.status == 0 || e.status == 408 || e.status == 429 || e.status >= 500;
+    // a token refresh that met a server error is an OAuth error with the same status
+    case sc::Error::Kind::Api:
+    case sc::Error::Kind::OAuth: return e.status == 0 || e.status == 408 || e.status == 429 || e.status >= 500;
     default: return false;
     }
 }
