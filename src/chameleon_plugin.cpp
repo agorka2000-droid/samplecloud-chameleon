@@ -529,7 +529,9 @@ void ChameleonPlugin::EmitEdits(const host::EditSink& edits, const clap_output_e
             }
             else if (e.kind == host::ParamEdit::End)
                 closeGesture(e.id);
-            if (e.kind != host::ParamEdit::End && e.id != m_lastTouched && m_touched.Push(e.id)) m_lastTouched = e.id;
+            // Only a gesture is a touch: a value alone is the synth moving its own parameters
+            // (a preset or state it loads, its modulation), which would fill every slot.
+            if (e.kind == host::ParamEdit::Begin && e.id != m_lastTouched && m_touched.Push(e.id)) m_lastTouched = e.id;
             continue;
         }
         if (!out) continue;
