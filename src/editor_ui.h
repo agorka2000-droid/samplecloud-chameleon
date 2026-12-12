@@ -35,6 +35,9 @@ public:
     /// A preset file dropped onto the window (UTF-8).
     void OnFileDropped(const std::string& utf8Path);
     bool TakeTextureDirty() { return false; }
+    /// A popup (the synth menu, a dialog) is open. Over the synth's own editor, where only the bar
+    /// is ours, the window then takes the whole area so that the popup fits.
+    bool WantsOverlay() const { return m_wantsOverlay; }
 
 private:
     enum class Page
@@ -140,6 +143,7 @@ private:
     bool m_synthLoading = false; ///< LoadSynth queued a load that has not run yet
     std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched
     std::string m_devLoad;          ///< SCC_EDITOR_LOAD: part of a synth's name (lowercase), loaded once found
+    bool m_wantsOverlay = false;
     bool m_devOpenMenu = false;     ///< SCC_EDITOR_MENU: the synth menu opens on the first frame
     std::string m_category;      ///< empty = any
     CloudSession::SearchFilters m_searched;

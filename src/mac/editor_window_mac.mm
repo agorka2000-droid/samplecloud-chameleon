@@ -289,7 +289,9 @@ public:
         if (!m_root) return;
         const NSSize size = m_root.bounds.size;
         auto* hosted = m_plugin.Hosted();
-        const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && hosted && hosted->EditorOpen();
+        // a popup open over the synth's editor takes the whole area until it closes
+        m_overlay = m_ui && m_ui->WantsOverlay();
+        const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && hosted && hosted->EditorOpen() && !m_overlay;
         const CGFloat bar = std::min(size.height, CGFloat(m_plugin.BarHeight()));
         if (pluginView)
         {
@@ -410,6 +412,7 @@ public:
             }
         }
         m_inFrame = false;
+        if (m_ui->WantsOverlay() != m_overlay) Layout();
     }
 
 private:
@@ -564,6 +567,7 @@ private:
     float m_density = 1.0f;
     bool m_fontsDirty = false;
     bool m_inFrame = false;
+    bool m_overlay = false; ///< the view covers the synth's editor while a popup is open
     bool m_cursorSet = false;
     int m_frames = 0;
     double m_time = 0.0;

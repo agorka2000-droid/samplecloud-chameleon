@@ -286,7 +286,10 @@ void EditorUi::Frame()
         m_devLoad.clear();
     }
     DrawBar(v, barH);
-    if (io.DisplaySize.y > barH + 4.0f) // not the Plugin view, where only the bar is ours
+    // Over the synth's editor only the bar is ours; a popup there makes the window tall for a
+    // while, and the page under it stays empty.
+    const bool overSynth = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && m_plugin.Hosted() && m_plugin.Hosted()->EditorOpen();
+    if (!overSynth && io.DisplaySize.y > barH + 4.0f)
     {
         if (m_page == Page::Settings)
             DrawSettings(v);
@@ -298,6 +301,7 @@ void EditorUi::Frame()
     DrawTerms(v);
     UpdateSearch(v);
     AutoGet(v);
+    m_wantsOverlay = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::End();
 }
 

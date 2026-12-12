@@ -130,7 +130,9 @@ public:
         GetClientRect(m_root, &rc);
         const int w = rc.right - rc.left, h = rc.bottom - rc.top;
         auto* hosted = m_plugin.Hosted();
-        const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && hosted && hosted->EditorOpen();
+        // a popup open over the synth's editor takes the whole area until it closes
+        m_overlay = m_ui && m_ui->WantsOverlay();
+        const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && hosted && hosted->EditorOpen() && !m_overlay;
         const int bar = std::min(h, int(m_plugin.BarHeight()));
         if (pluginView)
         {
@@ -340,6 +342,7 @@ private:
             m_ui->RunDeferredActions();
         }
         m_inFrame = false;
+        if (m_ui->WantsOverlay() != m_overlay) Layout();
     }
 
     /// Development aid: SCC_EDITOR_SCREENSHOT=file.bmp saves a frame from the back buffer (the 90th,
@@ -522,6 +525,7 @@ private:
     float m_scale;
     bool m_fontsDirty = false;
     bool m_inFrame = false;
+    bool m_overlay = false; ///< the window covers the synth's editor while a popup is open
     int m_frames = 0;
     bool m_classRegistered = false;
 
