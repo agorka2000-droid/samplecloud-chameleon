@@ -301,10 +301,11 @@ void EditorUi::Frame()
             }
         m_devLoad.clear();
     }
-    DrawBar(v, barH);
     // Over the synth's editor only the bar is ours; a popup there makes the window tall for a
     // while, and the page under it stays empty.
     const bool overSynth = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && m_plugin.Hosted() && m_plugin.Hosted()->EditorOpen();
+    m_barOnly = overSynth;
+    DrawBar(v, barH);
     if (!overSynth && io.DisplaySize.y > barH + 4.0f)
     {
         if (m_page == Page::Settings)
@@ -472,6 +473,11 @@ void EditorUi::StepPreset(const CloudSession::View& v, int dir)
 // Top bar
 // =====================================================================================
 
+bool EditorUi::TipHovered(int hoveredFlags) const
+{
+    return !m_barOnly && ImGui::IsItemHovered(hoveredFlags);
+}
+
 void EditorUi::DrawBar(const CloudSession::View& v, float height)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -523,9 +529,9 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     else ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().text));
     if (ImGui::Button((Ellipsize(pluginLabel, pluginMax) + "##plugin").c_str())) ImGui::OpenPopup("##pluginMenu");
     ImGui::PopStyleColor();
-    if (!m_plugin.MissingReason().empty() && ImGui::IsItemHovered())
+    if (!m_plugin.MissingReason().empty() && TipHovered())
         ImGui::SetTooltip("%s: %s", m_plugin.Missing().name.c_str(), m_plugin.MissingReason().c_str());
-    else if (ImGui::IsItemHovered())
+    else if (TipHovered())
         ImGui::SetTooltip("Load a synth on its own, without a preset. Then its presets on sample.cloud are listed.");
     if (m_devOpenMenu)
     {
@@ -538,10 +544,10 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     // the preset: arrows and its title (or the last status)
     ImGui::SetCursorPosY(y);
     bool stepPrev = ImGui::ArrowButton("##prev", ImGuiDir_Left);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous preset in the list");
+    if (TipHovered()) ImGui::SetTooltip("Previous preset in the list");
     ImGui::SameLine(0, 2.0f * s);
     bool stepNext = ImGui::ArrowButton("##next", ImGuiDir_Right);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Next preset in the list");
+    if (TipHovered()) ImGui::SetTooltip("Next preset in the list");
     if (stepPrev || stepNext) StepPreset(v, stepNext ? 1 : -1);
     ImGui::SameLine();
     if (const float avail = leftEnd - ImGui::GetCursorPosX(); avail >= 24.0f * s)
@@ -569,7 +575,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         ImGui::AlignTextToFramePadding();
         const std::string shown = Ellipsize(text, avail);
         ImGui::TextColored(ColV(color), "%s", shown.c_str());
-        if (ImGui::IsItemHovered())
+        if (TipHovered())
         {
             if (!m_plugin.StatusText().empty()) ImGui::SetTooltip("%s", m_plugin.StatusText().c_str());
             else if (shown != text) ImGui::SetTooltip("%s", text.c_str());
@@ -586,7 +592,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::BeginDisabled(!m_plugin.Hosted());
     if (ToggleButton("Upload", !pluginView && m_page == Page::Upload, ImVec2(uw, 0))) OpenUpload();
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    if (TipHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(m_plugin.Hosted() ? "Upload the synth's current sound to your sample.cloud profile" : "Load a synth first");
     ImGui::SameLine(0, 8.0f * s);
     if (ToggleButton("Presets", !pluginView && m_page == Page::Browser, ImVec2(bw, 0)))
@@ -598,7 +604,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     ImGui::BeginDisabled(!m_plugin.Hosted() || !m_plugin.Hosted()->HasEditor());
     if (ToggleButton("Synth", pluginView, ImVec2(bw, 0))) Later([this] { m_plugin.SetView(ChameleonPlugin::View::Plugin); });
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The synth's own editor");
+    if (TipHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The synth's own editor");
     ImGui::SameLine(0, 8.0f * s);
     const bool settingsOn = !pluginView && m_page == Page::Settings;
     if (ToggleButton("##settings", settingsOn, ImVec2(gw, gw)))
@@ -611,7 +617,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         const bool hot = settingsOn || ImGui::IsItemHovered();
         DrawGear(dl, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), gw * 0.29f, Col(hot ? Th().text : Th().textDim));
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Settings");
+    if (TipHovered()) ImGui::SetTooltip("Settings");
     ImGui::SetCursorPos(ImVec2(0, height));
 }
 
@@ -644,7 +650,7 @@ void EditorUi::DrawMcpBadge(float barHeight)
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::Dummy(noticeSize);
         dl->AddText(ImGui::GetFont(), fontSize, at, IM_COL32(235, 80, 80, 255), "invalid token");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A client sent a wrong token lately. Copy the token again from Settings, AI assistants.");
+        if (TipHovered()) ImGui::SetTooltip("A client sent a wrong token lately. Copy the token again from Settings, AI assistants.");
         ImGui::SameLine(0.0f, fontSize * 0.5f);
     }
     ImGui::SetCursorPosY((barHeight - size.y) * 0.5f);
@@ -670,7 +676,7 @@ void EditorUi::DrawMcpBadge(float barHeight)
     if (!status.running)
         dl->AddLine(ImVec2(position.x + size.x * 0.15f, position.y + size.y * 0.8f), ImVec2(position.x + size.x * 0.85f, position.y + size.y * 0.2f),
                     IM_COL32(240, 240, 240, 255), std::max(1.5f, fontSize * 0.1f));
-    if (ImGui::IsItemHovered())
+    if (TipHovered())
     {
         ImGui::BeginTooltip();
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);

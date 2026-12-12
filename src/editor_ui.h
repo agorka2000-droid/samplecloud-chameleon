@@ -144,6 +144,9 @@ private:
     std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched
     std::string m_devLoad;          ///< SCC_EDITOR_LOAD: part of a synth's name (lowercase), loaded once found
     bool m_wantsOverlay = false;
+    // only the bar shows, over the synth's editor: its tooltips would cover the synth
+    bool m_barOnly = false;
+    bool TipHovered(int hoveredFlags = 0) const;
     bool m_devOpenMenu = false;     ///< SCC_EDITOR_MENU: the synth menu opens on the first frame
     std::string m_category;      ///< empty = any
     CloudSession::SearchFilters m_searched;
