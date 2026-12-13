@@ -114,6 +114,13 @@ private:
     static void TrackRetry(RetryWait& w, bool failed, bool busy);
     /// "Retry in N s" (disabled) while waiting, then "Retry"; true when clicked.
     bool RetryButton(const char* id, RetryWait& w, bool small = true);
+    /// A like, dislike or heart icon the size of a text line, lit when on; true when clicked.
+    bool MarkButton(const char* id, int icon, bool on, const char* tip);
+    /// The like, dislike and heart buttons of the loaded preset.
+    void DrawMarks(const CloudSession::View& v, const std::string& assetId);
+    float MarksWidth() const;
+    /// A row's reminder of the user's own like or dislike and heart (not buttons).
+    void DrawRowMarks(const CloudSession::View& v, const std::string& assetId);
     /// A failure in a tinted panel: a title, the message and, with retry, a Retry button.
     /// True when Retry was clicked.
     bool ErrorNotice(const char* id, const char* title, const std::string& message, RetryWait* retry);
@@ -140,6 +147,7 @@ private:
     char m_query[256] = {};
     char m_synthQuery[64] = {}; ///< the filter in the synth menu
     std::string m_productFilter; ///< a product slug; empty = every installed one
+    bool m_heartedOnly = false;  ///< the presets list shows only the hearted ones
     bool m_hostedOnly = false;   ///< the loaded synth is picked in the list, and sample.cloud has no presets for it
     bool m_synthLoading = false; ///< LoadSynth queued a load that has not run yet
     std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched

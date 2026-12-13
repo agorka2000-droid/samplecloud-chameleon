@@ -162,6 +162,40 @@ std::vector<PluginProduct> BuiltInProducts()
     odin.vst3ClassIds = {"ABCDEF019182FAEB574157414F44494E"};
     return {surge, odin};
 }
+
+void ForgetMarks(CloudSession::View& v)
+{
+    v.marksLoaded = false;
+    v.hearted.clear();
+    v.votes.clear();
+    v.marksError.clear();
+}
+
+/// Why a like, dislike or heart was not saved, as the editor says it.
+std::string MarkError(const sc::Error& e)
+{
+    // 403: the account cannot vote (email not confirmed) or not on this preset; the server says which
+    if (e.kind == sc::Error::Kind::Api && e.status == 403 && !e.message.empty()) return "Not saved: " + e.message;
+    if (e.kind == sc::Error::Kind::Api && e.status == 429) return "Not saved: too many likes at once. Wait a minute.";
+    if (e.kind == sc::Error::Kind::Api && e.status == 409) return "Not saved: " + (e.message.empty() ? std::string("your favorites are full") : e.message);
+    return "Not saved: " + Friendly(e);
+}
+
+std::string LowerAscii(std::string s)
+{
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+/// What a preset's object says about it: its synth's slug and its category.
+std::pair<std::string, std::string> PresetSlugAndCategory(const sc::Asset& a)
+{
+    const auto p = a.raw.find("preset");
+    if (p == a.raw.end() || !p->is_object()) return {};
+    std::string slug;
+    if (const auto pl = p->find("plugin"); pl != p->end() && pl->is_object()) slug = JsonString(*pl, "slug");
+    return {slug, JsonString(*p, "category")};
+}
 } // namespace
 
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j)
@@ -211,6 +245,7 @@ CloudSession::~CloudSession()
     m_accountJobs.Stop();
     m_productJobs.Stop();
     m_searchJobs.Stop();
+    m_markJobs.Stop();
 }
 
 std::string CloudSession::AssetPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }
@@ -232,6 +267,7 @@ void CloudSession::HandleSignedOutError(const sc::Error& e)
     Update([](View& v) {
         v.account = Account::SignedOut;
         v.userName.clear();
+        ForgetMarks(v);
     });
 }
 
@@ -243,6 +279,7 @@ void CloudSession::CheckAccount()
         return;
     }
     auto me = m_client->Me();
+    if (me) RequestMarks();
     Update([&](View& v) {
         if (me)
         {
@@ -317,10 +354,13 @@ void CloudSession::SignOut()
     m_cancelSignIn = true;
     m_accountJobs.Post([this] {
         (void)m_client->SignOut();
-        Update([](View& v) {
+        Update([this](View& v) {
             v.account = Account::SignedOut;
             v.userName.clear();
             v.accountMessage.clear();
+            ForgetMarks(v);
+            m_markChanges.clear();
+            m_heartedAssets.clear();
         });
     });
 }
@@ -397,6 +437,11 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         v.searchErrorMore = false;
     });
     m_searchJobs.Post([this, filters, more, cursor] {
+        if (filters.heartedOnly)
+        {
+            SearchHearted(filters);
+            return;
+        }
         if (filters.plugins.empty())
         {
             Update([&](View& v) {
@@ -901,6 +946,273 @@ std::optional<CloudSession::PresetFile> CloudSession::TakeLoad()
     auto r = std::move(m_load);
     m_load.reset();
     return r;
+}
+
+// --- marks: hearts (favorites) and likes or dislikes (ratings) ------------------------------------
+
+void CloudSession::RequestMarks()
+{
+    Update([this](View&) { m_marksWanted = true; });
+    m_markJobs.Post([this] { RunMarks(); });
+}
+
+void CloudSession::SetVote(const std::string& assetId, int vote)
+{
+    if (assetId.empty()) return;
+    vote = vote > 0 ? 1 : vote < 0 ? -1 : 0;
+    Update([&](View& v) {
+        auto& c = m_markChanges[assetId];
+        if (!c.prevVote)
+        {
+            const auto it = v.votes.find(assetId);
+            c.prevVote = it == v.votes.end() ? 0 : it->second;
+        }
+        c.vote = vote;
+        if (vote == 0)
+            v.votes.erase(assetId);
+        else
+            v.votes[assetId] = vote;
+        v.marksError.clear();
+    });
+    m_markJobs.Post([this] { RunMarks(); });
+}
+
+void CloudSession::SetHeart(const std::string& assetId, bool on)
+{
+    if (assetId.empty()) return;
+    Update([&](View& v) {
+        auto& c = m_markChanges[assetId];
+        if (!c.prevHeart) c.prevHeart = v.hearted.count(assetId) > 0;
+        c.heart = on;
+        if (on)
+        {
+            v.hearted.insert(assetId);
+            // the list of hearted presets needs no request for it
+            for (const auto& a : v.results)
+                if (a.id == assetId) m_heartedAssets[assetId] = a;
+        }
+        else
+            v.hearted.erase(assetId);
+        v.marksError.clear();
+    });
+    m_markJobs.Post([this] { RunMarks(); });
+}
+
+void CloudSession::ClearMarksError()
+{
+    Update([](View& v) { v.marksError.clear(); });
+}
+
+void CloudSession::RunMarks()
+{
+    for (;;)
+    {
+        bool load = false;
+        std::map<std::string, MarkChange> changes;
+        Update([&](View&) {
+            load = m_marksWanted;
+            m_marksWanted = false;
+            changes.swap(m_markChanges);
+        });
+        if (!load && changes.empty()) return;
+        if (load) LoadMarks();
+        for (const auto& [id, c] : changes)
+        {
+            std::optional<sc::Error> failed;
+            if (c.vote && c.vote != c.prevVote)
+            {
+                // a field left out keeps its value: the user's stars on the site stay
+                const nlohmann::json body = {{"vote", *c.vote == 0 ? nlohmann::json(nullptr) : nlohmann::json(*c.vote)}};
+                auto r = m_client->Call("PUT", "/v1/me/ratings/asset/" + id, {}, body, sc::Client::Auth::Required);
+                if (!r) failed = r.error();
+            }
+            if (!failed && c.heart && c.heart != c.prevHeart)
+            {
+                auto r = m_client->Call(*c.heart ? "PUT" : "DELETE", "/v1/me/favorites/asset/" + id, {}, nullptr, sc::Client::Auth::Required);
+                if (!r) failed = r.error();
+            }
+            if (!failed) continue;
+            HandleSignedOutError(*failed);
+            const std::string message = MarkError(*failed);
+            Update([&](View& v) {
+                v.marksError = message;
+                if (m_markChanges.count(id)) return; // clicked again since: that click decides
+                if (c.vote && c.prevVote)
+                {
+                    if (*c.prevVote == 0)
+                        v.votes.erase(id);
+                    else
+                        v.votes[id] = *c.prevVote;
+                }
+                if (c.heart && c.prevHeart)
+                {
+                    if (*c.prevHeart)
+                        v.hearted.insert(id);
+                    else
+                        v.hearted.erase(id);
+                }
+            });
+        }
+    }
+}
+
+bool CloudSession::LoadMarks()
+{
+    using Query = std::vector<std::pair<std::string, std::string>>;
+    auto targetId = [](const nlohmann::json& x) {
+        const auto t = x.find("target");
+        return t != x.end() && t->is_object() ? JsonString(*t, "id") : std::string();
+    };
+    // both lists are pages of up to 500; a cap keeps a huge library from blocking the marks
+    auto pages = [&](const std::string& path, const std::function<void(const nlohmann::json&)>& take) -> std::optional<sc::Error> {
+        std::string cursor;
+        for (int page = 0; page < 20; ++page)
+        {
+            Query q{{"type", "asset"}, {"limit", "500"}};
+            if (!cursor.empty()) q.push_back({"cursor", cursor});
+            auto r = m_client->Call("GET", path, q, nullptr, sc::Client::Auth::Required);
+            if (!r) return r.error();
+            if (const auto d = r->find("data"); d != r->end() && d->is_array())
+                for (const auto& x : *d)
+                    if (x.is_object()) take(x);
+            const auto more = r->find("has_more");
+            cursor = JsonString(*r, "next_cursor");
+            if (more == r->end() || !more->is_boolean() || !more->get<bool>() || cursor.empty()) break;
+        }
+        return std::nullopt;
+    };
+    std::set<std::string> hearted;
+    std::map<std::string, int> votes;
+    auto err = pages("/v1/me/favorites", [&](const nlohmann::json& x) {
+        if (auto id = targetId(x); !id.empty()) hearted.insert(std::move(id));
+    });
+    if (!err)
+        err = pages("/v1/me/ratings", [&](const nlohmann::json& x) {
+            const auto vote = x.find("vote");
+            if (vote == x.end() || !vote->is_number_integer() || vote->get<int>() == 0) return; // stars only
+            if (auto id = targetId(x); !id.empty()) votes[id] = vote->get<int>() > 0 ? 1 : -1;
+        });
+    if (err)
+    {
+        HandleSignedOutError(*err);
+        if (err->kind == sc::Error::Kind::NotSignedIn) return false;
+        Update([&](View& v) { v.marksError = "Cannot load your hearts and likes: " + Friendly(*err); });
+        return false;
+    }
+    Update([&](View& v) {
+        v.hearted = std::move(hearted);
+        v.votes = std::move(votes);
+        // clicks not sent yet stay as clicked
+        for (const auto& [id, c] : m_markChanges)
+        {
+            if (c.vote)
+            {
+                if (*c.vote == 0)
+                    v.votes.erase(id);
+                else
+                    v.votes[id] = *c.vote;
+            }
+            if (c.heart)
+            {
+                if (*c.heart)
+                    v.hearted.insert(id);
+                else
+                    v.hearted.erase(id);
+            }
+        }
+        v.marksLoaded = true;
+    });
+    return true;
+}
+
+void CloudSession::SearchHearted(const SearchFilters& filters)
+{
+    auto finish = [&](const std::function<void(View&)>& f) {
+        Update([&](View& v) {
+            if (v.filters != filters) return;
+            v.searching = false;
+            v.searched = true;
+            v.hasMore = false;
+            v.nextCursor.clear();
+            f(v);
+        });
+    };
+    auto fail = [&](const std::string& error, bool retryable) {
+        finish([&](View& v) {
+            v.searchError = error;
+            v.searchRetryable = retryable;
+            v.results.clear();
+            v.total = -1;
+        });
+    };
+    if (!m_client->IsSignedIn()) return fail("Sign in to see the presets you hearted", false);
+    bool loaded = false;
+    Read([&](const View& v) { loaded = v.marksLoaded; });
+    if (!loaded && !LoadMarks())
+    {
+        std::string error;
+        Read([&](const View& v) { error = v.marksError; });
+        return fail(error.empty() ? "Cannot load your hearts" : error, true);
+    }
+    std::vector<std::string> ids;
+    Read([&](const View& v) { ids.assign(v.hearted.begin(), v.hearted.end()); });
+
+    // the hearted presets: from the cache, the rest one by one (a heart list is short)
+    std::vector<sc::Asset> assets;
+    for (const auto& id : ids)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_view.filters != filters) return; // a newer search
+            if (const auto it = m_heartedAssets.find(id); it != m_heartedAssets.end())
+            {
+                assets.push_back(it->second);
+                continue;
+            }
+        }
+        auto a = m_client->GetAsset(id);
+        if (!a)
+        {
+            if (a.error().status == 404 || a.error().status == 410) continue; // gone from the catalog
+            return fail(Friendly(a.error()), Retryable(a.error()));
+        }
+        Update([&](View&) { m_heartedAssets[id] = *a; });
+        assets.push_back(std::move(*a));
+    }
+
+    // the search box: every word somewhere in the title, author, category or tags
+    std::vector<std::string> words;
+    {
+        std::istringstream in(LowerAscii(filters.q));
+        for (std::string w; in >> w;) words.push_back(w);
+    }
+    const std::set<std::string> plugins(filters.plugins.begin(), filters.plugins.end());
+    std::vector<sc::Asset> items;
+    std::map<std::string, int64_t> pluginCounts, categoryCounts;
+    for (auto& a : assets)
+    {
+        if (a.kind != "preset") continue;
+        const auto [slug, category] = PresetSlugAndCategory(a);
+        std::string text = a.title + " " + a.author + " " + category;
+        for (const auto& t : a.tags) text += " " + t;
+        text = LowerAscii(text);
+        if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; })) continue;
+        if (!plugins.count(slug)) continue;
+        // as the server's facets, the counts leave the category filter out
+        ++pluginCounts[slug];
+        if (!category.empty()) ++categoryCounts[category];
+        if (!filters.category.empty() && LowerAscii(category) != LowerAscii(filters.category)) continue;
+        items.push_back(std::move(a));
+    }
+    std::stable_sort(items.begin(), items.end(), [](const sc::Asset& a, const sc::Asset& b) { return LowerAscii(a.title) < LowerAscii(b.title); });
+    finish([&](View& v) {
+        v.searchError.clear();
+        v.searchRetryable = false;
+        v.total = int64_t(items.size());
+        v.results = std::move(items);
+        v.pluginCounts = std::move(pluginCounts);
+        v.categoryCounts = std::move(categoryCounts);
+    });
 }
 
 } // namespace scc

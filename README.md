@@ -37,6 +37,15 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   name. With a server that predates the endpoint, Chameleon uses a built-in list (Surge XT, Odin 2).
   It also searches one synth at a time there, because such a server does not take a list in
   `plugin=`.
+- **Likes, dislikes and hearts.** Only the loaded preset can be rated: the strip under the list
+  shows a like, a dislike and a heart for it while it is about that preset, so a vote comes from
+  someone who heard the sound. They are the site's ratings and favorites (`PUT /v1/me/ratings/asset/{id}`
+  with `vote`, `PUT` / `DELETE /v1/me/favorites/asset/{id}`): a like counts in "Most liked" on
+  sample.cloud, and a heart keeps the preset in the user's favorites there. The list shows the user's
+  own marks in each row; the heart next to the search box lists only the hearted presets (fetched
+  one by one and filtered on the computer, since `/v1/assets` has no favorites filter). The marks
+  load once after sign-in (`GET /v1/me/favorites`, `GET /v1/me/ratings`). Voting needs a confirmed
+  email address on sample.cloud; a refused vote is undone and the status line says why.
 - **Applying a preset.** A click gets the preset into your sample.cloud library, downloads it, and,
   if needed, loads the synth it is for (CLAP preferred, see Settings). Then it is applied by the
   first route that fits:

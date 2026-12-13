@@ -129,6 +129,47 @@ PresetMeta MetaOf(const samplecloud::Asset& a)
 }
 
 const char* FormatLabel(host::Format f) { return f == host::Format::Clap ? "CLAP" : "VST3"; }
+
+/// a + (b - a) * t, opaque
+ImU32 MixCol(uint32_t a, uint32_t b, float t)
+{
+    const ImVec4 x = ColV(a), y = ColV(b);
+    return ImGui::GetColorU32(ImVec4(x.x + (y.x - x.x) * t, x.y + (y.y - x.y) * t, x.z + (y.z - x.z) * t, 1.0f));
+}
+
+enum MarkIcon
+{
+    kLike,
+    kDislike,
+    kHeart,
+};
+
+/// A thumb up or down or a heart in an s x s box at o (drawn on a 16 x 16 grid).
+void DrawMarkIcon(ImDrawList* dl, ImVec2 o, float s, int icon, ImU32 col)
+{
+    const float k = s / 16.0f;
+    const bool flip = icon == kDislike;
+    auto at = [&](float x, float y) { return ImVec2(o.x + x * k, o.y + (flip ? 16.0f - y : y) * k); };
+    if (icon == kHeart)
+    {
+        dl->AddCircleFilled(at(4.9f, 5.9f), 3.9f * k, col, 24);
+        dl->AddCircleFilled(at(11.1f, 5.9f), 3.9f * k, col, 24);
+        dl->AddTriangleFilled(at(1.2f, 7.1f), at(14.8f, 7.1f), at(8.0f, 14.6f), col);
+        return;
+    }
+    auto poly = [&](std::initializer_list<ImVec2> pts) {
+        ImVec2 v[12];
+        int n = 0;
+        for (const auto& p : pts) v[n++] = at(p.x, p.y);
+        if (flip) std::reverse(v, v + n); // keep the winding the anti-aliasing expects
+        dl->AddConvexPolyFilled(v, n, col);
+    };
+    // the cuff, the hand and the thumb
+    const ImVec2 c0 = at(1.0f, 7.0f), c1 = at(4.0f, 15.0f);
+    dl->AddRectFilled(ImVec2(c0.x, std::min(c0.y, c1.y)), ImVec2(c1.x, std::max(c0.y, c1.y)), col, 0.8f * k);
+    poly({{5.0f, 7.2f}, {7.2f, 6.2f}, {13.6f, 6.2f}, {15.0f, 7.6f}, {13.6f, 14.0f}, {12.4f, 15.0f}, {5.0f, 15.0f}});
+    poly({{5.0f, 7.6f}, {8.0f, 1.6f}, {9.2f, 1.4f}, {10.2f, 2.4f}, {9.6f, 6.6f}, {6.8f, 7.4f}});
+}
 } // namespace
 
 EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugin), m_nativeWindow(nativeWindow)
@@ -427,6 +468,7 @@ void EditorUi::UpdateSearch(const CloudSession::View& v)
     CloudSession::SearchFilters f;
     f.q = m_query;
     f.category = m_category;
+    f.heartedOnly = m_heartedOnly;
     for (const auto& p : m_installed)
         if (m_productFilter.empty() || p.product.slug == m_productFilter) f.plugins.push_back(p.product.slug);
     if (m_searchedOnce && f == m_searched) return;
@@ -1096,11 +1138,32 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         DrawNoPresets(*bare);
         return;
     }
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::InputTextWithHint("##q", "Search presets", m_query, sizeof m_query))
+    const float heartW = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - heartW - ImGui::GetStyle().ItemSpacing.x);
+    if (ImGui::InputTextWithHint("##q", m_heartedOnly ? "Search the presets you hearted" : "Search presets", m_query, sizeof m_query))
     {
         m_queryDirty = true;
         m_queryChanged = std::chrono::steady_clock::now();
+    }
+    ImGui::SameLine();
+    {
+        // the hearted-only switch: a heart on a button, lit while on
+        if (m_heartedOnly) ImGui::PushStyleColor(ImGuiCol_Button, ColV(Th().accentFill));
+        const bool clicked = ImGui::Button("##hearted", ImVec2(heartW, heartW));
+        if (m_heartedOnly) ImGui::PopStyleColor();
+        const ImVec2 r0 = ImGui::GetItemRectMin();
+        const float s = ImGui::GetTextLineHeight();
+        DrawMarkIcon(ImGui::GetWindowDrawList(), ImVec2(r0.x + (heartW - s) * 0.5f, r0.y + (heartW - s) * 0.5f), s, kHeart,
+                     Col(m_heartedOnly ? Th().error : Th().textDim));
+        if (TipHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip(m_heartedOnly ? "Showing the presets you hearted. Click for all presets." :
+                                              "Show only the presets you hearted (%d)", int(v.hearted.size()));
+        if (clicked) m_heartedOnly = !m_heartedOnly;
+    }
+    if (m_heartedOnly && v.account != CloudSession::Account::SignedIn)
+    {
+        DrawAccount(v, "keep and find presets with hearts");
+        return;
     }
     if (v.searching && v.results.empty())
         ImGui::TextDisabled("Searching...");
@@ -1118,7 +1181,9 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         }
     }
     else if (v.searched && v.results.empty())
-        ImGui::TextDisabled("No presets found");
+        ImGui::TextDisabled(m_heartedOnly ? (v.hearted.empty() ? "No hearted presets yet. The heart on a preset's row keeps it here." :
+                                                                  "None of the presets you hearted is here") :
+                                            "No presets found");
 
     if (v.results.empty()) return;
     if (bare) ImGui::TextDisabled("%s is loaded. A preset here loads its own synth in place of it.", bare->name.c_str());
@@ -1134,12 +1199,15 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     const float tableH = std::max(ImGui::GetFrameHeight() * 3.0f, ImGui::GetContentRegionAvail().y - detailsH - style.ItemSpacing.y);
     const samplecloud::Asset* hoveredAsset = nullptr;
     const samplecloud::Asset* currentAsset = nullptr;
-    if (!ImGui::BeginTable("##results", 4, flags, ImVec2(0, tableH))) return;
+    if (!ImGui::BeginTable("##results", 5, flags, ImVec2(0, tableH))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("Preset", ImGuiTableColumnFlags_WidthStretch, 3.0f);
     ImGui::TableSetupColumn("Synth", ImGuiTableColumnFlags_WidthStretch, 1.4f);
     ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 1.4f);
     ImGui::TableSetupColumn("Author", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+    // the user's own like or dislike and heart, as a reminder: rating is on the loaded preset (top bar)
+    ImGui::TableSetupColumn("##marks", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize,
+                            ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().ItemSpacing.x);
     ImGui::TableHeadersRow();
     const std::string& current = m_plugin.Preset().assetId;
     for (const auto& a : v.results)
@@ -1162,6 +1230,8 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         ImGui::TextUnformatted(m.category.c_str());
         ImGui::TableSetColumnIndex(3);
         ImGui::TextDisabled("%s", m.author.c_str());
+        ImGui::TableSetColumnIndex(4);
+        DrawRowMarks(v, a.id);
     }
     if (v.hasMore)
     {
@@ -1176,7 +1246,21 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     const samplecloud::Asset* shown = hoveredAsset ? hoveredAsset : currentAsset;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel2));
     ImGui::BeginChild("##details", ImVec2(0, detailsH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
-    if (!shown)
+    // The loaded preset's like, dislike and heart, at the top right while the strip is about it:
+    // only a preset one has heard gets rated.
+    const std::string& loadedId = m_plugin.Preset().assetId;
+    const bool marks = !loadedId.empty() && !hoveredAsset && !v.installing;
+    if (marks)
+    {
+        const ImVec2 back = ImGui::GetCursorPos();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - MarksWidth());
+        DrawMarks(v, loadedId);
+        ImGui::SetCursorPos(back);
+        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x - MarksWidth() - 12.0f * m_scale);
+    }
+    if (!shown && marks)
+        ImGui::TextDisabled("%s is loaded. Like it, dislike it or keep it with a heart.", m_plugin.Preset().title.c_str());
+    else if (!shown)
         ImGui::TextDisabled("Point at a preset to read its description here.");
     else
     {
@@ -1194,8 +1278,72 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             ImGui::TextWrapped("%s", text.c_str());
         }
     }
+    if (marks) ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::PopStyleColor();
+}
+
+bool EditorUi::MarkButton(const char* id, int icon, bool on, const char* tip)
+{
+    const float s = ImGui::GetTextLineHeight();
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(s, s));
+    const bool hovered = ImGui::IsItemHovered();
+    // opaque colors: the shapes of an icon overlap, and a translucent fill would show the seams
+    const ImU32 col = on ? Col(icon == kHeart ? Th().error : Th().accent) :
+                      hovered ? Col(Th().text) :
+                                MixCol(Th().panel, Th().textDim, 0.5f);
+    DrawMarkIcon(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), s, icon, col);
+    if (tip && TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tip);
+    return clicked;
+}
+
+float EditorUi::MarksWidth() const { return ImGui::GetTextLineHeight() * 3 + ImGui::GetStyle().ItemSpacing.x * 2; }
+
+void EditorUi::DrawMarks(const CloudSession::View& v, const std::string& assetId)
+{
+    const bool signedIn = v.account == CloudSession::Account::SignedIn;
+    const auto it = v.votes.find(assetId);
+    const int vote = it == v.votes.end() ? 0 : it->second;
+    const bool heart = v.hearted.count(assetId) > 0;
+    // signed out, a click signs in first
+    auto act = [&](const std::function<void()>& f) {
+        if (signedIn)
+            f();
+        else if (v.account == CloudSession::Account::SignedOut)
+            m_plugin.Cloud().SignIn();
+    };
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    if (MarkButton("##like", kLike, vote > 0,
+                   !signedIn ? "Sign in to sample.cloud to like presets" : vote > 0 ? "You like it. Click to take the like back." : "Like this preset"))
+        act([&] { m_plugin.Cloud().SetVote(assetId, vote > 0 ? 0 : 1); });
+    ImGui::SameLine(0, gap);
+    if (MarkButton("##dislike", kDislike, vote < 0,
+                   !signedIn ? "Sign in to sample.cloud to dislike presets" : vote < 0 ? "You dislike it. Click to take it back." :
+                                                                            "Dislike: a poor or broken preset"))
+        act([&] { m_plugin.Cloud().SetVote(assetId, vote < 0 ? 0 : -1); });
+    ImGui::SameLine(0, gap);
+    if (MarkButton("##heart", kHeart, heart,
+                   !signedIn ? "Sign in to sample.cloud to keep presets with a heart" : heart ? "Hearted. Click to take the heart off." :
+                                                                                       "Heart: keep it in your favorites"))
+        act([&] { m_plugin.Cloud().SetHeart(assetId, !heart); });
+}
+
+void EditorUi::DrawRowMarks(const CloudSession::View& v, const std::string& assetId)
+{
+    const auto it = v.votes.find(assetId);
+    const int vote = it == v.votes.end() ? 0 : it->second;
+    const bool heart = v.hearted.count(assetId) > 0;
+    if (!vote && !heart) return;
+    const float s = ImGui::GetTextLineHeight();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImU32 dim = MixCol(Th().panel, Th().textDim, 0.75f);
+    if (vote) DrawMarkIcon(dl, at, s, vote > 0 ? kLike : kDislike, dim);
+    if (heart) DrawMarkIcon(dl, ImVec2(at.x + s + ImGui::GetStyle().ItemSpacing.x, at.y), s, kHeart, MixCol(Th().panel, Th().error, 0.8f));
+    ImGui::Dummy(ImVec2(s * 2 + ImGui::GetStyle().ItemSpacing.x, s));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s%s%s", vote > 0 ? "You like it" : vote < 0 ? "You dislike it" : "", vote && heart ? ", hearted" : heart ? "Hearted" : "",
+                          ". Load it to change that.");
 }
 
 void EditorUi::DrawStatus(const CloudSession::View& v)
@@ -1231,6 +1379,13 @@ void EditorUi::DrawStatus(const CloudSession::View& v)
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("OK##clear")) m_plugin.Cloud().ClearInstallMessage();
+        return;
+    }
+    if (!v.marksError.empty())
+    {
+        ImGui::TextColored(ColV(Th().error), "%s", v.marksError.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("OK##marks")) m_plugin.Cloud().ClearMarksError();
         return;
     }
     if (!m_plugin.StatusText().empty())

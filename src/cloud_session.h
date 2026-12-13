@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -116,7 +117,11 @@ public:
         std::string q;
         std::vector<std::string> plugins; ///< product slugs (the installed ones); empty = no search
         std::string category;             ///< preset category ("Leads"); empty = any
-        bool operator==(const SearchFilters& o) const { return q == o.q && plugins == o.plugins && category == o.category; }
+        bool heartedOnly = false;         ///< only the presets the user hearted (favorites)
+        bool operator==(const SearchFilters& o) const
+        {
+            return q == o.q && plugins == o.plugins && category == o.category && heartedOnly == o.heartedOnly;
+        }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
     };
 
@@ -157,6 +162,12 @@ public:
         std::string searchError;
         bool searchRetryable = false;
         bool searchErrorMore = false; ///< the failed request was "show more", not a new search
+
+        // the user's own marks on presets: hearts (favorites) and likes or dislikes (ratings)
+        bool marksLoaded = false;
+        std::set<std::string> hearted;     ///< asset ids
+        std::map<std::string, int> votes;  ///< asset id -> 1 like, -1 dislike
+        std::string marksError;            ///< the last mark that did not go through, or the load that failed
 
         // download
         bool installing = false;
@@ -227,6 +238,12 @@ public:
     void RetryUpload();
     void ClearUpload();
 
+    /// Likes (1), dislikes (-1) or clears (0) the user's vote on a preset; the View shows it at once.
+    void SetVote(const std::string& assetId, int vote);
+    /// Hearts a preset (adds it to the user's favorites) or takes the heart off.
+    void SetHeart(const std::string& assetId, bool on);
+    void ClearMarksError();
+
     /// Main thread: a downloaded preset to apply.
     std::optional<PresetFile> TakeLoad();
 
@@ -244,6 +261,11 @@ private:
     void HandleSignedOutError(const samplecloud::Error& e);
     void RunGet(std::string assetId, std::string title, std::string productSlug, bool acceptTerms);
     void RunUpload(const PresetUpload& upload);
+    void RequestMarks();
+    void RunMarks();
+    /// The user's hearts and votes from sample.cloud into the View; false with marksError set on failure.
+    bool LoadMarks();
+    void SearchHearted(const SearchFilters& filters);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
@@ -260,12 +282,21 @@ private:
     std::shared_ptr<PresetUpload> m_lastUpload; ///< under m_mutex
     std::shared_ptr<samplecloud::HttpTransport> m_transport; ///< for the signed upload URLs
 
+    struct MarkChange
+    {
+        std::optional<int> vote, prevVote;
+        std::optional<bool> heart, prevHeart;
+    };
+    std::map<std::string, MarkChange> m_markChanges; ///< under m_mutex: not sent yet
+    bool m_marksWanted = false;                      ///< under m_mutex: load the marks
+    std::map<std::string, samplecloud::Asset> m_heartedAssets; ///< under m_mutex: hearted presets fetched so far
+
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};
     std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs;
+    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs;
 };
 
 } // namespace scc
