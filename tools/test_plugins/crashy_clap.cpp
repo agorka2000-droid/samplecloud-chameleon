@@ -1,0 +1,143 @@
+// A CLAP instrument for the crash-guard tests: a quiet 220 Hz tone that crashes (or throws) where
+// SCC_CRASHY says: create, init, activate, process, state, or throw-<one of these>. Unset: it works.
+
+#include <clap/clap.h>
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+
+namespace
+{
+std::string Mode()
+{
+    const char* m = std::getenv("SCC_CRASHY");
+    return m ? m : "";
+}
+
+void Break(const char* where)
+{
+    const std::string mode = Mode();
+    if (mode == where)
+    {
+        volatile int* p = nullptr;
+        *p = 42; // an access violation, as a broken plugin makes it
+    }
+    if (mode == std::string("throw-") + where) throw std::runtime_error(std::string("crashy: ") + where);
+}
+
+struct Crashy
+{
+    clap_plugin plugin{};
+    double rate = 48000.0;
+    double phase = 0.0;
+    int blocks = 0;
+};
+
+Crashy* Self(const clap_plugin* p) { return static_cast<Crashy*>(p->plugin_data); }
+
+const char* const kFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, nullptr};
+const clap_plugin_descriptor kDesc = {
+    CLAP_VERSION_INIT, "cloud.sample.test.crashy", "Crashy (test)", "sample.cloud", "", "", "", "1.0.0",
+    "A plugin that crashes on purpose, for Chameleon's tests", kFeatures};
+
+uint32_t AudioCount(const clap_plugin*, bool isInput) { return isInput ? 0 : 1; }
+bool AudioGet(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info)
+{
+    if (isInput || index != 0) return false;
+    info->id = 0;
+    std::strcpy(info->name, "Out");
+    info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info->channel_count = 2;
+    info->port_type = CLAP_PORT_STEREO;
+    info->in_place_pair = CLAP_INVALID_ID;
+    return true;
+}
+const clap_plugin_audio_ports kAudioPorts = {AudioCount, AudioGet};
+
+uint32_t NoteCount(const clap_plugin*, bool isInput) { return isInput ? 1 : 0; }
+bool NoteGet(const clap_plugin*, uint32_t index, bool isInput, clap_note_port_info* info)
+{
+    if (!isInput || index != 0) return false;
+    info->id = 0;
+    info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+    info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    std::strcpy(info->name, "Notes");
+    return true;
+}
+const clap_plugin_note_ports kNotePorts = {NoteCount, NoteGet};
+
+bool StateSave(const clap_plugin*, const clap_ostream* out)
+{
+    static const char kBlob[] = "crashy";
+    return out->write(out, kBlob, sizeof(kBlob)) == sizeof(kBlob);
+}
+bool StateLoad(const clap_plugin*, const clap_istream* in)
+{
+    Break("state");
+    char buf[64];
+    while (in->read(in, buf, sizeof(buf)) > 0)
+    {
+    }
+    return true;
+}
+const clap_plugin_state kState = {StateSave, StateLoad};
+
+const clap_plugin* Create(const clap_host* host)
+{
+    (void)host;
+    Break("create");
+    auto* self = new Crashy;
+    self->plugin.desc = &kDesc;
+    self->plugin.plugin_data = self;
+    self->plugin.init = [](const clap_plugin*) {
+        Break("init");
+        return true;
+    };
+    self->plugin.destroy = [](const clap_plugin* p) { delete Self(p); };
+    self->plugin.activate = [](const clap_plugin* p, double rate, uint32_t, uint32_t) {
+        Break("activate");
+        Self(p)->rate = rate;
+        return true;
+    };
+    self->plugin.deactivate = [](const clap_plugin*) {};
+    self->plugin.start_processing = [](const clap_plugin*) { return true; };
+    self->plugin.stop_processing = [](const clap_plugin*) {};
+    self->plugin.reset = [](const clap_plugin*) {};
+    self->plugin.process = [](const clap_plugin* p, const clap_process* pr) -> clap_process_status {
+        Crashy* s = Self(p);
+        if (++s->blocks == 20) Break("process"); // after a little sound
+        if (pr->audio_outputs_count < 1) return CLAP_PROCESS_CONTINUE;
+        float** out = pr->audio_outputs[0].data32;
+        for (uint32_t i = 0; i < pr->frames_count; ++i)
+        {
+            const float v = 0.25f * float(std::sin(s->phase));
+            s->phase += 2.0 * 3.14159265358979 * 220.0 / s->rate;
+            if (s->phase > 2.0 * 3.14159265358979) s->phase -= 2.0 * 3.14159265358979;
+            for (uint32_t c = 0; c < pr->audio_outputs[0].channel_count; ++c) out[c][i] = v;
+        }
+        return CLAP_PROCESS_CONTINUE;
+    };
+    self->plugin.get_extension = [](const clap_plugin*, const char* id) -> const void* {
+        if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &kAudioPorts;
+        if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &kNotePorts;
+        if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+        return nullptr;
+    };
+    self->plugin.on_main_thread = [](const clap_plugin*) {};
+    return &self->plugin;
+}
+
+const clap_plugin_factory kFactory = {
+    [](const clap_plugin_factory*) -> uint32_t { return 1; },
+    [](const clap_plugin_factory*, uint32_t index) -> const clap_plugin_descriptor* { return index == 0 ? &kDesc : nullptr; },
+    [](const clap_plugin_factory*, const clap_host* host, const char* id) -> const clap_plugin* {
+        return std::strcmp(id, kDesc.id) ? nullptr : Create(host);
+    }};
+} // namespace
+
+extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry = {
+    CLAP_VERSION_INIT, [](const char*) { return true; }, [] {},
+    [](const char* id) -> const void* { return std::strcmp(id, CLAP_PLUGIN_FACTORY_ID) ? nullptr : &kFactory; }};

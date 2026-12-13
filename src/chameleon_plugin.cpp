@@ -920,6 +920,12 @@ void ChameleonPlugin::CancelUpload()
 void ChameleonPlugin::Idle()
 {
     if (m_hosted) m_hosted->Idle();
+    if (m_hosted && m_hosted->Crashed() && m_crashShown != m_hosted.get())
+    {
+        // the guard stopped it: the DAW goes on, the user hears silence and reads why
+        m_crashShown = m_hosted.get();
+        SetStatus(m_hosted->CrashReport(), true);
+    }
     McpHub::Instance().Pump(); // after the synth's idle: a VST3 controller has the latest values then
     if (m_previewJob)
     {

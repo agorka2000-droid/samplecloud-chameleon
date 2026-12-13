@@ -5,7 +5,7 @@ namespace scc::host
 
 std::unique_ptr<HostedPlugin> LoadPlugin(const PluginDesc& desc, std::string& error)
 {
-    return desc.format == Format::Vst3 ? LoadVst3Plugin(desc, error) : LoadClapPlugin(desc, error);
+    return LoadGuarded(desc, error, desc.format == Format::Vst3 ? &LoadVst3Plugin : &LoadClapPlugin);
 }
 
 std::vector<PluginDesc> DescribeModule(Format format, const std::string& utf8Path, std::string& error)

@@ -152,6 +152,11 @@ public:
     virtual ~HostedPlugin() = default;
 
     const PluginDesc& Desc() const { return m_desc; }
+    /// The plugin crashed (or threw) inside a call and Chameleon stopped it: no more calls reach it,
+    /// it plays silence and is never destroyed. Only a plugin from LoadPlugin is guarded (Windows).
+    virtual bool Crashed() const { return false; }
+    /// What crashed, for the user. Any thread.
+    virtual std::string CrashReport() const { return {}; }
 
     // ---- main thread ----
     virtual bool Activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames) = 0;
@@ -224,8 +229,12 @@ protected:
     std::string m_presetRoute;
 };
 
-/// Loads and instantiates a plugin (not active yet). nullptr and error on failure.
+/// Loads and instantiates a plugin (not active yet). nullptr and error on failure. The plugin is
+/// guarded: a crash or an exception in it is caught and stops the plugin, not the DAW (Crashed).
 std::unique_ptr<HostedPlugin> LoadPlugin(const PluginDesc& desc, std::string& error);
+/// load(desc, error) with a crash in it caught, the plugin it made behind the guard (guarded_plugin.cpp).
+std::unique_ptr<HostedPlugin> LoadGuarded(const PluginDesc& desc, std::string& error,
+                                          std::unique_ptr<HostedPlugin> (*load)(const PluginDesc&, std::string&));
 
 /// Lists the plugin classes in a module file. Used by the out-of-process scanner: a module that
 /// crashes takes only the scanner down.

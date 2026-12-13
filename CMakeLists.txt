@@ -43,6 +43,7 @@ add_library(scc_host STATIC
     src/host/format.cpp
     src/host/fxp.cpp
     src/host/fxp.h
+    src/host/guarded_plugin.cpp
     src/host/hosted_plugin.cpp
     src/host/hosted_plugin.h
     src/host/juce_state.cpp
@@ -265,6 +266,39 @@ if(SCC_BUILD_TESTS AND WIN32)
     set(SCC_CLAP "$<TARGET_FILE:SampleCloudChameleon_clap>")
     set(SCC_OUT "${CMAKE_BINARY_DIR}/test-out")
     file(MAKE_DIRECTORY "${SCC_OUT}")
+
+    # the crash guard: a plugin that crashes or throws where SCC_CRASHY says is stopped, the host lives on
+    add_library(scc-crashy MODULE tools/test_plugins/crashy_clap.cpp)
+    target_link_libraries(scc-crashy PRIVATE clap)
+    set_target_properties(scc-crashy PROPERTIES PREFIX "" SUFFIX ".clap" FOLDER tools)
+    set(SCC_CRASHY "$<TARGET_FILE:scc-crashy>")
+    add_test(NAME crash_guard_none COMMAND scc-render clap ${SCC_CRASHY} --out "${SCC_OUT}/crashy_none.wav")
+    set(SCC_CRASH_CASES
+        "create|load failed: Crashy \\(test\\) crashed while loading \\(a crash, 0xC0000005\\)"
+        "init|crashed while loading \\(a crash"
+        "activate|caught: Crashy \\(test\\) crashed while activating \\(a crash, 0xC0000005\\)"
+        "process|caught: Crashy \\(test\\) crashed while processing audio \\(a crash, 0xC0000005\\)"
+        "throw-process|crashed while processing audio \\(an exception\\)"
+        "state|crashed while loading a state \\(a crash")
+    foreach(case IN LISTS SCC_CRASH_CASES)
+        string(REPLACE "|" ";" parts "${case}")
+        list(GET parts 0 where)
+        list(GET parts 1 expect)
+        set(extra)
+        if(where STREQUAL "state")
+            set(extra --load-state ${SCC_CRASHY}) # any bytes: it crashes on reading them
+        endif()
+        add_test(NAME crash_guard_${where} COMMAND scc-render clap ${SCC_CRASHY} ${extra} --out "${SCC_OUT}/crashy_${where}.wav")
+        set_tests_properties(crash_guard_${where} PROPERTIES ENVIRONMENT "SCC_CRASHY=${where}" PASS_REGULAR_EXPRESSION "${expect}")
+    endforeach()
+    # Chameleon with the crashing synth in it: the DAW (here scc-test-host) renders to the end, in
+    # silence (the synth crashed while the host warmed up)
+    foreach(where process throw-process)
+        add_test(NAME chameleon_survives_${where} COMMAND scc-test-host ${SCC_CLAP}
+            --plugin clap cloud.sample.test.crashy ${SCC_CRASHY} --out "${SCC_OUT}/chameleon_crashy_${where}.wav")
+        set_tests_properties(chameleon_survives_${where} PROPERTIES ENVIRONMENT "SCC_CRASHY=${where}"
+            PASS_REGULAR_EXPRESSION "rendered 3.0 s: peak -200.0 dBFS")
+    endforeach()
     if(SCC_SURGE_CLAP AND SCC_SURGE_DATA)
         add_test(NAME surge_clap_preset COMMAND scc-test-host ${SCC_CLAP}
             --plugin clap org.surge-synth-team.surge-xt "${SCC_SURGE_CLAP}"

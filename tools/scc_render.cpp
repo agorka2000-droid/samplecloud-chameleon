@@ -201,10 +201,17 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "load failed: %s\n", error.c_str());
         return 1;
     }
+    // a crash in the plugin is caught (guarded_plugin.cpp): say so, and that this process lived on
+    auto crashed = [&] {
+        if (!plugin->Crashed()) return false;
+        std::printf("caught: %s\n", plugin->CrashReport().c_str());
+        std::fflush(stdout);
+        return true;
+    };
     if (!plugin->Activate(rate, 1, uint32_t(block)))
     {
         std::fprintf(stderr, "activate failed\n");
-        return 1;
+        return crashed() ? 4 : 1;
     }
     std::printf("latency: %u\n", plugin->Latency());
 
@@ -214,7 +221,7 @@ int main(int argc, char** argv)
         if (!ReadFile(loadState, st) || !plugin->LoadState(st))
         {
             std::fprintf(stderr, "load state failed\n");
-            return 1;
+            return crashed() ? 4 : 1;
         }
         std::printf("state loaded: %zu bytes\n", st.size());
     }
@@ -223,7 +230,7 @@ int main(int argc, char** argv)
         if (!plugin->LoadPresetFile(preset, error))
         {
             std::fprintf(stderr, "preset failed: %s\n", error.c_str());
-            return 1;
+            return crashed() ? 4 : 1;
         }
         std::printf("preset applied (%s): %s\n", plugin->PresetRoute().c_str(), preset.c_str());
     }
@@ -261,11 +268,27 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
+    // --save-state: after the render, the synth as it played
+    auto saveStateNow = [&] {
+        if (saveState.empty()) return;
+        std::vector<uint8_t> st;
+        if (plugin->SaveState(st))
+        {
+            std::ofstream f(std::filesystem::u8path(saveState), std::ios::binary);
+            f.write(reinterpret_cast<const char*>(st.data()), std::streamsize(st.size()));
+            std::printf("state saved: %zu bytes\n", st.size());
+        }
+        else
+            std::printf("state save failed\n");
+    };
+
     if (!notes.empty())
     {
         const PhraseResult r = RenderNotes(*plugin, notes, rate, block, [&] { Pump(*plugin); });
         plugin->StopProcessing();
+        saveStateNow();
         plugin->Deactivate();
+        const bool broke = crashed();
         WriteWav(out, r.l, r.r, rate);
         std::printf("rendered %s: %zu frames, peak %.1f dBFS\n", out.c_str(), r.l.size(), 20 * std::log10(std::max(r.peak, 1e-9)));
         if (analyze) std::printf("%s\n", AnalyzeSound(r.l, r.r, rate, notes).dump(2).c_str());
@@ -281,9 +304,9 @@ int main(int argc, char** argv)
         std::fflush(stdout);
         plugin.reset();
 #ifdef _WIN32
-        TerminateProcess(GetCurrentProcess(), r.peak < kPreviewSilentPeak ? 3 : 0);
+        TerminateProcess(GetCurrentProcess(), broke ? 4 : r.peak < kPreviewSilentPeak ? 3 : 0);
 #endif
-        return 0;
+        return broke ? 4 : 0;
     }
 
     if (!phrase.empty())
@@ -333,19 +356,9 @@ int main(int argc, char** argv)
     }
     plugin->StopProcessing();
 
-    if (!saveState.empty())
-    {
-        std::vector<uint8_t> st;
-        if (plugin->SaveState(st))
-        {
-            std::ofstream f(std::filesystem::u8path(saveState), std::ios::binary);
-            f.write(reinterpret_cast<const char*>(st.data()), std::streamsize(st.size()));
-            std::printf("state saved: %zu bytes\n", st.size());
-        }
-        else
-            std::printf("state save failed\n");
-    }
+    saveStateNow();
     plugin->Deactivate();
+    const bool broke = crashed();
 
     double peak = 0, sum = 0;
     for (size_t i = 0; i < L.size(); ++i)
@@ -359,8 +372,9 @@ int main(int argc, char** argv)
                 20 * std::log10(std::max(rms, 1e-9)));
     std::fflush(stdout);
     plugin.reset();
+    const int code = broke ? 4 : peak > 1e-4 ? 0 : 3;
 #ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), peak > 1e-4 ? 0 : 3);
+    TerminateProcess(GetCurrentProcess(), UINT(code));
 #endif
-    return peak > 1e-4 ? 0 : 3;
+    return code;
 }

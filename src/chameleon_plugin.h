@@ -208,6 +208,7 @@ private:
     std::string m_renamedTo;
     std::string m_status;
     bool m_statusError = false;
+    const host::HostedPlugin* m_crashShown = nullptr; ///< the crashed plugin whose report is in m_status
 
     bool m_active = false;
     double m_sampleRate = 48000.0;

@@ -247,7 +247,31 @@ build\Release\scc-test-host.exe "build\plugins\CLAP\Release\SampleCloud Chameleo
 `--params` lists the slots. `--set-param <slot> <0..1>` sends one slot a value with the first notes,
 then reads it back through the synth after the render.
 
-`ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed.
+`ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed, the unit
+tests, and the crash guard: `scc-crashy.clap`, a test synth that crashes or throws where `SCC_CRASHY`
+says (`create`, `init`, `activate`, `process`, `state`, `throw-process`), must be stopped with the host
+still running, inside `scc-render` and inside Chameleon.
+
+### Before a release
+
+```
+python -I -X utf8 tools/release_check.py
+```
+
+runs ctest, then every installed synth Chameleon was tried with, in CLAP and VST3: it plays, its
+saved state plays the same, a preset of its own (Dexed's `.syx`, Surge's `.fxp`) changes the sound.
+Then the pitch (Dexed's A3 at 44.1 and 48 kHz), and Chameleon in a host at 44.1 kHz with an MCP
+client: the tools answer, the host lives on, and the synth in the DAW keeps its pitch after the
+client rendered. `--quick` takes one format per synth, `--only Dexed` one synth, `--online` also
+searches sample.cloud and loads a Dexed preset (into the signed-in user's library). It takes a few
+minutes and exits 0 when everything passed.
+
+### Crashes in a synth
+
+Every hosted synth is behind a guard (`src/host/guarded_plugin.cpp`, Windows): a crash (an access
+violation) or a C++ exception in a call into it is caught, the synth is stopped (silence, no more
+calls, never destroyed) and the status line says what crashed; the DAW goes on. What the guard cannot
+catch: a crash on the synth's own threads or in its window's messages, which the DAW delivers.
 
 Other tools:
 
@@ -293,7 +317,8 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 | `src/preview_job.*`, `src/host/preview_render.*` | the preview of an uploaded preset: a second synth instance plays the catalog's phrase |
 | `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |
-| `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py`, `patch_info_test` (a ctest) |
+| `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py`, `release_check.py`, the ctests, `test_plugins/crashy_clap.cpp` |
+| `tests/data/` | files the checks load: `dexed-celesta.syx` (a Dexed cartridge from sample.cloud's Yingchun Soul pack, CC0) |
 | `packaging/` | the Windows installer (Inno Setup) and the macOS installer package |
 
 ## Known limits (milestone 1)
