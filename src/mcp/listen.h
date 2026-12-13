@@ -62,4 +62,12 @@ nlohmann::json Analyze(samplecloud::HttpTransport& transport, const std::string&
 /// that the tags are hints.
 nlohmann::json Summarize(const nlohmann::json& answer, size_t maxTerms = 6);
 
+/// The default phrase, as sample.cloud renders a preset's preview when the catalog has no better hint.
+inline constexpr const char* kDefaultPhrase = "arp-chord";
+
+/// render's arguments for listen's own render: the tool's notes / phrase / root / tail_max_s / snapshot /
+/// preset, and without notes or phrase the catalog's default preview (arp-chord at C3), since every
+/// catalog preset is embedded from its preview phrase and a single note would compare poorly with them.
+nlohmann::json RenderArgs(const nlohmann::json& args);
+
 } // namespace scc::listen

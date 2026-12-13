@@ -118,6 +118,20 @@ void TestUrl()
     CHECK(listen::Url("https://api.sample.cloud", rq) == "https://api.sample.cloud/v1/audio/analyze?similar=0&include=embedding");
 }
 
+void TestRenderArgs()
+{
+    // nothing said: the catalog's default preview phrase (root C3 is render's default)
+    const json d = listen::RenderArgs(json::object());
+    CHECK(d["phrase"] == "arp-chord" && !d.contains("notes") && !d.contains("root"));
+    CHECK(d["images"] == json::array() && d["label"] == "listen");
+    // a phrase and root pass through
+    const json p = listen::RenderArgs({{"phrase", "chord"}, {"root", "C2"}, {"similar", 3}});
+    CHECK(p["phrase"] == "chord" && p["root"] == "C2" && !p.contains("similar"));
+    // own notes: no phrase added
+    const json n = listen::RenderArgs({{"notes", json::array({"C3"})}, {"tail_max_s", 2}});
+    CHECK(!n.contains("phrase") && n["notes"].size() == 1 && n["tail_max_s"] == 2);
+}
+
 void TestAnalyze()
 {
     int sleptMs = 0, tokens = 0;
@@ -226,6 +240,7 @@ int main()
 {
     TestPrepare();
     TestUrl();
+    TestRenderArgs();
     TestAnalyze();
     TestSummarize();
     if (g_failures) std::fprintf(stderr, "%d check(s) failed\n", g_failures);

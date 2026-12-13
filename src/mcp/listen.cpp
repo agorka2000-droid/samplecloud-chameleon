@@ -238,4 +238,15 @@ json Summarize(const json& answer, size_t maxTerms)
     return out;
 }
 
+json RenderArgs(const json& args)
+{
+    json out = json::object();
+    for (const char* key : {"notes", "phrase", "root", "tail_max_s", "snapshot", "preset"})
+        if (args.contains(key)) out[key] = args[key];
+    if (!out.contains("notes") && !out.contains("phrase")) out["phrase"] = kDefaultPhrase;
+    out["images"] = json::array();
+    out["label"] = "listen";
+    return out;
+}
+
 } // namespace scc::listen

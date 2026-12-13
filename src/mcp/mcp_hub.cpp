@@ -2344,11 +2344,7 @@ void McpHub::Listen(Entry& e, const json& args, Reply reply)
     auto withRender = [this, args, renderId, send](Entry& e, Reply reply, listen::Request request) {
         if (!renderId.empty()) return send(e, reply, request, renderId, false);
         if (!e.plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded: load_synth first, or give render_id"));
-        json renderArgs = json::object();
-        for (const char* key : {"notes", "phrase", "root", "tail_max_s", "snapshot", "preset"})
-            if (args.contains(key)) renderArgs[key] = args[key];
-        renderArgs["images"] = json::array();
-        renderArgs["label"] = "listen";
+        const json renderArgs = listen::RenderArgs(args);
         const uint32_t id = e.id;
         try
         {
@@ -2757,13 +2753,18 @@ json McpHub::Tools()
                          "What a render sounds like to sample.cloud's CLAP model (POST /v1/audio/analyze): the instruments, genres, moods "
                          "and attributes of the nearest catalog sounds, with how many of them vote for each term, and the most similar "
                          "sounds and presets (title, kind, synth or pack, similarity, page). The tags are hints from neighbours, not a "
-                         "verdict. Without render_id it renders the current sound first (notes or phrase as render takes them). Use "
+                         "verdict. Without render_id it renders the current sound first. Every catalog preset is embedded from its "
+                         "preview phrase, so render the way the catalog does for the sound's category: Bass -> phrase bass, root C3; "
+                         "Pads, Atmospheres, Arps & Sequences -> chord C3; Drones -> chord C2; Drums -> hits C2; SFX -> chord C4; "
+                         "Leads, Chimes, Chiptune -> arp-chord C4; anything else -> arp-chord C3, the default when neither notes "
+                         "nor phrase is given. A render of your own notes compares well only with loops and one-shots, not with "
+                         "preset previews. Use "
                          "kind \"preset\" and plugin \"current\" to find catalog presets for this synth that sound like it. The sound is "
                          "sent as 48 kHz mono, its first 30 s; sample.cloud keeps nothing. Needs the user signed in.",
                          R"J({
                              "render_id": {"type": "string", "description": "a render to send; leave out to render the current sound first"},
-                             "notes": {"type": "array", "description": "without render_id: what to play, as in render"},
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"], "description": "without render_id: a preview phrase instead of notes"},
+                             "notes": {"type": "array", "description": "without render_id: what to play, as in render; compares well with loops and one-shots, not with preset previews"},
+                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"], "description": "without render_id: the preview phrase for the sound's category (see above); default arp-chord"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8},
                              "snapshot": {"type": "string", "description": "without render_id: render this snapshot instead of the current sound"},
