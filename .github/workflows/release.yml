@@ -171,6 +171,11 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: docs/releases
+
       - uses: actions/download-artifact@v4
         with:
           pattern: SampleCloud-Chameleon-*
@@ -195,5 +200,10 @@ jobs:
 
           You need the synths whose presets you want to use (Surge XT, Odin 2 and others). Browsing and downloading presets needs a free sample.cloud account. \`.sha256\` files have the checksums.
           EOF
+          # docs/releases/<version>.md, when there is one, says what is new and goes first
+          if [ -f "src/docs/releases/$VERSION.md" ]; then
+            { cat "src/docs/releases/$VERSION.md"; echo; echo '---'; echo; cat notes.md; } > notes-full.md
+            mv notes-full.md notes.md
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* --repo "${{ github.repository }}" \
             --title "SampleCloud Chameleon $VERSION" --notes-file notes.md --prerelease
