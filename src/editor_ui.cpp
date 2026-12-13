@@ -137,6 +137,27 @@ ImU32 MixCol(uint32_t a, uint32_t b, float t)
     return ImGui::GetColorU32(ImVec4(x.x + (y.x - x.x) * t, x.y + (y.y - x.y) * t, x.z + (y.z - x.z) * t, 1.0f));
 }
 
+/// a + (b - a) * t as 0xRRGGBB
+uint32_t MixRgb(uint32_t a, uint32_t b, float t)
+{
+    uint32_t r = 0;
+    for (int sh = 0; sh <= 16; sh += 8)
+    {
+        const float x = float((a >> sh) & 255), y = float((b >> sh) & 255);
+        r |= uint32_t(std::clamp(std::lround(x + (y - x) * t), 0L, 255L)) << sh;
+    }
+    return r;
+}
+
+// the title's level meter: -48..0 dBFS over the word, the last stretch from -9 dB in warn
+constexpr float kMeterFloorDb = -48.0f;
+constexpr float kMeterWarnDb = -9.0f;
+constexpr float kMeterReleasePerSec = 24.0f / 60.0f; // 24 dB a second
+constexpr float kMeterHoldSec = 1.2f;
+constexpr float kClipHoldSec = 1.5f, kClipFadeSec = 0.6f;
+float MeterPos(float db) { return std::clamp((db - kMeterFloorDb) / -kMeterFloorDb, 0.0f, 1.0f); }
+float MeterDb(float pos) { return kMeterFloorDb + pos * -kMeterFloorDb; }
+
 enum MarkIcon
 {
     kLike,
@@ -188,6 +209,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "upload") == 0 && m_plugin.Hosted()) OpenUpload();
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
+    if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
     m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
 }
@@ -520,6 +542,74 @@ bool EditorUi::TipHovered(int hoveredFlags) const
     return !m_barOnly && ImGui::IsItemHovered(hoveredFlags);
 }
 
+void EditorUi::DrawTitleMeter()
+{
+    const char* word = "Chameleon";
+    const ImVec2 size = ImGui::CalcTextSize(word);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    p.y += ImGui::GetStyle().FramePadding.y;
+    const bool clicked = ImGui::InvisibleButton("##meter", ImVec2(size.x, ImGui::GetFrameHeight()));
+
+    // the ballistics: an instant rise, a steady fall, a peak hold that waits and then falls
+    const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+    ChameleonPlugin::OutputPeaks pk = m_plugin.TakeOutputPeaks();
+    if (m_devMeter >= 0.0f) pk = {{m_devMeter, m_devMeter * 0.7f}, m_devMeter > 1.0f};
+    for (int c = 0; c < 2; ++c)
+    {
+        const float pos = pk.peak[c] > 0.0f ? MeterPos(20.0f * std::log10(pk.peak[c])) : 0.0f;
+        m_meter[c] = std::max(pos, m_meter[c] - kMeterReleasePerSec * dt);
+        m_holdAge[c] += dt;
+        if (pos >= m_meterHold[c]) m_meterHold[c] = pos, m_holdAge[c] = 0.0f;
+        else if (m_holdAge[c] > kMeterHoldSec) m_meterHold[c] = std::max(m_meter[c], m_meterHold[c] - kMeterReleasePerSec * dt);
+    }
+    m_clipAge = pk.clipped ? 0.0f : m_clipAge + dt;
+    if (clicked) m_clipAge = 1e9f, m_meterHold[0] = m_meterHold[1] = 0.0f;
+    // red while it clips and a moment after, then back to its colors: a chameleon after all
+    const float red = m_clipAge < kClipHoldSec ? 1.0f : std::max(0.0f, 1.0f - (m_clipAge - kClipHoldSec) / kClipFadeSec);
+
+    const Theme& th = Th();
+    auto tint = [&](uint32_t rgb) { return Col(MixRgb(rgb, th.error, red)); };
+    const ImU32 dim = tint(MixRgb(th.panel, th.accentText, 0.26f));
+    const ImU32 lit = tint(th.accentText), hot = tint(th.warn), hold = tint(th.text);
+
+    // the halves meet in the middle of the capitals, not of the line: "Chameleon" has no descenders
+    ImFont* font = ImGui::GetFont();
+    float mid = p.y + size.y * 0.55f;
+    if (const ImFontGlyph* g = font->FindGlyphNoFallback('C'))
+        mid = p.y + (g->Y0 + g->Y1) * 0.5f * (ImGui::GetFontSize() / font->FontSize);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddText(p, dim, word);
+    const float warnX = p.x + size.x * MeterPos(kMeterWarnDb);
+    for (int c = 0; c < 2; ++c)
+    {
+        const float y0 = c == 0 ? p.y - 2.0f : mid, y1 = c == 0 ? mid : p.y + size.y + 2.0f;
+        auto band = [&](float x0, float x1, ImU32 col) {
+            if (x1 <= x0) return;
+            dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
+            dl->AddText(p, col, word);
+            dl->PopClipRect();
+        };
+        const float x = p.x + size.x * m_meter[c];
+        band(p.x, std::min(x, warnX), lit);
+        band(warnX, x, hot);
+        if (m_meterHold[c] > 0.0f)
+        {
+            const float hx = p.x + size.x * m_meterHold[c];
+            const float w = std::max(1.5f, 2.0f * m_scale);
+            band(hx - w, hx, hold);
+        }
+    }
+
+    if (TipHovered())
+    {
+        auto db = [](float pos) { return pos > 0.0f ? MeterDb(pos) : -INFINITY; };
+        ImGui::SetTooltip("Output peaks: left %.1f dB, right %.1f dB\n%s", db(m_meterHold[0]), db(m_meterHold[1]),
+                          red > 0.0f ? "Red: the output went over 0 dBFS. Turn the synth down. Click to reset."
+                                     : "The letters fill with the level: the upper half is left, the lower half right.");
+    }
+}
+
 void EditorUi::DrawBar(const CloudSession::View& v, float height)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -560,7 +650,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     if (leftEnd - st.WindowPadding.x - titleW - pluginW - arrowsW >= 140.0f * s)
     {
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(ColV(Th().accentText), "Chameleon");
+        DrawTitleMeter();
         ImGui::SameLine(0, 16.0f * s);
     }
     ImGui::PopFont();

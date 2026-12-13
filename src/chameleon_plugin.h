@@ -108,6 +108,11 @@ public:
     const std::string& UploadPrepareError() const { return m_uploadPrepareError; }
     void CancelUpload();
 
+    /// The output's peak per channel (linear) since the last call, and whether a sample went over
+    /// full scale (abs > 1). Resets both. For the editor's level meter; any thread.
+    struct OutputPeaks { float peak[2]; bool clipped; };
+    OutputPeaks TakeOutputPeaks();
+
 private:
     explicit ChameleonPlugin(const clap_host* host);
     ~ChameleonPlugin();
@@ -150,6 +155,8 @@ private:
     void CollectParamChanges(const clap_input_events* in, uint32_t frames);
     /// The synth's own edits back to the host as slot events (audio thread or flush).
     void EmitEdits(const host::EditSink& edits, const clap_output_events* out);
+    /// Audio thread: raises m_outPeak and m_outClipped from the block the synth wrote.
+    void MeasurePeaks(float* const* out, int channels, uint32_t frames);
 
     // state
     bool StateSave(const clap_ostream* stream);
@@ -220,6 +227,8 @@ private:
     std::vector<host::MidiEvent> m_events; ///< audio thread
     int64_t m_samplePos = 0;               ///< audio thread
     std::vector<float> m_scratch;          ///< the right channel for a mono output
+    std::atomic<float> m_outPeak[2]{};     ///< audio thread raises, TakeOutputPeaks resets
+    std::atomic<bool> m_outClipped{false};
 
     // slots: m_slots is written on the main thread under m_audioMutex and read under it
     std::array<Slot, kSlots> m_slots{};

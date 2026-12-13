@@ -350,6 +350,31 @@ void ReadTransport(const clap_event_transport* t, host::Transport& out)
 }
 } // namespace
 
+void ChameleonPlugin::MeasurePeaks(float* const* out, int channels, uint32_t frames)
+{
+    bool clipped = false;
+    for (int c = 0; c < channels; ++c)
+    {
+        float peak = 0.0f;
+        for (uint32_t i = 0; i < frames; ++i) peak = std::max(peak, std::fabs(out[c][i]));
+        if (!(peak < 1e30f)) peak = 1e30f; // NaN and inf count as a clip, not as a number
+        clipped |= peak > 1.0f;
+        // the editor resets it between the load and the store at worst: one block is lost
+        if (peak > m_outPeak[c].load(std::memory_order_relaxed)) m_outPeak[c].store(peak, std::memory_order_relaxed);
+    }
+    if (channels == 1 && m_outPeak[0].load(std::memory_order_relaxed) > m_outPeak[1].load(std::memory_order_relaxed))
+        m_outPeak[1].store(m_outPeak[0].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (clipped) m_outClipped.store(true, std::memory_order_relaxed);
+}
+
+ChameleonPlugin::OutputPeaks ChameleonPlugin::TakeOutputPeaks()
+{
+    OutputPeaks r;
+    for (int c = 0; c < 2; ++c) r.peak[c] = m_outPeak[c].exchange(0.0f, std::memory_order_relaxed);
+    r.clipped = m_outClipped.exchange(false, std::memory_order_relaxed);
+    return r;
+}
+
 clap_process_status ChameleonPlugin::Process(const clap_process* pr)
 {
     const uint32_t frames = pr->frames_count;
@@ -438,6 +463,7 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     m_samplePos += frames;
 
     m_live->Process(block);
+    MeasurePeaks(block.out, out[1] ? 2 : 1, frames);
     EmitEdits(edits, pr->out_events);
     if (pr->audio_outputs_count > 0) pr->audio_outputs[0].constant_mask = 0;
     return CLAP_PROCESS_CONTINUE;

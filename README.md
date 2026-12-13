@@ -46,6 +46,12 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   one by one and filtered on the computer, since `/v1/assets` has no favorites filter). The marks
   load once after sign-in (`GET /v1/me/favorites`, `GET /v1/me/ratings`). Voting needs a confirmed
   email address on sample.cloud; a refused vote is undone and the status line says why.
+- **Level meter.** The "Chameleon" title in the bar is the output meter: its letters fill from left
+  to right with the peak level (-48 to 0 dBFS; the upper half of the letters is the left channel,
+  the lower half the right), turn yellow from -9 dB, and a bright sliver marks the peak hold. When a
+  sample goes over full scale the whole word turns red for a moment; a click resets it. The audio
+  thread only keeps the peaks since the editor's last frame (atomics); the editor applies the
+  release. `SCC_EDITOR_METER=<linear peak>` fixes the level for screenshots.
 - **Applying a preset.** A click gets the preset into your sample.cloud library, downloads it, and,
   if needed, loads the synth it is for (CLAP preferred, see Settings). Then it is applied by the
   first route that fits:
