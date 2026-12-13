@@ -11,7 +11,7 @@
 //
 //   scc-test-host <Chameleon.clap> [--plugin <clap|vst3> <id> <module path>] [--preset <file>]
 //                 [--load <state file>] [--save <state file>] [--out <wav>] [--seconds <s>]
-//                 [--gui <seconds>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
+//                 [--gui <seconds>] [--gui-scale <factor>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
 //                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>] [--serve-wav <wav>]
 //
 // Exit code 0 when the render is not silent (or with no --out), 1 when it is, 2 on errors.
@@ -332,7 +332,7 @@ int main(int argc, char** argv)
     bool listParams = false;
     int setSlot = -1;
     double setValue = 0.0;
-    double seconds = 3.0, guiSeconds = 0.0, serveSeconds = 0.0;
+    double seconds = 3.0, guiSeconds = 0.0, serveSeconds = 0.0, guiScale = 1.0;
     int rate = 48000;
     uint32_t block = 256;
     for (size_t i = 2; i < args.size(); ++i)
@@ -351,6 +351,7 @@ int main(int argc, char** argv)
         else if (a == "--out") outFile = next();
         else if (a == "--seconds") seconds = std::atof(next().c_str());
         else if (a == "--gui") guiSeconds = std::atof(next().c_str());
+        else if (a == "--gui-scale") guiScale = std::atof(next().c_str()); // 2: a sharp picture for the web
         else if (a == "--window-shot") windowShot = next();
         else if (a == "--rate") rate = std::atoi(next().c_str());
         else if (a == "--block") block = uint32_t(std::atoi(next().c_str()));
@@ -592,9 +593,10 @@ int main(int argc, char** argv)
     if (guiSeconds > 0 && gui && gui->is_api_supported(plugin, CLAP_WINDOW_API_WIN32, false))
     {
         gui->create(plugin, CLAP_WINDOW_API_WIN32, false);
-        gui->set_scale(plugin, 1.0);
+        gui->set_scale(plugin, guiScale > 0 ? guiScale : 1.0);
         uint32_t w = 0, h = 0;
         gui->get_size(plugin, &w, &h);
+        gui->set_size(plugin, w, h); // the size at the new scale, as a DAW does
         HWND hwnd = MakeWindow(w, h);
         clap_window win{};
         win.api = CLAP_WINDOW_API_WIN32;

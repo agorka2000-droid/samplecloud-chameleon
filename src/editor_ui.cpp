@@ -244,6 +244,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
+    if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
     if (const char* q = std::getenv("SCC_EDITOR_QUERY")) snprintf(m_query, sizeof m_query, "%s", q), m_queryDirty = true;
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
     m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
@@ -1337,7 +1338,9 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     ImGui::TableSetupColumn("##marks", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize,
                             ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().ItemSpacing.x);
     ImGui::TableHeadersRow();
-    const std::string& current = m_plugin.Preset().assetId;
+    // SCC_EDITOR_SELECT=<n>: the n-th result stands for the loaded preset (screenshots)
+    const std::string& current = m_devSelect >= 0 && size_t(m_devSelect) < v.results.size() ? v.results[size_t(m_devSelect)].id
+                                                                                             : m_plugin.Preset().assetId;
     for (const auto& a : v.results)
     {
         const PresetMeta m = MetaOf(a);
@@ -1376,7 +1379,7 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     ImGui::BeginChild("##details", ImVec2(0, detailsH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     // The loaded preset's like, dislike and heart, at the top right while the strip is about it:
     // only a preset one has heard gets rated.
-    const std::string& loadedId = m_plugin.Preset().assetId;
+    const std::string& loadedId = current;
     const bool marks = !loadedId.empty() && !hoveredAsset && !v.installing;
     if (marks)
     {

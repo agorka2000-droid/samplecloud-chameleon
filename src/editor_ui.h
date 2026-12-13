@@ -143,6 +143,7 @@ private:
     float m_clipAge = 1e9f;     ///< seconds since the output last clipped
     float m_meterActive = 0.0f; ///< 0: silence (the plain light title), 1: sound (dark letters, filled)
     float m_devMeter = -1.0f;   ///< SCC_EDITOR_METER: a fixed linear peak for screenshots
+    int m_devSelect = -1;       ///< SCC_EDITOR_SELECT: this result shows as the loaded preset
     const void* m_appliedTheme = nullptr;
 
     Page m_page = Page::Browser;
