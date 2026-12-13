@@ -99,8 +99,10 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   sound back, and plays the catalog's preview phrase on a thread of its own (the category picks the
   phrase and note; float WAV), then whatever else the server asks for in the upload-config's
   `renders` (today `note`: one long note at C3, the timbre the catalog compares on its own), each
-  from a fresh instance, as the server renders them. Renders with a phrase Chameleon does not know
-  are skipped; without `renders` (an older server) it makes the preview only. All of them go up
+  from a fresh instance, as the server renders them. The notes of each phrase come from the server
+  too (the upload-config's `phrases`), so a phrase changes or a new one comes without a Chameleon
+  release; Chameleon's own copy plays only when the server sent none (an older server). Renders
+  with a phrase neither sent nor known are skipped; without `renders` it makes the preview only. All of them go up
   with the preset (`preview`, plus `renders` in `POST /v1/me/presets/uploads`; `src/upload_plan.cpp`). The form asks for a title, category, tags, description,
   license, and whether to publish now; the preset is private until published. It starts from what
   the synth's own state says about the patch (`src/patch_info.*`): the name picked in the synth's
@@ -160,7 +162,7 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `set_cloud_preset_tags` | sets the category and the tags (`tags` replaces them, `add_tags` / `remove_tags` change them) of one of the user's uploads; needs the upload sign-in (presets:write) |
 | `list_parameters` | the synth's parameters with values and display text, filtered by `query`, `changed_only`, paged |
 | `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |
-| `render` | plays notes (or a preview phrase) on a second instance of the synth with the current sound, reset before each render, and returns a `render_id`, an analysis, a spectrogram and a spectrum (PNG), and the WAV (a path and an MCP resource). For this render only, the synth keeping its sound: a snapshot, a library preset (`preset`), assets, `bypass` groups from the profile (effects, one effect, an oscillator, Vital's random phase), `state_values`, parameter `overrides`, a `fresh_instance`; `compare_to` an earlier render |
+| `render` | plays notes (or a preview phrase, with the notes sample.cloud plays it with: `GET /v1/phrases`, fetched at most every 10 minutes, Chameleon's own copy when out of reach) on a second instance of the synth with the current sound, reset before each render, and returns a `render_id`, an analysis, a spectrogram and a spectrum (PNG), and the WAV (a path and an MCP resource). For this render only, the synth keeping its sound: a snapshot, a library preset (`preset`), assets, `bypass` groups from the profile (effects, one effect, an oscillator, Vital's random phase), `state_values`, parameter `overrides`, a `fresh_instance`; `compare_to` an earlier render |
 | `render_batch` | up to 16 such variations with the same notes, as a table; `baseline` compares each to one of them |
 | `read_render` | a render's samples as an embedded `audio/wav` resource, not normalized (32-bit float or 16-bit, stereo or mono, a time window); the renders are also MCP resources `chameleon://renders/<id>.wav` (the newest 64) |
 | `compare_renders` | how two renders differ: in samples (phase counts) and in magnitude spectra over time (phase does not), with the analysis numbers side by side |
@@ -271,7 +273,7 @@ then reads it back through the synth after the render.
 
 `ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed, the unit
 tests (`listen-test` checks the `listen` tool's default render and compare, audio, request, retries and summary
-with a fake transport, no network; `upload-test` the upload-config's `renders`, which renders an upload makes, the
+with a fake transport, no network; `upload-test` the upload-config's `renders` and `phrases` (and that sample.cloud's phrases, `tools/phrases_fixture.json`, are Chameleon's own note for note), which renders an upload makes, the
 upload request and which bytes go to each file; `preview-job-test` renders a preview and a note from Surge XT, each
 from a fresh instance), and the crash guard: `scc-crashy.clap`, a test synth that crashes or throws where `SCC_CRASHY`
 says (`create`, `init`, `activate`, `process`, `state`, `throw-process`), must be stopped with the host
@@ -353,6 +355,7 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 | `src/patch_info.*` | the patch name, author, category and comment in a synth's state, for the upload form |
 | `src/preview_job.*`, `src/host/preview_render.*` | the renders of an uploaded preset (its preview, a long note...): a fresh synth instance plays each phrase |
 | `src/upload_plan.cpp` | the upload-config, which renders an upload makes, the upload request and its files (no network; `upload-test`) |
+| `src/phrase_book.*` | the phrases as sample.cloud sends them (upload-config, `GET /v1/phrases`): their notes at a root, Chameleon's own copy as the fallback |
 | `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |
 | `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py`, `release_check.py`, the ctests, `test_plugins/crashy_clap.cpp` |

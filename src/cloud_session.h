@@ -7,6 +7,8 @@
 // All instances in a process share one samplecloud::Client. Chameleon uses the OAuth client and the
 // credential store of SampleCloud Player, so signing in to one signs in to both.
 
+#include "phrase_book.h"
+
 #include <samplecloud/samplecloud.h>
 
 #include <atomic>
@@ -60,11 +62,14 @@ struct PluginProduct
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j);
 
 /// A render the server wants made for each uploaded preset (upload-config "renders"): its name, and a
-/// phrase (host::IsPreviewPhrase) at root, or "category": the chosen category's phrase and root.
+/// phrase at root, or "category": the chosen category's phrase and root. RendersToMake fills in the
+/// notes to play (phrase_book.h) and the longest tail.
 struct UploadRender
 {
     std::string name, phrase;
     int root = 48;
+    std::vector<host::Note> notes;
+    double tailMax = 2.0;
 };
 
 /// What the preset upload form offers (GET /v1/me/presets/upload-config).
@@ -76,7 +81,7 @@ struct UploadConfig
     std::string profileUrl, accountUrl;
     struct Category
     {
-        std::string name, phrase; ///< phrase: what the preview plays (host::IsPreviewPhrase)
+        std::string name, phrase; ///< phrase: what the preview plays (a phrase of UploadConfig::phrases)
         int root = 48;
     };
     std::vector<Category> categories;
@@ -93,6 +98,8 @@ struct UploadConfig
     using Render = UploadRender;
     std::vector<Render> renders;
     bool rendersGiven = false;
+    /// The notes of the phrases ("phrases", "tail_max_s"); empty from an older server: Chameleon's own.
+    PhraseBook phrases;
 };
 
 /// Parses GET /v1/me/presets/upload-config (src/upload_plan.cpp).

@@ -3,8 +3,11 @@
 
 #include "cloud_session.h"
 #include "host/preview_render.h"
+#include "phrase_book.h"
 
+#include <cmath>
 #include <cstdio>
+#include <fstream>
 
 using nlohmann::json;
 using namespace scc;
@@ -106,11 +109,91 @@ void TestBodyAndFiles()
 }
 } // namespace
 
+bool SameNotes(const std::vector<host::Note>& a, const std::vector<host::Note>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::abs(a[i].start - b[i].start) > 1e-9 || std::abs(a[i].length - b[i].length) > 1e-9 || a[i].note != b[i].note ||
+            a[i].velocity != b[i].velocity)
+            return false;
+    return true;
+}
+
+void TestPhraseBook()
+{
+    // the server's phrases are Chameleon's own, note for note (the copy an older server leaves it with)
+    std::ifstream in(SCC_PHRASES_FIXTURE);
+    CHECK(in.good());
+    const json fixture = json::parse(in, nullptr, false);
+    const PhraseBook server = ParsePhraseBook(fixture);
+    CHECK(server.phrases.size() == 5);
+    CHECK(server.tailMax == 2.0);
+    for (const char* name : {"arp-chord", "chord", "bass", "hits", "note"})
+        for (int root : {36, 48, 60})
+        {
+            CHECK(server.phrases.count(name) == 1);
+            CHECK(SameNotes(NotesOf(server, name, root), host::PhraseNotes(name, root)));
+        }
+
+    // a phrase only the server knows, a changed one, and ones that break the limits
+    const json j = {{"tail_max_s", 3.5},
+                    {"phrases",
+                     {{"pluck", json::array({{{"n", 0}, {"start", 0}, {"length", 0.1}}, {{"n", 12}, {"start", 0.5}, {"length", 0.1}, {"velocity", 90}}})},
+                      {"note", json::array({{{"n", 0}, {"start", 0}, {"length", 2}, {"velocity", 80}}})},
+                      {"too-long", json::array({{{"n", 0}, {"start", 19}, {"length", 2}}})},
+                      {"bad-velocity", json::array({{{"n", 0}, {"start", 0}, {"length", 1}, {"velocity", 0}}})},
+                      {"not-notes", "chord"},
+                      {"empty", json::array()},
+                      {"category", json::array({{{"n", 0}, {"start", 0}, {"length", 1}}})}}}};
+    const PhraseBook b = ParsePhraseBook(j);
+    CHECK(b.tailMax == 3.5);
+    CHECK(b.phrases.size() == 2);
+    CHECK(KnowsPhrase(b, "pluck"));
+    CHECK(KnowsPhrase(b, "bass")); // Chameleon's own still plays
+    CHECK(!KnowsPhrase(b, "too-long"));
+    CHECK(!KnowsPhrase(b, "category"));
+    const auto pluck = NotesOf(b, "pluck", 60);
+    CHECK(pluck.size() == 2 && pluck[1].note == 72 && pluck[1].start == 0.5 && pluck[1].velocity == 90 && pluck[0].velocity == 100);
+    const auto note = NotesOf(b, "note", 48);
+    CHECK(note.size() == 1 && note[0].length == 2.0 && note[0].velocity == 80); // the server's wins
+    CHECK(NotesOf(b, "chord", 127)[1].note == 127);                            // clamped to MIDI
+    CHECK(NotesOf(b, "nope", 48).empty());
+    const auto names = PhraseNames(b);
+    CHECK(names.size() == 6 && names[0] == "note" && names[1] == "pluck" && names.back() == "hits");
+    CHECK(ParsePhraseBook(json::object()).phrases.empty() && ParsePhraseBook(json::object()).tailMax == 2.0);
+    CHECK(ParsePhraseBook(json{{"tail_max_s", 99}}).tailMax == 10.0);
+
+    // upload-config: the renders play the server's notes; a phrase only it knows is rendered too
+    json config = {{"categories", json::array({{{"name", "Plucks"}, {"phrase", "pluck"}, {"root", 60}}})},
+                   {"renders", json::array({{{"name", "preview"}, {"phrase", "category"}}, {{"name", "note"}, {"phrase", "note"}, {"root", 48}},
+                                            {{"name", "stab"}, {"phrase", "pluck"}, {"root", 36}}, {{"name", "odd"}, {"phrase", "unknown"}}})},
+                   {"phrases", j["phrases"]},
+                   {"tail_max_s", 3.5}};
+    const UploadConfig c = ParseUploadConfig(config);
+    const auto renders = RendersToMake(c, "pluck", 60);
+    CHECK(renders.size() == 3);
+    CHECK(renders[0].name == "preview" && renders[0].phrase == "pluck" && renders[0].notes.size() == 2 && renders[0].notes[0].note == 60);
+    CHECK(renders[0].tailMax == 3.5);
+    CHECK(renders[1].name == "note" && renders[1].notes.size() == 1 && renders[1].notes[0].length == 2.0);
+    CHECK(renders[2].name == "stab" && renders[2].notes[1].note == 48);
+    // an older server sends no phrases: Chameleon's own, and a phrase it does not know falls back to arp-chord
+    config.erase("phrases");
+    const auto old = RendersToMake(ParseUploadConfig(config), "pluck", 60);
+    CHECK(old.size() == 2 && old[0].phrase == "arp-chord" && SameNotes(old[0].notes, host::PhraseNotes("arp-chord", 60)));
+    CHECK(old[1].name == "note" && SameNotes(old[1].notes, host::PhraseNotes("note", 48)) && old[1].tailMax == 2.0);
+
+    // the book is shared by the process
+    CHECK(PhrasesAge() < 0);
+    RememberPhrases(b);
+    CHECK(PhrasesAge() >= 0 && CurrentPhrases().phrases.count("pluck") == 1);
+}
+
 int main()
 {
     TestNotePhrase();
     TestConfig();
     TestBodyAndFiles();
+    TestPhraseBook();
     if (g_failures) std::fprintf(stderr, "%d check(s) failed\n", g_failures);
     else std::printf("upload: all checks passed\n");
     return g_failures ? 1 : 0;

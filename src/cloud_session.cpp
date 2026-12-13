@@ -726,6 +726,8 @@ void CloudSession::LoadUploadConfig()
             {
                 v.uploadConfig = ParseUploadConfig(*r);
                 v.uploadConfigLoaded = true;
+                // MCP render and listen play the same phrases
+                if (!v.uploadConfig.phrases.phrases.empty()) RememberPhrases(v.uploadConfig.phrases);
                 return;
             }
             // signed out: the sign-in prompt is the answer, and the config loads again after it

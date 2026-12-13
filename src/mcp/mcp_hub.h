@@ -146,6 +146,9 @@ private:
     void LoadCloudPreset(Entry& e, const nlohmann::json& args, Reply reply);
     /// Runs then() once the instance has the list of sample.cloud's synths (loading it if needed).
     void WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
+    /// Runs then once the phrases are fresh from sample.cloud (GET /v1/phrases, at most every
+    /// 10 minutes); without an answer in a few seconds, with the phrases it has (phrase_book.h).
+    void WithPhrases(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
     /// Runs work on a worker thread (it may block on the network) and replies with its result
     /// as tool content; a thrown error becomes the tool's error.
     void InBackground(uint32_t instance, Reply reply, std::function<nlohmann::json()> work, int timeoutMs = 60000);
@@ -174,6 +177,7 @@ private:
 
     std::vector<std::unique_ptr<Entry>> m_entries;
     std::vector<Op> m_ops;
+    Clock::time_point m_phrasesAsked{}; ///< when WithPhrases last asked sample.cloud for the phrases
     uint32_t m_nextId = 1;
     bool m_toolsSet = false;
 };

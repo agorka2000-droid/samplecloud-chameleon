@@ -1,0 +1,51 @@
+{
+  "object": "phrases",
+  "phrases": {
+    "arp-chord": [
+      {"n": 0, "start": 0, "length": 0.2, "velocity": 100},
+      {"n": 3, "start": 0.25, "length": 0.2, "velocity": 100},
+      {"n": 7, "start": 0.5, "length": 0.2, "velocity": 100},
+      {"n": 12, "start": 0.75, "length": 0.2, "velocity": 100},
+      {"n": 15, "start": 1, "length": 0.2, "velocity": 100},
+      {"n": 12, "start": 1.25, "length": 0.2, "velocity": 100},
+      {"n": 7, "start": 1.5, "length": 0.2, "velocity": 100},
+      {"n": 3, "start": 1.75, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 2, "length": 2, "velocity": 100},
+      {"n": 7, "start": 2, "length": 2, "velocity": 100},
+      {"n": 12, "start": 2, "length": 2, "velocity": 100},
+      {"n": 15, "start": 2, "length": 2, "velocity": 100}
+    ],
+    "chord": [
+      {"n": 0, "start": 0, "length": 4, "velocity": 100},
+      {"n": 7, "start": 0, "length": 4, "velocity": 100},
+      {"n": 12, "start": 0, "length": 4, "velocity": 100},
+      {"n": 15, "start": 0, "length": 4, "velocity": 100}
+    ],
+    "bass": [
+      {"n": 0, "start": 0, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 0.25, "length": 0.2, "velocity": 100},
+      {"n": 12, "start": 0.5, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 0.75, "length": 0.2, "velocity": 100},
+      {"n": 10, "start": 1, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 1.25, "length": 0.2, "velocity": 100},
+      {"n": 7, "start": 1.5, "length": 0.2, "velocity": 100},
+      {"n": 3, "start": 1.75, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 2, "length": 1.75, "velocity": 100}
+    ],
+    "hits": [
+      {"n": 0, "start": 0, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 0.25, "length": 0.2, "velocity": 100},
+      {"n": 12, "start": 0.5, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 0.75, "length": 0.2, "velocity": 100},
+      {"n": 7, "start": 1, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 1.25, "length": 0.2, "velocity": 100},
+      {"n": 12, "start": 1.5, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 1.75, "length": 0.2, "velocity": 100},
+      {"n": 0, "start": 2, "length": 0.5, "velocity": 100}
+    ],
+    "note": [
+      {"n": 0, "start": 0, "length": 3, "velocity": 100}
+    ]
+  },
+  "tail_max_s": 2
+}

@@ -35,7 +35,7 @@ bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPa
     m_presetPath = presetPath;
     m_specs = std::move(specs);
     for (auto& s : m_specs)
-        if (!host::IsPreviewPhrase(s.phrase)) s.phrase = "arp-chord";
+        if (s.notes.empty() && !host::IsPreviewPhrase(s.phrase)) s.phrase = "arp-chord";
     m_index = 0;
     m_rate = rate >= 8000 ? rate : kRate;
     return StartOne(error);
@@ -75,7 +75,9 @@ bool PreviewJob::StartOne(std::string& error)
             p.Process(b);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        if (!m_cancel) m_render = host::RenderPhrase(p, spec.phrase, spec.root, m_rate, kBlock, {}, &m_cancel);
+        if (!m_cancel)
+            m_render = spec.notes.empty() ? host::RenderPhrase(p, spec.phrase, spec.root, m_rate, kBlock, {}, &m_cancel)
+                                          : host::RenderNotes(p, spec.notes, m_rate, kBlock, {}, &m_cancel, spec.tailMax);
         p.StopProcessing();
         m_finished = true;
     });

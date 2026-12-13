@@ -121,6 +121,8 @@ set(SCC_SOURCES
     src/chameleon_state.h
     src/cloud_session.cpp
     src/upload_plan.cpp
+    src/phrase_book.cpp
+    src/phrase_book.h
     src/cloud_session.h
     src/editor_platform.h
     src/editor_ui.cpp
@@ -271,8 +273,10 @@ if(SCC_BUILD_TESTS)
     set_target_properties(listen-test PROPERTIES FOLDER tools)
     add_test(NAME listen COMMAND listen-test)
 
-    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/host/preview_render.cpp)
+    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/phrase_book.cpp src/host/preview_render.cpp)
     target_include_directories(upload-test PRIVATE src)
+    # sample.cloud's phrases as GET /v1/phrases sends them (SampleCloud packages/core/src/phrases.ts)
+    target_compile_definitions(upload-test PRIVATE SCC_PHRASES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tools/phrases_fixture.json")
     target_link_libraries(upload-test PRIVATE samplecloud::samplecloud nlohmann_json::nlohmann_json)
     scc_set_warnings(upload-test)
     set_target_properties(upload-test PROPERTIES FOLDER tools)

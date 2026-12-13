@@ -62,22 +62,30 @@ UploadConfig ParseUploadConfig(const nlohmann::json& j)
             if (x.is_object() && !JsonString(x, "name").empty())
                 c.renders.push_back({JsonString(x, "name"), JsonString(x, "phrase"), JsonInt(x, "root", 48)});
     }
+    c.phrases = ParsePhraseBook(j);
     return c;
 }
 
 std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot)
 {
-    const std::string preview = host::IsPreviewPhrase(categoryPhrase) ? categoryPhrase : "arp-chord";
-    std::vector<UploadConfig::Render> out{{"preview", preview, categoryRoot}};
+    const PhraseBook& book = config.phrases;
+    const std::string preview = KnowsPhrase(book, categoryPhrase) ? categoryPhrase : "arp-chord";
+    auto make = [&](const std::string& name, const std::string& phrase, int root) {
+        UploadConfig::Render r{name, phrase, std::clamp(root, 0, 127)};
+        r.notes = NotesOf(book, phrase, r.root);
+        r.tailMax = book.tailMax;
+        return r;
+    };
+    std::vector<UploadConfig::Render> out{make("preview", preview, categoryRoot)};
     if (!config.rendersGiven) return out;
     for (const auto& r : config.renders)
     {
         // "preset" names the preset file itself; the preview is always the category's phrase
         if (r.name == "preview" || r.name == "preset") continue;
         if (std::any_of(out.begin(), out.end(), [&](const UploadConfig::Render& o) { return o.name == r.name; })) continue;
-        if (r.phrase == "category") out.push_back({r.name, preview, categoryRoot});
-        else if (host::IsPreviewPhrase(r.phrase)) out.push_back({r.name, r.phrase, std::clamp(r.root, 0, 127)});
-        // a phrase this Chameleon does not know: skipped, the server makes do without it
+        if (r.phrase == "category") out.push_back(make(r.name, preview, categoryRoot));
+        else if (KnowsPhrase(book, r.phrase)) out.push_back(make(r.name, r.phrase, r.root));
+        // a phrase neither sent nor known: skipped, the server makes do without it
     }
     return out;
 }

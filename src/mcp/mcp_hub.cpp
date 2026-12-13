@@ -4,6 +4,7 @@
 #include "cloud_session.h"
 #include "host/sound_analysis.h"
 #include "listen.h"
+#include "phrase_book.h"
 #include "mcp_server.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
@@ -395,11 +396,21 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (!e->plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded in instance " + std::to_string(e->id) + ": load_synth first"));
         if (name == "list_parameters") return reply(Ok(ListParameters(*e, args)));
         if (name == "set_parameters") return SetParameters(*e, args, reply);
-        if (name == "render") return Render(*e, args, reply);
-        if (name == "render_batch") return RenderBatch(*e, args, reply);
+        if (name == "render" || name == "render_batch" || name == "listen")
+            return WithPhrases(*e, reply, [this, name, args](Entry& e, Reply reply) {
+                try
+                {
+                    if (name == "render") return Render(e, args, reply);
+                    if (name == "render_batch") return RenderBatch(e, args, reply);
+                    return Listen(e, args, reply);
+                }
+                catch (const std::exception& ex)
+                {
+                    reply(mcp::ToolError(ex.what()));
+                }
+            });
         if (name == "read_render") return reply(ReadRender(args));
         if (name == "compare_renders") return reply(Ok(CompareRenders(args)));
-        if (name == "listen") return Listen(*e, args, reply);
         if (name == "snapshot") return reply(Ok(Snapshot(*e, args)));
         if (name == "set_preset_name") return reply(Ok(SetPresetName(*e, args)));
         if (name == "describe_patch") return reply(Ok(DescribePatch(*e, args)));
@@ -1353,6 +1364,7 @@ void McpHub::RenderArgs(const json& args, RenderJob& job, bool batch)
 {
     std::vector<host::Note>& notes = job.notes;
     const std::string phrase = ArgString(args, "phrase");
+    double tailDefault = 2.0;
     if (args.contains("notes") && !args["notes"].is_null())
     {
         if (!args["notes"].is_array() || args["notes"].empty()) throw std::runtime_error("\"notes\" is a list of notes");
@@ -1376,17 +1388,25 @@ void McpHub::RenderArgs(const json& args, RenderJob& job, bool batch)
     }
     else if (!phrase.empty())
     {
-        if (!host::IsPreviewPhrase(phrase)) throw std::runtime_error("\"phrase\" is arp-chord, chord, bass, hits or note");
+        // the phrases as sample.cloud plays them for its previews (GET /v1/phrases), else Chameleon's own
+        const PhraseBook book = CurrentPhrases();
+        if (!KnowsPhrase(book, phrase))
+        {
+            std::string names;
+            for (const auto& n : PhraseNames(book)) names += (names.empty() ? "" : ", ") + n;
+            throw std::runtime_error("\"phrase\" is one of: " + names);
+        }
         int root = 48;
         if (args.contains("root")) root = NoteArg(args["root"]);
-        notes = host::PhraseNotes(phrase, root);
+        notes = NotesOf(book, phrase, root);
+        tailDefault = book.tailMax;
     }
     else
         notes.push_back({0.0, 1.5, 48, 100});
     double end = 0;
     for (const auto& n : notes) end = std::max(end, n.start + n.length);
     if (end > kMaxNotesEnd) throw std::runtime_error("the notes must end within 20 s");
-    job.tail = std::clamp(ArgDouble(args, "tail_max_s", 2.0), 0.0, kMaxTail);
+    job.tail = std::clamp(ArgDouble(args, "tail_max_s", tailDefault), 0.0, kMaxTail);
     job.spectrogram = job.spectrum = !batch;
     if (args.contains("images") && args["images"].is_array())
     {
@@ -2030,6 +2050,51 @@ void McpHub::WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Re
             return true;
         }
         return false;
+    };
+    m_ops.push_back(std::move(op));
+}
+
+void McpHub::WithPhrases(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then)
+{
+    const double age = PhrasesAge();
+    if (age >= 0.0 && age < 600.0) return then(e, reply);
+    // offline, or a server without /v1/phrases: ask again in a minute, not on every render
+    const auto now = Clock::now();
+    if (m_phrasesAsked.time_since_epoch().count() != 0 && now - m_phrasesAsked < std::chrono::seconds(60)) return then(e, reply);
+    auto client = e.plugin->Cloud().Client();
+    if (!client) return then(e, reply);
+    m_phrasesAsked = now;
+    struct Fetch
+    {
+        std::mutex mutex;
+        bool done = false;
+    };
+    auto fetch = std::make_shared<Fetch>();
+    std::thread([client, fetch] {
+        int status = 0;
+        auto r = client->Call("GET", "/v1/phrases", {}, nullptr, samplecloud::Client::Auth::None, {}, &status);
+        if (r)
+        {
+            const PhraseBook book = ParsePhraseBook(*r);
+            if (!book.phrases.empty()) RememberPhrases(book);
+        }
+        std::lock_guard<std::mutex> lock(fetch->mutex);
+        fetch->done = true;
+    }).detach();
+    const uint32_t id = e.id;
+    Op op;
+    op.instance = id;
+    op.deadline = Clock::now() + std::chrono::seconds(5);
+    op.reply = reply;
+    op.step = [this, id, reply, then, fetch](bool timedOut) {
+        {
+            std::lock_guard<std::mutex> lock(fetch->mutex);
+            if (!fetch->done && !timedOut) return false;
+        }
+        // an older server, or none in reach: the phrases it sent before, or Chameleon's own
+        if (Entry* e = ById(id)) then(*e, reply);
+        else reply(mcp::ToolError("the Chameleon instance is gone"));
+        return true;
     };
     m_ops.push_back(std::move(op));
 }
@@ -2678,8 +2743,8 @@ json McpHub::Tools()
                                      ]
                                  }
                              },
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits", "note"],
-                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM); note: one note held 3 s, the timbre alone"},
+                             "phrase": {"type": "string",
+                                        "description": "instead of notes: a preview phrase as sample.cloud plays it (120 BPM): arp-chord, chord, bass, hits, or note (one note held 3 s, the timbre alone); sample.cloud may add phrases, and an unknown name is answered with the list"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8,
                                             "description": "release tail kept after the last note-off, until silence; default 2"},
@@ -2723,8 +2788,8 @@ json McpHub::Tools()
                                      ]
                                  }
                              },
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits", "note"],
-                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM); note: one note held 3 s, the timbre alone"},
+                             "phrase": {"type": "string",
+                                        "description": "instead of notes: a preview phrase as sample.cloud plays it (120 BPM): arp-chord, chord, bass, hits, or note (one note held 3 s, the timbre alone); sample.cloud may add phrases, and an unknown name is answered with the list"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8,
                                             "description": "release tail kept after the last note-off, until silence; default 2"},
@@ -2772,7 +2837,7 @@ json McpHub::Tools()
                          R"J({
                              "render_id": {"type": "string", "description": "a render to send; leave out to render the current sound first"},
                              "notes": {"type": "array", "description": "without render_id: what to play, as in render; compares well with loops and one-shots, not with preset previews"},
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits", "note"], "description": "without render_id: the preview phrase for the sound's category (see above); default note, one long note"},
+                             "phrase": {"type": "string", "description": "without render_id: the preview phrase for the sound's category (see above); default note, one long note"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8},
                              "snapshot": {"type": "string", "description": "without render_id: render this snapshot instead of the current sound"},

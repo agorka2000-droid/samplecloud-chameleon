@@ -946,7 +946,7 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
     if (!m_previewJob) m_previewJob = std::make_unique<PreviewJob>();
     const int rate = m_active && m_sampleRate >= 8000.0 ? int(std::lround(m_sampleRate)) : PreviewJob::kRate;
     std::vector<PreviewJob::Spec> specs;
-    for (const auto& r : renders) specs.push_back({r.name, r.phrase, r.root});
+    for (const auto& r : renders) specs.push_back({r.name, r.phrase, r.root, r.notes, r.tailMax});
     if (!m_previewJob->Start(d, path.u8string(), std::move(specs), rate, error)) return false;
     m_pendingUpload = std::make_unique<PresetUpload>(std::move(form));
     m_pendingPreviewBytes = previewBytes;
