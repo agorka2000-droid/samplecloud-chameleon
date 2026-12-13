@@ -28,6 +28,8 @@ try {
     Copy-Item -Recurse $vst3 $OutDir
     Copy-Item $app.FullName, $scanner $OutDir
     Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, TRADEMARKS.md $OutDir
+    # symbols stay in the build folder (the build writes a .pdb beside each binary, the VST3's in its bundle)
+    Get-ChildItem $OutDir -Recurse -Filter *.pdb | Remove-Item -Force
 
     # Where FetchContent put each dependency: build/_deps, or a local checkout the cache points at.
     $cache = @{}

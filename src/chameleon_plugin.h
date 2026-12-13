@@ -194,6 +194,9 @@ private:
     const clap_host_latency* m_hostLatency = nullptr;
     const clap_host_gui* m_hostGui = nullptr;
     const clap_host_params* m_hostParams = nullptr;
+    // SAVIHost (checked with its September 2026 build) crashes, with the audio running, on any of
+    // these requests from a plugin: Chameleon makes none there (Init)
+    bool m_hostRequests = true;
 
     // the hosted plugin: owned and changed by the main thread; m_live is what the audio thread
     // plays, under m_audioMutex

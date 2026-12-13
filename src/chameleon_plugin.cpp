@@ -227,6 +227,16 @@ bool ChameleonPlugin::Init()
         m_hostGui = static_cast<const clap_host_gui*>(m_host->get_extension(m_host, CLAP_EXT_GUI));
         m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
     }
+    // SAVIHost takes a plugin's requests (callback, restart, process, params rescan and flush,
+    // latency changed) into a queue that its audio thread may empty; there it looks for its main
+    // window, finds none and crashes (SAVIHost.exe+0x2ed30). state.mark_dirty is safe. Chameleon's
+    // idle timer does without the rest there.
+    if (m_host && m_host->name && std::strncmp(m_host->name, "SAVIHost", 8) == 0)
+    {
+        m_hostRequests = false;
+        m_hostParams = nullptr;
+        m_hostLatency = nullptr;
+    }
     ++g_instances;
     m_idleTimer = platform::StartTimer(kIdleMs, [this] { Idle(); });
     McpHub::Instance().Register(this);
@@ -237,8 +247,8 @@ bool ChameleonPlugin::Init()
 CloudSession& ChameleonPlugin::Cloud()
 {
     if (!m_cloud)
-        m_cloud = std::make_unique<CloudSession>([host = m_host] {
-            if (host && host->request_callback) host->request_callback(host);
+        m_cloud = std::make_unique<CloudSession>([host = m_host, ok = m_hostRequests] {
+            if (ok && host && host->request_callback) host->request_callback(host);
         });
     return *m_cloud;
 }
@@ -774,7 +784,7 @@ void ChameleonPlugin::CheckLatency()
 {
     if (!m_active) return;
     const uint32_t now = m_hosted && m_hosted->IsActive() ? m_hosted->Latency() : 0;
-    if (now != m_reportedLatency && m_host && m_host->request_restart) m_host->request_restart(m_host);
+    if (now != m_reportedLatency && m_hostRequests && m_host && m_host->request_restart) m_host->request_restart(m_host);
 }
 
 void ChameleonPlugin::RestartHosted()

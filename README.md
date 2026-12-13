@@ -273,6 +273,18 @@ violation) or a C++ exception in a call into it is caught, the synth is stopped 
 calls, never destroyed) and the status line says what crashed; the DAW goes on. What the guard cannot
 catch: a crash on the synth's own threads or in its window's messages, which the DAW delivers.
 
+SAVIHost crashes (`SAVIHost.exe+0x2ed30`) when a CLAP plugin asks it for anything while its audio
+runs (callback, restart, process, params rescan or flush, latency changed): it may handle the request
+on the audio thread, where it finds no main window. Chameleon makes none of these requests in
+SAVIHost (`ChameleonPlugin::Init`).
+
+To find a crash afterwards (Windows): create the folder `%LOCALAPPDATA%\sample.cloud\chameleon\crash-dumps`.
+From the next start Chameleon writes a minidump (`.dmp`) and a short `.txt` (exception, module and
+offset) there for each of the first five crashes in the process: in Chameleon, the synth or the host,
+caught or not (`src/win32/crash_dumps_win32.cpp`). Release builds keep a `.pdb` beside each binary in
+`build/plugins` (not in the installer), so a dump of a build from this folder opens in Visual Studio or
+WinDbg with Chameleon's function names.
+
 Other tools:
 
 - `scc-scan <clap|vst3> <module>` lists a module's plugin classes as JSON (what the scanner does).

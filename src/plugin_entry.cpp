@@ -3,6 +3,7 @@
 #include "plugin_entry.h"
 
 #include "chameleon_plugin.h"
+#include "crash_dumps.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
 #include "scan_process.h"
@@ -42,9 +43,17 @@ clap_plugin_factory_as_vst3 MakeVst3Factory()
 const clap_plugin_factory_as_vst3 kVst3Factory = MakeVst3Factory();
 } // namespace
 
-bool scc_entry_init(const char* /*pluginPath*/) { return true; }
+bool scc_entry_init(const char* /*pluginPath*/)
+{
+    scc::InstallCrashDumps();
+    return true;
+}
 
-void scc_entry_deinit() { scc::PluginRegistry::Instance().Shutdown(); }
+void scc_entry_deinit()
+{
+    scc::PluginRegistry::Instance().Shutdown();
+    scc::RemoveCrashDumps();
+}
 
 const void* scc_entry_get_factory(const char* factoryId)
 {

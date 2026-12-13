@@ -19,6 +19,12 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # Static MSVC runtime: the plugin needs no VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(MSVC)
+    # Release builds keep their symbols, a .pdb beside each binary (the installer leaves them out):
+    # crash dumps of a release build can be read with them. /OPT keeps the binaries as they were.
+    add_compile_options($<$<CONFIG:Release>:/Zi>)
+    add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif()
 if(APPLE)
     enable_language(OBJC OBJCXX)
     set(CMAKE_OBJCXX_STANDARD 17)
@@ -145,7 +151,7 @@ set(SCC_SOURCES
     src/theme.cpp
     src/theme.h)
 if(WIN32)
-    list(APPEND SCC_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp)
+    list(APPEND SCC_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp src/win32/crash_dumps_win32.cpp)
 else()
     list(APPEND SCC_SOURCES src/mac/editor_platform_mac.mm src/mac/editor_window_mac.mm)
 endif()
@@ -296,7 +302,7 @@ if(SCC_BUILD_TESTS AND WIN32)
     foreach(where process throw-process)
         add_test(NAME chameleon_survives_${where} COMMAND scc-test-host ${SCC_CLAP}
             --plugin clap cloud.sample.test.crashy ${SCC_CRASHY} --out "${SCC_OUT}/chameleon_crashy_${where}.wav")
-        set_tests_properties(chameleon_survives_${where} PROPERTIES ENVIRONMENT "SCC_CRASHY=${where}"
+        set_tests_properties(chameleon_survives_${where} PROPERTIES ENVIRONMENT "SCC_CRASHY=${where};SCC_NO_CRASH_DUMPS=1"
             PASS_REGULAR_EXPRESSION "rendered 3.0 s: peak -200.0 dBFS")
     endforeach()
     if(SCC_SURGE_CLAP AND SCC_SURGE_DATA)
