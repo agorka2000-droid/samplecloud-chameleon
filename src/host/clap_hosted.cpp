@@ -290,7 +290,7 @@ public:
         m_presetError.clear();
         // a saved state (also the one in a .vstpreset) is only for the plugin's state, not for its own preset loader
         const PresetKind kind = PresetKindOf(path);
-        if (kind != PresetKind::ClapState && kind != PresetKind::VstPreset && m_extPresetLoad && m_extPresetLoad->from_location(m_plugin, CLAP_PRESET_DISCOVERY_LOCATION_FILE, path.c_str(), nullptr))
+        if (kind != PresetKind::ClapState && kind != PresetKind::VstPreset && kind != PresetKind::Dx7Cartridge && m_extPresetLoad && m_extPresetLoad->from_location(m_plugin, CLAP_PRESET_DISCOVERY_LOCATION_FILE, path.c_str(), nullptr))
         {
             m_presetRoute = "preset-load";
             error = m_presetError;

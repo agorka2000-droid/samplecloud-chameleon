@@ -17,12 +17,13 @@ enum class PresetKind
     JuceXml,       ///< the XML a JUCE plugin keeps as its state (Monique's .mlprog, RipplerX's .xml)
     ClapState,     ///< .clap-preset: a CLAP plugin's saved state (HostedPlugin::SavePreset)
     Firefly2,      ///< .ff2preset: Firefly Synth 2's patch, its state without the instance's own parts
+    Dx7Cartridge,  ///< .syx: a DX7 cartridge, for Dexed (its voice in slot 1)
     Other,         ///< anything else: offered to the plugin as its state
 };
 
 PresetKind PresetKindOf(const std::string& utf8Path);
 
-/// For Fxp (chunk), JuceValueTree, JuceXml, Firefly2, ClapState and Other: the bytes to hand the plugin as
+/// For Fxp (chunk), JuceValueTree, JuceXml, Firefly2, Dx7Cartridge, ClapState and Other: the bytes to hand the plugin as
 /// its state. For VstPreset: the synth's own state in it, for a CLAP build of the synth (state_layers.h).
 /// Two chunks are reshaped on the way: an OB-Xf program (.fxp, a single program where the state wants
 /// it inside <program>) and a Firefly Synth 2 patch (the state also needs the theme and GUI fields).

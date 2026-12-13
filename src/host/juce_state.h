@@ -17,4 +17,8 @@ bool ValueTreeBinaryToXml(const std::vector<uint8_t>& in, std::string& xml, std:
 /// The state block of AudioProcessor::copyXmlToBinary: magic "VC2!", length, the XML, a NUL.
 std::vector<uint8_t> XmlToJuceStateBlock(const std::string& xml);
 
+/// A DX7 cartridge (.syx, 32 voices) as Dexed's state: the cartridge, with slot 1 as the current
+/// program (sample.cloud keeps each Dexed preset as a cartridge with its voice in slot 1). False with error for anything but a 32-voice cartridge.
+bool Dx7CartridgeToDexedState(const std::vector<uint8_t>& syx, std::vector<uint8_t>& state, std::string& error);
+
 } // namespace scc::host

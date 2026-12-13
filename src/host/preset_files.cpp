@@ -124,6 +124,7 @@ PresetKind PresetKindOf(const std::string& utf8Path)
     if (ext == ".mlprog" || ext == ".xml") return PresetKind::JuceXml;
     if (ext == ".clap-preset") return PresetKind::ClapState;
     if (ext == ".ff2preset") return PresetKind::Firefly2;
+    if (ext == ".syx") return PresetKind::Dx7Cartridge;
     return PresetKind::Other;
 }
 
@@ -148,6 +149,7 @@ bool PresetToState(PresetKind kind, const std::vector<uint8_t>& file, std::vecto
         return true;
     }
     case PresetKind::Firefly2: return Firefly2PatchToState(file, state, error);
+    case PresetKind::Dx7Cartridge: return Dx7CartridgeToDexedState(file, state, error);
     case PresetKind::JuceValueTree:
     {
         std::string xml;

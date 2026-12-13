@@ -249,4 +249,63 @@ std::vector<uint8_t> XmlToJuceStateBlock(const std::string& xml)
     return out;
 }
 
+namespace
+{
+/// A packed DX7 voice (128 bytes in a cartridge) as Dexed keeps its current program: the 155
+/// parameters of a single-voice dump, then 6 bytes Dexed leaves at 0.
+std::vector<uint8_t> UnpackDx7Voice(const uint8_t* p)
+{
+    std::vector<uint8_t> out(161, 0);
+    for (int op = 0; op < 6; ++op)
+    {
+        const uint8_t* b = p + op * 17;
+        uint8_t* o = out.data() + op * 21;
+        for (int i = 0; i < 11; ++i) o[i] = b[i]; // EG rates and levels, break point, depths
+        o[11] = b[11] & 3;                        // left curve
+        o[12] = (b[11] >> 2) & 3;                 // right curve
+        o[13] = b[12] & 7;                        // rate scaling
+        o[20] = (b[12] >> 3) & 15;                // detune
+        o[14] = b[13] & 3;                        // amp mod sensitivity
+        o[15] = (b[13] >> 2) & 7;                 // key velocity sensitivity
+        o[16] = b[14];                            // output level
+        o[17] = b[15] & 1;                        // oscillator mode
+        o[18] = (b[15] >> 1) & 31;                // coarse
+        o[19] = b[16];                            // fine
+    }
+    const uint8_t* g = p + 102;
+    for (int i = 0; i < 8; ++i) out[126 + i] = g[i]; // pitch EG
+    out[134] = g[8] & 31;                            // algorithm
+    out[135] = g[9] & 7;                             // feedback
+    out[136] = (g[9] >> 3) & 1;                      // oscillator key sync
+    for (int i = 0; i < 4; ++i) out[137 + i] = g[10 + i]; // LFO speed, delay, pitch and amp depth
+    out[141] = g[14] & 1;                            // LFO key sync
+    out[142] = (g[14] >> 1) & 7;                     // LFO wave
+    out[143] = (g[14] >> 4) & 7;                     // pitch mod sensitivity
+    out[144] = g[15];                                // transpose
+    for (int i = 0; i < 10; ++i) out[145 + i] = g[16 + i]; // name
+    return out;
+}
+} // namespace
+
+bool Dx7CartridgeToDexedState(const std::vector<uint8_t>& syx, std::vector<uint8_t>& state, std::string& error)
+{
+    // F0 43 0n 09 20 00, 4096 bytes of voices, checksum, F7
+    if (syx.size() != 4104 || syx[0] != 0xF0 || syx[1] != 0x43 || syx[3] != 0x09 || syx[4] != 0x20 || syx[5] != 0x00 || syx[4103] != 0xF7)
+    {
+        error = "not a 32-voice DX7 cartridge";
+        return false;
+    }
+    // slot 1 also as the current program: Dexed plays that, not the cartridge's slot
+    const std::vector<uint8_t> voice = UnpackDx7Voice(syx.data() + 6);
+    // the attributes as a new Dexed saves them: one it lacks reads as 0 (gain 0 is silence)
+    state = XmlToJuceStateBlock("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                "<dexedState cutoff=\"1.0\" reso=\"0.0\" gain=\"1.0\" currentProgram=\"0\" engineType=\"1\" masterTune=\"0\" "
+                                "opSwitch=\"111111\" transpose12AsScale=\"1\" mpeEnabled=\"0\" mpePitchBendRange=\"24\" monoMode=\"0\" "
+                                "portamento=\"0\" glissando=\"0\" wheelMod=\"0 0 0 0\" footMod=\"0 0 0 0\" breathMod=\"0 0 0 0\" "
+                                "aftertouchMod=\"0 0 0 0\"><dexedBlob base64:sysex=\"" +
+                                JuceBase64(syx.data(), syx.size()) + "\" base64:program=\"" + JuceBase64(voice.data(), voice.size()) +
+                                "\"/><midiCC/></dexedState>\n");
+    return true;
+}
+
 } // namespace scc::host
