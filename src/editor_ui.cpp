@@ -149,9 +149,43 @@ uint32_t MixRgb(uint32_t a, uint32_t b, float t)
     return r;
 }
 
-// the title's level meter: -48..0 dBFS over the word, the last stretch from -9 dB in warn
+/// A text field with a cross at its right end that empties it (shown while it has text). Width as
+/// for SetNextItemWidth. True when the text changed, typed or cleared.
+bool SearchField(const char* id, const char* hint, char* buf, size_t size, float width)
+{
+    ImGui::SetNextItemWidth(width);
+    ImGui::SetNextItemAllowOverlap();
+    bool changed = ImGui::InputTextWithHint(id, hint, buf, size);
+    if (!buf[0]) return changed;
+    const ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+    const float h = r1.y - r0.y;
+    // the cross is the last item on the input's line, so SameLine and the next line work as before
+    ImGui::SameLine(0, 0);
+    ImGui::SetCursorScreenPos(ImVec2(r1.x - h, r0.y));
+    ImGui::PushID(id);
+    const bool clicked = ImGui::InvisibleButton("##clear", ImVec2(h, h));
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 c(r1.x - h * 0.5f, r0.y + h * 0.5f);
+    if (hovered) dl->AddCircleFilled(c, h * 0.34f, Col(Th().border));
+    const float a = h * 0.14f, t = std::max(1.0f, h * 0.06f);
+    const ImU32 col = Col(hovered ? Th().text : Th().textDim);
+    dl->AddLine(ImVec2(c.x - a, c.y - a), ImVec2(c.x + a, c.y + a), col, t);
+    dl->AddLine(ImVec2(c.x - a, c.y + a), ImVec2(c.x + a, c.y - a), col, t);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Clear");
+    if (clicked)
+    {
+        buf[0] = 0;
+        changed = true;
+    }
+    return changed;
+}
+
+// the title's level meter: -48..0 dBFS over the word; green, yellow from -9 dB, red from -3 dB
 constexpr float kMeterFloorDb = -48.0f;
-constexpr float kMeterWarnDb = -9.0f;
+constexpr float kMeterWarnDb = -9.0f, kMeterHotDb = -3.0f;
+constexpr float kMeterWakeSec = 0.08f, kMeterSleepSec = 0.5f; // silence <-> sound look
 constexpr float kMeterReleasePerSec = 24.0f / 60.0f; // 24 dB a second
 constexpr float kMeterHoldSec = 1.2f;
 constexpr float kClipHoldSec = 1.5f, kClipFadeSec = 0.6f;
@@ -210,6 +244,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
+    if (const char* q = std::getenv("SCC_EDITOR_QUERY")) snprintf(m_query, sizeof m_query, "%s", q), m_queryDirty = true;
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
     m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
 }
@@ -562,6 +597,8 @@ void EditorUi::DrawTitleMeter()
         if (pos >= m_meterHold[c]) m_meterHold[c] = pos, m_holdAge[c] = 0.0f;
         else if (m_holdAge[c] > kMeterHoldSec) m_meterHold[c] = std::max(m_meter[c], m_meterHold[c] - kMeterReleasePerSec * dt);
     }
+    const bool sound = std::max(m_meterHold[0], m_meterHold[1]) > 0.0f;
+    m_meterActive = sound ? std::min(1.0f, m_meterActive + dt / kMeterWakeSec) : std::max(0.0f, m_meterActive - dt / kMeterSleepSec);
     m_clipAge = pk.clipped ? 0.0f : m_clipAge + dt;
     if (clicked) m_clipAge = 1e9f, m_meterHold[0] = m_meterHold[1] = 0.0f;
     // red while it clips and a moment after, then back to its colors: a chameleon after all
@@ -569,8 +606,9 @@ void EditorUi::DrawTitleMeter()
 
     const Theme& th = Th();
     auto tint = [&](uint32_t rgb) { return Col(MixRgb(rgb, th.error, red)); };
-    const ImU32 dim = tint(MixRgb(th.panel, th.accentText, 0.26f));
-    const ImU32 lit = tint(th.accentText), hot = tint(th.warn), hold = tint(th.text);
+    // silence: the plain light title; sound: dark letters for the level to fill
+    const ImU32 base = tint(MixRgb(th.accentText, MixRgb(th.panel, th.accentText, 0.26f), m_meterActive));
+    const ImU32 lit = tint(th.ok), warm = tint(th.warn), hot = tint(th.error), hold = tint(th.text);
 
     // the halves meet in the middle of the capitals, not of the line: "Chameleon" has no descenders
     ImFont* font = ImGui::GetFont();
@@ -579,8 +617,8 @@ void EditorUi::DrawTitleMeter()
         mid = p.y + (g->Y0 + g->Y1) * 0.5f * (ImGui::GetFontSize() / font->FontSize);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddText(p, dim, word);
-    const float warnX = p.x + size.x * MeterPos(kMeterWarnDb);
+    dl->AddText(p, base, word);
+    const float warnX = p.x + size.x * MeterPos(kMeterWarnDb), hotX = p.x + size.x * MeterPos(kMeterHotDb);
     for (int c = 0; c < 2; ++c)
     {
         const float y0 = c == 0 ? p.y - 2.0f : mid, y1 = c == 0 ? mid : p.y + size.y + 2.0f;
@@ -592,7 +630,8 @@ void EditorUi::DrawTitleMeter()
         };
         const float x = p.x + size.x * m_meter[c];
         band(p.x, std::min(x, warnX), lit);
-        band(warnX, x, hot);
+        band(warnX, std::min(x, hotX), warm);
+        band(hotX, x, hot);
         if (m_meterHold[c] > 0.0f)
         {
             const float hx = p.x + size.x * m_meterHold[c];
@@ -934,8 +973,7 @@ void EditorUi::DrawPluginMenu()
         if (plugins.size() > 8)
         {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##synth-filter", "Filter", m_synthQuery, sizeof m_synthQuery);
+            SearchField("##synth-filter", "Filter", m_synthQuery, sizeof m_synthQuery, -FLT_MIN);
         }
     }
 
@@ -1229,8 +1267,8 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         return;
     }
     const float heartW = ImGui::GetFrameHeight();
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - heartW - ImGui::GetStyle().ItemSpacing.x);
-    if (ImGui::InputTextWithHint("##q", m_heartedOnly ? "Search the presets you hearted" : "Search presets", m_query, sizeof m_query))
+    if (SearchField("##q", m_heartedOnly ? "Search the presets you hearted" : "Search presets", m_query, sizeof m_query,
+                    ImGui::GetContentRegionAvail().x - heartW - ImGui::GetStyle().ItemSpacing.x))
     {
         m_queryDirty = true;
         m_queryChanged = std::chrono::steady_clock::now();
@@ -2111,8 +2149,7 @@ void EditorUi::DrawSettingsPlugins()
     }
     const float filterW = 200.0f * m_scale;
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - st.WindowPadding.x - filterW));
-    ImGui::SetNextItemWidth(filterW);
-    ImGui::InputTextWithHint("##plugin-filter", "Filter by name or vendor", m_pluginQuery, sizeof m_pluginQuery);
+    SearchField("##plugin-filter", "Filter by name or vendor", m_pluginQuery, sizeof m_pluginQuery, filterW);
 
     const std::string query = Lower(m_pluginQuery);
     ImGui::Dummy(ImVec2(0, 2.0f * m_scale));

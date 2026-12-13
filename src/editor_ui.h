@@ -133,13 +133,15 @@ private:
     ImFont* m_fontTitle = nullptr;
     ImFont* m_fontLabel = nullptr;
 
-    // the level meter inside the "Chameleon" title (DrawTitleMeter): the letters fill with the
-    // output level, the upper half left, the lower half right; they turn red when it clips
+    // the level meter inside the "Chameleon" title (DrawTitleMeter): in silence the plain title; with
+    // sound the letters go dark and fill with the output level (upper half left, lower half right),
+    // green, then yellow, then red; the whole word turns red when it clips
     void DrawTitleMeter();
     float m_meter[2] = {};      ///< 0..1 on the dB scale, with the release applied
     float m_meterHold[2] = {};  ///< the peak hold, 0..1
     float m_holdAge[2] = {};    ///< seconds since the hold rose
     float m_clipAge = 1e9f;     ///< seconds since the output last clipped
+    float m_meterActive = 0.0f; ///< 0: silence (the plain light title), 1: sound (dark letters, filled)
     float m_devMeter = -1.0f;   ///< SCC_EDITOR_METER: a fixed linear peak for screenshots
     const void* m_appliedTheme = nullptr;
 
