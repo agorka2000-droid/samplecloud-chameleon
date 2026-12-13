@@ -3,6 +3,7 @@
 #include "chameleon_plugin.h"
 #include "cloud_session.h"
 #include "host/sound_analysis.h"
+#include "listen.h"
 #include "mcp_server.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
@@ -398,6 +399,7 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "render_batch") return RenderBatch(*e, args, reply);
         if (name == "read_render") return reply(ReadRender(args));
         if (name == "compare_renders") return reply(Ok(CompareRenders(args)));
+        if (name == "listen") return Listen(*e, args, reply);
         if (name == "snapshot") return reply(Ok(Snapshot(*e, args)));
         if (name == "set_preset_name") return reply(Ok(SetPresetName(*e, args)));
         if (name == "describe_patch") return reply(Ok(DescribePatch(*e, args)));
@@ -2290,6 +2292,97 @@ void McpHub::SearchCloudPresets(Entry& e, const json& args, Reply reply)
     });
 }
 
+void McpHub::Listen(Entry& e, const json& args, Reply reply)
+{
+    auto client = SignedInClient(e.plugin->Cloud()); // the endpoint needs a sign-in (catalog:read)
+    listen::Request request;
+    request.similar = std::clamp(ArgInt(args, "similar", 10), 0, listen::kMaxSimilar);
+    request.embedding = args.value("include_embedding", false);
+    for (const char* key : {"kind", "instrument", "pack"})
+        if (const std::string v = ArgString(args, key); !v.empty()) request.filters.emplace_back(key, v);
+    const bool raw = args.value("raw", false);
+    const std::string renderId = ArgString(args, "render_id");
+    if (!renderId.empty() && !ValidRenderId(renderId)) throw std::runtime_error("\"render_id\" is a render's id, as render gives it (r...)");
+
+    // sends one render's WAV and replies with what sample.cloud heard
+    auto send = [this, client, raw](Entry& e, Reply reply, listen::Request request, const std::string& id, bool rendered) {
+        std::vector<float> l, r;
+        int rate = 0;
+        if (!ReadWav(RendersFolder() / (id + ".wav"), l, r, rate)) return reply(mcp::ToolError("render " + id + " is gone (the newest 64 are kept)"));
+        listen::Prepared audio;
+        try
+        {
+            audio = listen::PrepareAudio(l, r, rate);
+        }
+        catch (const std::exception& ex)
+        {
+            return reply(mcp::ToolError(ex.what()));
+        }
+        const std::string url = listen::Url(client->ApiBase(), request);
+        InBackground(e.id, reply, [client, url, audio, id, rendered, raw]() -> json {
+            static const auto transport = samplecloud::MakeDefaultTransport();
+            auto token = [&client](bool refresh) {
+                auto t = client->AccessToken(refresh);
+                if (!t)
+                    throw std::runtime_error("the user is not signed in to sample.cloud: ask them to sign in in Chameleon's window (Settings > Account)");
+                return *t;
+            };
+            auto sleep = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+            const json answer = listen::Analyze(*transport, url, audio.wav, token, sleep);
+            json out = listen::Summarize(answer);
+            json sent = {{"render_id", id}, {"seconds", std::round(audio.seconds * 100.0) / 100.0}, {"format", "48 kHz mono 16-bit WAV, peak at -1 dBFS"}};
+            if (audio.cut) sent["note"] = "only the first 30 s were sent: CLAP hears no more";
+            if (rendered) sent["rendered"] = "the current sound was rendered first; read_render and compare_renders take this render_id";
+            out["sent"] = sent;
+            if (raw) out["answer"] = answer;
+            else if (answer.contains("embedding")) out["embedding"] = answer["embedding"];
+            return out;
+        });
+    };
+
+    // renders the current sound first when no render is named
+    auto withRender = [this, args, renderId, send](Entry& e, Reply reply, listen::Request request) {
+        if (!renderId.empty()) return send(e, reply, request, renderId, false);
+        if (!e.plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded: load_synth first, or give render_id"));
+        json renderArgs = json::object();
+        for (const char* key : {"notes", "phrase", "root", "tail_max_s", "snapshot", "preset"})
+            if (args.contains(key)) renderArgs[key] = args[key];
+        renderArgs["images"] = json::array();
+        renderArgs["label"] = "listen";
+        const uint32_t id = e.id;
+        try
+        {
+            Render(e, renderArgs, [this, id, reply, request, send](json result) {
+                Entry* e = ById(id);
+                if (!e) return reply(mcp::ToolError("the Chameleon instance is gone"));
+                if (result.value("isError", false) || m_renders.empty()) return reply(result);
+                send(*e, reply, request, m_renders.back().id, true);
+            });
+        }
+        catch (const std::exception& ex)
+        {
+            reply(mcp::ToolError(ex.what()));
+        }
+    };
+
+    // plugin "current": the slug of the hosted synth, from sample.cloud's list of synths
+    const std::string plugin = ArgString(args, "plugin");
+    if (Lower(plugin) != "current")
+    {
+        if (!plugin.empty()) request.filters.emplace_back("plugin", plugin);
+        return withRender(e, reply, request);
+    }
+    if (!e.plugin->m_hosted) throw std::runtime_error("plugin \"current\" needs a loaded synth");
+    WithProducts(e, reply, [request, withRender](Entry& e, Reply reply) mutable {
+        std::vector<PluginProduct> products;
+        e.plugin->Cloud().Read([&](const CloudSession::View& v) { products = v.products; });
+        const PluginProduct* p = e.plugin->m_hosted ? ProductOfSynth(products, e.plugin->m_hosted->Desc()) : nullptr;
+        if (!p) return reply(mcp::ToolError("the hosted synth has no presets on sample.cloud; leave plugin out or give another slug (list_cloud_synths)"));
+        request.filters.emplace_back("plugin", p->slug);
+        withRender(e, reply, request);
+    });
+}
+
 void McpHub::LoadCloudPreset(Entry& e, const json& args, Reply reply)
 {
     const std::string assetId = ArgString(args, "id");
@@ -2660,6 +2753,30 @@ json McpHub::Tools()
                              "render_id": {"type": "string"}
                          })J",
                          json::array({"reference", "render_id"}), true));
+    tools.push_back(tool("listen", "Hear a render through sample.cloud",
+                         "What a render sounds like to sample.cloud's CLAP model (POST /v1/audio/analyze): the instruments, genres, moods "
+                         "and attributes of the nearest catalog sounds, with how many of them vote for each term, and the most similar "
+                         "sounds and presets (title, kind, synth or pack, similarity, page). The tags are hints from neighbours, not a "
+                         "verdict. Without render_id it renders the current sound first (notes or phrase as render takes them). Use "
+                         "kind \"preset\" and plugin \"current\" to find catalog presets for this synth that sound like it. The sound is "
+                         "sent as 48 kHz mono, its first 30 s; sample.cloud keeps nothing. Needs the user signed in.",
+                         R"J({
+                             "render_id": {"type": "string", "description": "a render to send; leave out to render the current sound first"},
+                             "notes": {"type": "array", "description": "without render_id: what to play, as in render"},
+                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"], "description": "without render_id: a preview phrase instead of notes"},
+                             "root": {"description": "the phrase's root note; default C3"},
+                             "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8},
+                             "snapshot": {"type": "string", "description": "without render_id: render this snapshot instead of the current sound"},
+                             "similar": {"type": "integer", "minimum": 0, "maximum": 50, "description": "how many similar sounds; default 10, 0 for tags only"},
+                             "kind": {"type": "string", "description": "only similar items of this kind: preset, sample, program, loop..."},
+                             "plugin": {"type": "string", "description": "only presets for this synth: a slug from list_cloud_synths, or \"current\" for the hosted one"},
+                             "instrument": {"type": "string", "description": "only similar sounds with this instrument term (drums/kick, keys/piano)"},
+                             "pack": {"type": "string", "description": "only similar sounds from this pack (slug or id)"},
+                             "include_embedding": {"type": "boolean", "description": "add the 512-number CLAP vector"},
+                             "raw": {"type": "boolean", "description": "add sample.cloud's whole answer as it came"}
+                         })J",
+                         json::array(), true));
+    tools.back()["annotations"]["openWorldHint"] = true;
     tools.push_back(tool("set_preset_name", "Name the preset",
                          "Names the current sound: the preset title Chameleon shows and saves with the project, which the upload "
                          "form starts from, and the synth's own patch name where its state keeps one (Vital and other synths with "

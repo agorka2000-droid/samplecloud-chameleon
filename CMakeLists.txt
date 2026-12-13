@@ -129,6 +129,8 @@ set(SCC_SOURCES
     ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
     src/mcp/mcp_hub.cpp
     src/mcp/mcp_hub.h
+    src/mcp/listen.cpp
+    src/mcp/listen.h
     src/mcp/mcp_server.cpp
     src/mcp/mcp_server.h
     src/patch_info.cpp
@@ -260,6 +262,13 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(synth-profile-test)
     set_target_properties(synth-profile-test PROPERTIES FOLDER tools)
     add_test(NAME synth_profile COMMAND synth-profile-test)
+
+    add_executable(listen-test tools/listen_test.cpp src/mcp/listen.cpp)
+    target_include_directories(listen-test PRIVATE src)
+    target_link_libraries(listen-test PRIVATE samplecloud::samplecloud nlohmann_json::nlohmann_json)
+    scc_set_warnings(listen-test)
+    set_target_properties(listen-test PROPERTIES FOLDER tools)
+    add_test(NAME listen COMMAND listen-test)
 endif()
 
 # ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)

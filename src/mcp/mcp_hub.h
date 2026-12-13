@@ -164,6 +164,9 @@ private:
     void RenderBatch(Entry& e, const nlohmann::json& args, Reply reply);
     nlohmann::json ReadRender(const nlohmann::json& args);
     nlohmann::json CompareRenders(const nlohmann::json& args);
+    /// Sends a render (or the current sound, rendered first) to sample.cloud's POST
+    /// /v1/audio/analyze (listen.h): tags from the nearest catalog sounds and similar sounds and presets.
+    void Listen(Entry& e, const nlohmann::json& args, Reply reply);
     const RenderRecord* FindRender(const std::string& id) const;
 
     std::vector<RenderRecord> m_renders; ///< the newest last
