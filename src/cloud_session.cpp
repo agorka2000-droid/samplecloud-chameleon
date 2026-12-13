@@ -708,36 +708,6 @@ void CloudSession::RetryInstall()
 
 // --- preset upload -------------------------------------------------------------------------------
 
-UploadConfig ParseUploadConfig(const nlohmann::json& j)
-{
-    UploadConfig c;
-    c.authorName = JsonString(j, "author_name");
-    c.accountName = JsonString(j, "account_name");
-    c.emailVerified = j.value("email_verified", false);
-    c.profileUrl = JsonString(j, "profile_url");
-    c.accountUrl = JsonString(j, "account_url");
-    if (const auto it = j.find("categories"); it != j.end() && it->is_array())
-        for (const auto& x : *it)
-            if (x.is_object() && !JsonString(x, "name").empty())
-                c.categories.push_back({JsonString(x, "name"), JsonString(x, "phrase"), x.value("root", 48)});
-    if (const auto it = j.find("licenses"); it != j.end() && it->is_array())
-        for (const auto& x : *it)
-            if (x.is_object() && !JsonString(x, "slug").empty())
-                c.licenses.push_back({JsonString(x, "slug"), JsonString(x, "title"), JsonString(x, "summary"), JsonString(x, "url")});
-    if (const auto it = j.find("limits"); it != j.end() && it->is_object())
-    {
-        const auto& l = *it;
-        c.quotaBytes = l.value("quota_bytes", int64_t(0));
-        c.usedBytes = l.value("used_bytes", int64_t(0));
-        c.uploadsPerDay = l.value("uploads_per_day", int64_t(0));
-        c.uploadsToday = l.value("uploads_today", int64_t(0));
-        c.titleChars = l.value("title_chars", int64_t(100));
-        c.descriptionChars = l.value("description_chars", int64_t(2000));
-        c.maxTags = l.value("tags", int64_t(10));
-    }
-    return c;
-}
-
 void CloudSession::LoadUploadConfig()
 {
     Update([](View& v) {
@@ -854,23 +824,7 @@ void CloudSession::RunUpload(const PresetUpload& u)
     }
 
     stage("Uploading...");
-    nlohmann::json body = {
-        {"preset", {{"filename", u.filename}, {"size_bytes", u.preset.size()}, {"sha256", sc::Sha256::Hex(u.preset.data(), u.preset.size())}}},
-        {"plugin", {{"format", u.pluginFormat}, {"id", u.pluginId}, {"name", u.pluginName}, {"vendor", u.pluginVendor}, {"version", u.pluginVersion}}},
-        {"metadata",
-         {{"title", u.title},
-          {"description", u.description},
-          {"category", u.category},
-          {"tags", u.tags},
-          {"license", u.license},
-          {"public", u.makePublic},
-          {"phrase", u.phrase},
-          {"root", u.root}}},
-        {"rights", true},
-    };
-    if (!u.previewWav.empty())
-        body["preview"] = {{"size_bytes", u.previewWav.size()}, {"sha256", sc::Sha256::Hex(u.previewWav.data(), u.previewWav.size())}};
-    auto created = m_client->Call("POST", "/v1/me/presets/uploads", {}, body, sc::Client::Auth::Required, RandomKey());
+    auto created = m_client->Call("POST", "/v1/me/presets/uploads", {}, UploadRequestBody(u), sc::Client::Auth::Required, RandomKey());
     if (!created) return failWith(created.error());
     const std::string id = JsonString(*created, "id");
     if (id.empty()) return fail("sample.cloud gave an unexpected answer", true);
@@ -880,7 +834,9 @@ void CloudSession::RunUpload(const PresetUpload& u)
         for (const auto& f : *files)
         {
             const std::string role = JsonString(f, "role");
-            const auto& bytes = role == "preview" ? u.previewWav : u.preset;
+            const auto* file = UploadFileBytes(u, role);
+            if (!file) return fail("sample.cloud asked for a file Chameleon did not make (" + role + ")", false);
+            const auto& bytes = *file;
             sc::HttpRequest rq;
             rq.method = "PUT";
             rq.url = JsonString(f, "put_url");

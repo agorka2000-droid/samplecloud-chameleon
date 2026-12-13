@@ -1634,7 +1634,7 @@ void EditorUi::SubmitUpload(const CloudSession::View& v)
     }
     m_upload.error.clear();
     std::string error;
-    if (!m_plugin.StartUpload(std::move(u), cat.phrase, cat.root, error)) m_upload.error = error;
+    if (!m_plugin.StartUpload(std::move(u), RendersToMake(c, cat.phrase, cat.root), c.previewBytes, error)) m_upload.error = error;
 }
 
 void EditorUi::DrawUpload(const CloudSession::View& v)

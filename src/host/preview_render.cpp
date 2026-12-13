@@ -63,7 +63,11 @@ std::vector<Note> PhraseNotes(const std::string& phrase, int root)
 {
     std::vector<Note> ev;
     auto note = [&](double t, int n, double length) { ev.push_back({t, length, std::clamp(root + n, 0, 127), kVelocity}); };
-    if (phrase == "chord")
+    if (phrase == "note")
+    {
+        note(0.0, 0, 3.0); // one long note at the root: the timbre alone
+    }
+    else if (phrase == "chord")
     {
         for (int n : kChord) note(0.0, n, 4.0);
     }
@@ -88,7 +92,10 @@ std::vector<Note> PhraseNotes(const std::string& phrase, int root)
     return ev;
 }
 
-bool IsPreviewPhrase(const std::string& phrase) { return phrase == "arp-chord" || phrase == "chord" || phrase == "bass" || phrase == "hits"; }
+bool IsPreviewPhrase(const std::string& phrase)
+{
+    return phrase == "arp-chord" || phrase == "chord" || phrase == "bass" || phrase == "hits" || phrase == "note";
+}
 
 PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int root, int rate, int block,
                           const std::function<void()>& pump, const std::atomic<bool>* cancel)

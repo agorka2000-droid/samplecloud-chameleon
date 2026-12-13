@@ -116,13 +116,17 @@ void TestUrl()
     rq.filters.clear();
     rq.embedding = true;
     CHECK(listen::Url("https://api.sample.cloud", rq) == "https://api.sample.cloud/v1/audio/analyze?similar=0&include=embedding");
+    rq.embedding = false;
+    rq.similar = 10;
+    rq.compare = "note";
+    CHECK(listen::Url("https://api.sample.cloud", rq) == "https://api.sample.cloud/v1/audio/analyze?similar=10&compare=note");
 }
 
 void TestRenderArgs()
 {
-    // nothing said: the catalog's default preview phrase (root C3 is render's default)
+    // nothing said: one long note, as the catalog renders every preset besides its preview (root C3 is render's default)
     const json d = listen::RenderArgs(json::object());
-    CHECK(d["phrase"] == "arp-chord" && !d.contains("notes") && !d.contains("root"));
+    CHECK(d["phrase"] == "note" && !d.contains("notes") && !d.contains("root"));
     CHECK(d["images"] == json::array() && d["label"] == "listen");
     // a phrase and root pass through
     const json p = listen::RenderArgs({{"phrase", "chord"}, {"root", "C2"}, {"similar", 3}});
@@ -130,6 +134,27 @@ void TestRenderArgs()
     // own notes: no phrase added
     const json n = listen::RenderArgs({{"notes", json::array({"C3"})}, {"tail_max_s", 2}});
     CHECK(!n.contains("phrase") && n["notes"].size() == 1 && n["tail_max_s"] == 2);
+}
+
+void TestCompare()
+{
+    CHECK(listen::Compare(json::object()) == "note");
+    CHECK(listen::Compare({{"phrase", "chord"}}) == "preview");
+    CHECK(listen::Compare({{"phrase", "note"}}) == "preview"); // a phrase given: as the peer asked, preview unless compare says
+    CHECK(listen::Compare({{"notes", json::array({"C3"})}}) == "preview");
+    CHECK(listen::Compare({{"render_id", "r1"}}) == "preview");
+    CHECK(listen::Compare({{"render_id", "r1"}, {"compare", "note"}}) == "note");
+    CHECK(listen::Compare({{"compare", "preview"}}) == "preview");
+    bool threw = false;
+    try
+    {
+        listen::Compare({{"compare", "timbre"}});
+    }
+    catch (const std::exception&)
+    {
+        threw = true;
+    }
+    CHECK(threw);
 }
 
 void TestAnalyze()
@@ -233,6 +258,14 @@ void TestSummarize()
     CHECK(s["similar"][0]["page"] == "https://sample.cloud/sounds/a1");
     CHECK(s["similar"][1]["pack"] == "Bells" && !s["similar"][1].contains("synth"));
     CHECK(s["note"].get<std::string>().find("not a verdict") != std::string::npos);
+    CHECK(!s.contains("compare"));
+
+    // compare=note echoed: said in the summary and its note
+    json noteAnswer = answer;
+    noteAnswer["compare"] = "note";
+    const json n = listen::Summarize(noteAnswer);
+    CHECK(n["compare"] == "note");
+    CHECK(n["note"].get<std::string>().find("long-note render") != std::string::npos);
 }
 } // namespace
 
@@ -241,6 +274,7 @@ int main()
     TestPrepare();
     TestUrl();
     TestRenderArgs();
+    TestCompare();
     TestAnalyze();
     TestSummarize();
     if (g_failures) std::fprintf(stderr, "%d check(s) failed\n", g_failures);

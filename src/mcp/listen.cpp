@@ -112,6 +112,7 @@ std::string Url(const std::string& apiBase, const Request& request)
 {
     std::vector<std::pair<std::string, std::string>> q;
     q.emplace_back("similar", std::to_string(std::clamp(request.similar, 0, kMaxSimilar)));
+    if (!request.compare.empty()) q.emplace_back("compare", request.compare);
     if (request.embedding) q.emplace_back("include", "embedding");
     for (const auto& f : request.filters)
         if (!f.second.empty()) q.push_back(f);
@@ -182,6 +183,8 @@ json Summarize(const json& answer, size_t maxTerms)
     if (answer.contains("seconds")) out["heard_seconds"] = answer["seconds"];
     if (const std::string m = Str(answer, "model"); !m.empty()) out["model"] = m;
     if (answer.contains("neighbours")) out["neighbours"] = answer["neighbours"];
+    const std::string compare = Str(answer, "compare");
+    if (!compare.empty()) out["compare"] = compare;
 
     json tags = json::object();
     if (const auto t = answer.find("tags"); t != answer.end() && t->is_object())
@@ -235,6 +238,10 @@ json Summarize(const json& answer, size_t maxTerms)
     out["note"] = "The tags are hints voted by the nearest catalog sounds (votes of the neighbours that have a term of that facet), "
                   "not a verdict. similarity is the cosine between CLAP embeddings (1 = the same sound): compare the values with each other "
                   "rather than reading them as absolute.";
+    if (compare == "note")
+        out["note"] = out["note"].get<std::string>() +
+                      " similar holds catalog presets compared by their long-note render (the timbre alone); the tags still come "
+                      "from the previews.";
     return out;
 }
 
@@ -247,6 +254,18 @@ json RenderArgs(const json& args)
     out["images"] = json::array();
     out["label"] = "listen";
     return out;
+}
+
+std::string Compare(const json& args)
+{
+    if (const auto it = args.find("compare"); it != args.end() && !it->is_null())
+    {
+        const std::string c = it->is_string() ? it->get<std::string>() : std::string();
+        if (c != "note" && c != "preview") throw std::runtime_error("\"compare\" is note or preview");
+        return c;
+    }
+    if (args.contains("render_id") || args.contains("notes") || args.contains("phrase")) return "preview";
+    return "note";
 }
 
 } // namespace scc::listen

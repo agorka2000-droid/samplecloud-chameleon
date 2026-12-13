@@ -35,6 +35,7 @@ class McpHub;
 class PreviewJob;
 struct PluginProduct;
 struct PresetUpload;
+struct UploadRender;
 
 class ChameleonPlugin
 {
@@ -98,10 +99,11 @@ public:
     uint32_t MappedSlots() const;
 
     /// Uploads the hosted synth's current sound to the user's sample.cloud profile: saves it as a
-    /// preset file, renders its preview with a second instance (phrase and root from the category),
-    /// then hands both with the form to CloudSession::UploadPreset. False and error when the preset
-    /// cannot be saved or the preview cannot start.
-    bool StartUpload(PresetUpload form, const std::string& phrase, int root, std::string& error);
+    /// preset file, renders it with another instance (RendersToMake: the preview first, its phrase
+    /// and root from the category, then what else the server asks for), then hands it all with the
+    /// form to CloudSession::UploadPreset. False and error when the preset cannot be saved or the
+    /// preview cannot start. previewBytes: the most a render may have (0: no limit).
+    bool StartUpload(PresetUpload form, const std::vector<UploadRender>& renders, int64_t previewBytes, std::string& error);
     /// The preview is being rendered (before CloudSession takes over).
     bool UploadPreparing() const;
     /// Why the last StartUpload stopped before CloudSession took it (empty: it did not).
@@ -257,6 +259,7 @@ private:
 
     // preset upload: the preview being rendered, and the upload waiting for it
     std::unique_ptr<PreviewJob> m_previewJob;
+    int64_t m_pendingPreviewBytes = 0; ///< the upload-config's preview_bytes for m_pendingUpload
     std::unique_ptr<PresetUpload> m_pendingUpload;
     std::string m_uploadPrepareError;
 

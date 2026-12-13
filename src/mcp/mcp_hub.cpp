@@ -1376,7 +1376,7 @@ void McpHub::RenderArgs(const json& args, RenderJob& job, bool batch)
     }
     else if (!phrase.empty())
     {
-        if (!host::IsPreviewPhrase(phrase)) throw std::runtime_error("\"phrase\" is arp-chord, chord, bass or hits");
+        if (!host::IsPreviewPhrase(phrase)) throw std::runtime_error("\"phrase\" is arp-chord, chord, bass, hits or note");
         int root = 48;
         if (args.contains("root")) root = NoteArg(args["root"]);
         notes = host::PhraseNotes(phrase, root);
@@ -2298,6 +2298,7 @@ void McpHub::Listen(Entry& e, const json& args, Reply reply)
     listen::Request request;
     request.similar = std::clamp(ArgInt(args, "similar", 10), 0, listen::kMaxSimilar);
     request.embedding = args.value("include_embedding", false);
+    request.compare = listen::Compare(args);
     for (const char* key : {"kind", "instrument", "pack"})
         if (const std::string v = ArgString(args, key); !v.empty()) request.filters.emplace_back(key, v);
     const bool raw = args.value("raw", false);
@@ -2319,7 +2320,7 @@ void McpHub::Listen(Entry& e, const json& args, Reply reply)
             return reply(mcp::ToolError(ex.what()));
         }
         const std::string url = listen::Url(client->ApiBase(), request);
-        InBackground(e.id, reply, [client, url, audio, id, rendered, raw]() -> json {
+        InBackground(e.id, reply, [client, url, audio, id, rendered, raw, compare = request.compare]() -> json {
             static const auto transport = samplecloud::MakeDefaultTransport();
             auto token = [&client](bool refresh) {
                 auto t = client->AccessToken(refresh);
@@ -2331,6 +2332,11 @@ void McpHub::Listen(Entry& e, const json& args, Reply reply)
             const json answer = listen::Analyze(*transport, url, audio.wav, token, sleep);
             json out = listen::Summarize(answer);
             json sent = {{"render_id", id}, {"seconds", std::round(audio.seconds * 100.0) / 100.0}, {"format", "48 kHz mono 16-bit WAV, peak at -1 dBFS"}};
+            if (!compare.empty()) sent["compare"] = compare;
+            // an older server ignores compare and searches the previews: a long note compares poorly with them
+            if (compare == "note" && !answer.contains("compare"))
+                sent["warning"] = "this sample.cloud server does not know compare=note yet: similar holds previews, which a single "
+                                  "long note compares poorly with; give the category's phrase for a fairer search";
             if (audio.cut) sent["note"] = "only the first 30 s were sent: CLAP hears no more";
             if (rendered) sent["rendered"] = "the current sound was rendered first; read_render and compare_renders take this render_id";
             out["sent"] = sent;
@@ -2672,8 +2678,8 @@ json McpHub::Tools()
                                      ]
                                  }
                              },
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"],
-                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM)"},
+                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits", "note"],
+                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM); note: one note held 3 s, the timbre alone"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8,
                                             "description": "release tail kept after the last note-off, until silence; default 2"},
@@ -2717,8 +2723,8 @@ json McpHub::Tools()
                                      ]
                                  }
                              },
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"],
-                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM)"},
+                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits", "note"],
+                                        "description": "instead of notes: sample.cloud's preview phrase (120 BPM); note: one note held 3 s, the timbre alone"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8,
                                             "description": "release tail kept after the last note-off, until silence; default 2"},
@@ -2753,21 +2759,24 @@ json McpHub::Tools()
                          "What a render sounds like to sample.cloud's CLAP model (POST /v1/audio/analyze): the instruments, genres, moods "
                          "and attributes of the nearest catalog sounds, with how many of them vote for each term, and the most similar "
                          "sounds and presets (title, kind, synth or pack, similarity, page). The tags are hints from neighbours, not a "
-                         "verdict. Without render_id it renders the current sound first. Every catalog preset is embedded from its "
-                         "preview phrase, so render the way the catalog does for the sound's category: Bass -> phrase bass, root C3; "
-                         "Pads, Atmospheres, Arps & Sequences -> chord C3; Drones -> chord C2; Drums -> hits C2; SFX -> chord C4; "
-                         "Leads, Chimes, Chiptune -> arp-chord C4; anything else -> arp-chord C3, the default when neither notes "
-                         "nor phrase is given. A render of your own notes compares well only with loops and one-shots, not with "
-                         "preset previews. Use "
-                         "kind \"preset\" and plugin \"current\" to find catalog presets for this synth that sound like it. The sound is "
+                         "verdict. Without render_id it renders the current sound first. Each catalog preset has two CLAP vectors: its "
+                         "preview phrase and one long note. By default (no render_id, notes or phrase) listen renders phrase note at "
+                         "C3 and compares with the presets' notes (compare \"note\"): the timbre alone, on equal terms, the best "
+                         "first look. To compare with how the catalog plays them, give the phrase of the sound's category (compare "
+                         "\"preview\" then): Bass -> phrase bass, root C3; Pads, Atmospheres, Arps & Sequences -> chord C3; Drones -> "
+                         "chord C2; Drums -> hits C2; SFX -> chord C4; Leads, Chimes, Chiptune -> arp-chord C4; anything else -> "
+                         "arp-chord C3. Your own notes (or a render_id) compare with \"preview\", which suits loops and one-shots, not "
+                         "preset previews. The tags always come from the previews. Use kind \"preset\" and plugin \"current\" to find "
+                         "catalog presets for this synth that sound like it. The sound is "
                          "sent as 48 kHz mono, its first 30 s; sample.cloud keeps nothing. Needs the user signed in.",
                          R"J({
                              "render_id": {"type": "string", "description": "a render to send; leave out to render the current sound first"},
                              "notes": {"type": "array", "description": "without render_id: what to play, as in render; compares well with loops and one-shots, not with preset previews"},
-                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits"], "description": "without render_id: the preview phrase for the sound's category (see above); default arp-chord"},
+                             "phrase": {"type": "string", "enum": ["arp-chord", "chord", "bass", "hits", "note"], "description": "without render_id: the preview phrase for the sound's category (see above); default note, one long note"},
                              "root": {"description": "the phrase's root note; default C3"},
                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 8},
                              "snapshot": {"type": "string", "description": "without render_id: render this snapshot instead of the current sound"},
+                             "compare": {"type": "string", "enum": ["note", "preview"], "description": "what similar searches: the catalog presets' long notes (note, presets only) or every sound's preview; default note for listen's own note render, preview otherwise"},
                              "similar": {"type": "integer", "minimum": 0, "maximum": 50, "description": "how many similar sounds; default 10, 0 for tags only"},
                              "kind": {"type": "string", "description": "only similar items of this kind: preset, sample, program, loop..."},
                              "plugin": {"type": "string", "description": "only presets for this synth: a slug from list_cloud_synths, or \"current\" for the hosted one"},

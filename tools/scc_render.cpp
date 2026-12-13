@@ -9,7 +9,8 @@
 // the sound after --preset / --load-state as the preset file Chameleon uploads (.vstpreset for VST3,
 // .clap-preset for CLAP; the extension is added).
 //
-// With --phrase <arp-chord|chord|bass|hits> [--root 48] it plays the catalog's preview phrase
+// With --phrase <arp-chord|chord|bass|hits|note> [--root 48] it plays the catalog's preview phrase
+// (or "note": one note at the root held 3 s, the timbre the catalog keeps beside each preview)
 // instead, the same notes, release tail and fade as SampleCloud's Surge service
 // (SampleCloud deploy/surge/server.py), and prints one JSON line: frames, duration_ms, peak, rms,
 // silent, faded. SampleCloud's import-odin turns that WAV into the preset's preview.
@@ -173,7 +174,7 @@ int main(int argc, char** argv)
     }
     if (!phrase.empty() && !IsPreviewPhrase(phrase))
     {
-        std::fprintf(stderr, "--phrase must be arp-chord, chord, bass or hits\n");
+        std::fprintf(stderr, "--phrase must be arp-chord, chord, bass, hits or note\n");
         return 2;
     }
 

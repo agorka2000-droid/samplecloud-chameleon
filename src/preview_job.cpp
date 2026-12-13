@@ -16,23 +16,36 @@ PreviewJob::~PreviewJob()
     }
 }
 
-bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPath, const std::string& phrase, int root, int rate,
-                       std::string& error)
+bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPath, std::vector<Spec> specs, int rate, std::string& error)
 {
     if (Running())
     {
         error = "a preview is being rendered already";
         return false;
     }
+    if (specs.empty())
+    {
+        error = "nothing to render";
+        return false;
+    }
     m_result.reset();
+    m_done.clear();
+    m_cancel = false;
+    m_desc = desc;
+    m_presetPath = presetPath;
+    m_specs = std::move(specs);
+    for (auto& s : m_specs)
+        if (!host::IsPreviewPhrase(s.phrase)) s.phrase = "arp-chord";
+    m_index = 0;
+    m_rate = rate >= 8000 ? rate : kRate;
+    return StartOne(error);
+}
+
+bool PreviewJob::StartOne(std::string& error)
+{
     m_render = {};
     m_finished = false;
-    m_cancel = false;
-    m_phrase = host::IsPreviewPhrase(phrase) ? phrase : "arp-chord";
-    m_root = root;
-    m_rate = rate >= 8000 ? rate : kRate;
-
-    auto plugin = host::LoadPlugin(desc, error);
+    auto plugin = host::LoadPlugin(m_desc, error);
     if (!plugin) return false;
     if (!plugin->Activate(m_rate, 1, kBlock))
     {
@@ -40,14 +53,15 @@ bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPa
         return false;
     }
     std::string presetError;
-    if (!plugin->LoadPresetFile(presetPath, presetError))
+    if (!plugin->LoadPresetFile(m_presetPath, presetError))
     {
         plugin->Deactivate();
         error = "the synth did not take the saved preset back" + (presetError.empty() ? std::string() : ": " + presetError);
         return false;
     }
     m_plugin = std::move(plugin);
-    m_thread = std::thread([this] {
+    const Spec spec = m_specs[m_index];
+    m_thread = std::thread([this, spec] {
         auto& p = *m_plugin;
         p.StartProcessing();
         // some plugins apply a preset on their audio or message thread: a few silent blocks first
@@ -61,7 +75,7 @@ bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPa
             p.Process(b);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        if (!m_cancel) m_render = host::RenderPhrase(p, m_phrase, m_root, m_rate, kBlock, {}, &m_cancel);
+        if (!m_cancel) m_render = host::RenderPhrase(p, spec.phrase, spec.root, m_rate, kBlock, {}, &m_cancel);
         p.StopProcessing();
         m_finished = true;
     });
@@ -76,27 +90,42 @@ void PreviewJob::Tick()
         m_plugin->Idle();
         return;
     }
-    Finish();
+    FinishOne();
 }
 
 void PreviewJob::Cancel() { m_cancel = true; }
 
-void PreviewJob::Finish()
+void PreviewJob::FinishOne()
 {
     if (m_thread.joinable()) m_thread.join();
     m_plugin->Deactivate();
     m_plugin.reset();
-    Result res;
     if (m_cancel)
-        res.error = "cancelled";
-    else
     {
-        res.seconds = double(m_render.l.size()) / m_rate;
-        res.silent = m_render.peak < host::kPreviewSilentPeak;
-        if (!res.silent) res.wav = host::WavFloat32(m_render.l, m_render.r, m_rate);
+        m_render = {};
+        m_done.clear();
+        m_result = Result{{}, "cancelled"};
+        return;
     }
+    Rendered done;
+    done.spec = m_specs[m_index];
+    done.seconds = double(m_render.l.size()) / m_rate;
+    done.silent = m_render.peak < host::kPreviewSilentPeak;
+    if (!done.silent) done.wav = host::WavFloat32(m_render.l, m_render.r, m_rate);
     m_render = {};
-    m_result = std::move(res);
+    m_done.push_back(std::move(done));
+    // the next render from a fresh instance; one that cannot start is left out, the preview stays
+    while (++m_index < m_specs.size())
+    {
+        std::string error;
+        if (StartOne(error)) return;
+        Rendered failed;
+        failed.spec = m_specs[m_index];
+        failed.error = error;
+        m_done.push_back(std::move(failed));
+    }
+    m_result = Result{std::move(m_done), {}};
+    m_done.clear();
 }
 
 std::optional<PreviewJob::Result> PreviewJob::Take()

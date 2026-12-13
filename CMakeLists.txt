@@ -120,6 +120,7 @@ set(SCC_SOURCES
     src/chameleon_state.cpp
     src/chameleon_state.h
     src/cloud_session.cpp
+    src/upload_plan.cpp
     src/cloud_session.h
     src/editor_platform.h
     src/editor_ui.cpp
@@ -269,6 +270,13 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(listen-test)
     set_target_properties(listen-test PROPERTIES FOLDER tools)
     add_test(NAME listen COMMAND listen-test)
+
+    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/host/preview_render.cpp)
+    target_include_directories(upload-test PRIVATE src)
+    target_link_libraries(upload-test PRIVATE samplecloud::samplecloud nlohmann_json::nlohmann_json)
+    scc_set_warnings(upload-test)
+    set_target_properties(upload-test PROPERTIES FOLDER tools)
+    add_test(NAME upload COMMAND upload-test)
 endif()
 
 # ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)
@@ -315,6 +323,13 @@ if(SCC_BUILD_TESTS AND WIN32)
             PASS_REGULAR_EXPRESSION "rendered 3.0 s: peak -200.0 dBFS")
     endforeach()
     if(SCC_SURGE_CLAP AND SCC_SURGE_DATA)
+        # an upload's renders (preview, then a long note), each from a fresh instance
+        add_executable(preview-job-test tools/preview_job_test.cpp src/preview_job.cpp)
+        target_link_libraries(preview-job-test PRIVATE scc_host scc_vst3_hosting scc_vst3_base)
+        scc_set_warnings(preview-job-test)
+        set_target_properties(preview-job-test PROPERTIES FOLDER tools)
+        add_test(NAME preview_job_surge COMMAND preview-job-test "${SCC_SURGE_CLAP}"
+            "${SCC_SURGE_DATA}/patches_factory/Pads/Bell Pad.fxp")
         add_test(NAME surge_clap_preset COMMAND scc-test-host ${SCC_CLAP}
             --plugin clap org.surge-synth-team.surge-xt "${SCC_SURGE_CLAP}"
             --preset "${SCC_SURGE_DATA}/patches_factory/Basses/Attacky.fxp"

@@ -41,6 +41,7 @@ struct Request
     int similar = 10;                                          ///< 0..50
     std::vector<std::pair<std::string, std::string>> filters;  ///< GET /v1/assets filters: kind, plugin, instrument, pack
     bool embedding = false;                                    ///< include=embedding
+    std::string compare;                                       ///< "note" or "preview"; empty: the server's default (preview)
 };
 
 /// apiBase ("https://api.sample.cloud", as Client::ApiBase gives it) + the endpoint and its query.
@@ -62,12 +63,18 @@ nlohmann::json Analyze(samplecloud::HttpTransport& transport, const std::string&
 /// that the tags are hints.
 nlohmann::json Summarize(const nlohmann::json& answer, size_t maxTerms = 6);
 
-/// The default phrase, as sample.cloud renders a preset's preview when the catalog has no better hint.
-inline constexpr const char* kDefaultPhrase = "arp-chord";
+/// listen's own render without notes or phrase: one long note, as the catalog renders every preset
+/// besides its preview, so the timbre is compared with theirs on equal terms (compare=note).
+inline constexpr const char* kDefaultPhrase = "note";
 
 /// render's arguments for listen's own render: the tool's notes / phrase / root / tail_max_s / snapshot /
-/// preset, and without notes or phrase the catalog's default preview (arp-chord at C3), since every
-/// catalog preset is embedded from its preview phrase and a single note would compare poorly with them.
+/// preset, and without notes or phrase kDefaultPhrase (at render's default root, C3).
 nlohmann::json RenderArgs(const nlohmann::json& args);
+
+/// What to compare the sound with (analyze's compare): the tool's "compare" when given ("note" or
+/// "preview", else throws); "note" for listen's own render without notes or phrase; "preview" for
+/// notes, a phrase or a render_id. "note" searches the catalog presets' long-note renders,
+/// "preview" every sound's preview.
+std::string Compare(const nlohmann::json& args);
 
 } // namespace scc::listen

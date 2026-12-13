@@ -14,7 +14,8 @@
 namespace scc::host
 {
 
-/// The phrases: "arp-chord", "chord", "bass", "hits".
+/// The phrases: "arp-chord", "chord", "bass", "hits", and "note" (one note at the root held 3 s: the
+/// timbre alone, which the catalog keeps beside each preset's preview).
 bool IsPreviewPhrase(const std::string& phrase);
 
 /// One note to play: seconds from the start, MIDI note (60 = C4), velocity 1..127.

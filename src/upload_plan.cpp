@@ -1,0 +1,118 @@
+// What a preset upload sends: the upload form's config, the renders the server asks for, the body of
+// POST /v1/me/presets/uploads and which bytes go to each file it answers with. No network here, so
+// upload-test checks it all.
+
+#include "cloud_session.h"
+#include "host/preview_render.h"
+
+#include <algorithm>
+
+namespace scc
+{
+
+namespace
+{
+std::string JsonString(const nlohmann::json& j, const char* key)
+{
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+int JsonInt(const nlohmann::json& j, const char* key, int fallback)
+{
+    const auto it = j.find(key);
+    return it != j.end() && it->is_number_integer() ? it->get<int>() : fallback;
+}
+
+std::string Sha256(const std::vector<uint8_t>& bytes) { return samplecloud::Sha256::Hex(bytes.data(), bytes.size()); }
+} // namespace
+
+UploadConfig ParseUploadConfig(const nlohmann::json& j)
+{
+    UploadConfig c;
+    c.authorName = JsonString(j, "author_name");
+    c.accountName = JsonString(j, "account_name");
+    c.emailVerified = j.value("email_verified", false);
+    c.profileUrl = JsonString(j, "profile_url");
+    c.accountUrl = JsonString(j, "account_url");
+    if (const auto it = j.find("categories"); it != j.end() && it->is_array())
+        for (const auto& x : *it)
+            if (x.is_object() && !JsonString(x, "name").empty())
+                c.categories.push_back({JsonString(x, "name"), JsonString(x, "phrase"), JsonInt(x, "root", 48)});
+    if (const auto it = j.find("licenses"); it != j.end() && it->is_array())
+        for (const auto& x : *it)
+            if (x.is_object() && !JsonString(x, "slug").empty())
+                c.licenses.push_back({JsonString(x, "slug"), JsonString(x, "title"), JsonString(x, "summary"), JsonString(x, "url")});
+    if (const auto it = j.find("limits"); it != j.end() && it->is_object())
+    {
+        const auto& l = *it;
+        c.quotaBytes = l.value("quota_bytes", int64_t(0));
+        c.usedBytes = l.value("used_bytes", int64_t(0));
+        c.uploadsPerDay = l.value("uploads_per_day", int64_t(0));
+        c.uploadsToday = l.value("uploads_today", int64_t(0));
+        c.titleChars = l.value("title_chars", int64_t(100));
+        c.descriptionChars = l.value("description_chars", int64_t(2000));
+        c.maxTags = l.value("tags", int64_t(10));
+        c.previewBytes = l.value("preview_bytes", int64_t(0));
+    }
+    if (const auto it = j.find("renders"); it != j.end() && it->is_array())
+    {
+        c.rendersGiven = true;
+        for (const auto& x : *it)
+            if (x.is_object() && !JsonString(x, "name").empty())
+                c.renders.push_back({JsonString(x, "name"), JsonString(x, "phrase"), JsonInt(x, "root", 48)});
+    }
+    return c;
+}
+
+std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot)
+{
+    const std::string preview = host::IsPreviewPhrase(categoryPhrase) ? categoryPhrase : "arp-chord";
+    std::vector<UploadConfig::Render> out{{"preview", preview, categoryRoot}};
+    if (!config.rendersGiven) return out;
+    for (const auto& r : config.renders)
+    {
+        // "preset" names the preset file itself; the preview is always the category's phrase
+        if (r.name == "preview" || r.name == "preset") continue;
+        if (std::any_of(out.begin(), out.end(), [&](const UploadConfig::Render& o) { return o.name == r.name; })) continue;
+        if (r.phrase == "category") out.push_back({r.name, preview, categoryRoot});
+        else if (host::IsPreviewPhrase(r.phrase)) out.push_back({r.name, r.phrase, std::clamp(r.root, 0, 127)});
+        // a phrase this Chameleon does not know: skipped, the server makes do without it
+    }
+    return out;
+}
+
+nlohmann::json UploadRequestBody(const PresetUpload& u)
+{
+    nlohmann::json body = {
+        {"preset", {{"filename", u.filename}, {"size_bytes", u.preset.size()}, {"sha256", Sha256(u.preset)}}},
+        {"plugin", {{"format", u.pluginFormat}, {"id", u.pluginId}, {"name", u.pluginName}, {"vendor", u.pluginVendor}, {"version", u.pluginVersion}}},
+        {"metadata",
+         {{"title", u.title},
+          {"description", u.description},
+          {"category", u.category},
+          {"tags", u.tags},
+          {"license", u.license},
+          {"public", u.makePublic},
+          {"phrase", u.phrase},
+          {"root", u.root}}},
+        {"rights", true},
+    };
+    if (!u.previewWav.empty()) body["preview"] = {{"size_bytes", u.previewWav.size()}, {"sha256", Sha256(u.previewWav)}};
+    nlohmann::json renders = nlohmann::json::array();
+    for (const auto& r : u.renders)
+        if (!r.wav.empty()) renders.push_back({{"name", r.name}, {"size_bytes", r.wav.size()}, {"sha256", Sha256(r.wav)}});
+    if (!renders.empty()) body["renders"] = std::move(renders);
+    return body;
+}
+
+const std::vector<uint8_t>* UploadFileBytes(const PresetUpload& u, const std::string& role)
+{
+    if (role == "preset") return &u.preset;
+    if (role == "preview") return u.previewWav.empty() ? nullptr : &u.previewWav;
+    for (const auto& r : u.renders)
+        if (r.name == role && !r.wav.empty()) return &r.wav;
+    return nullptr;
+}
+
+} // namespace scc

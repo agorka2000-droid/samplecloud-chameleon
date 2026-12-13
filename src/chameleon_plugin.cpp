@@ -884,9 +884,14 @@ bool ChameleonPlugin::RenamePreset(const std::string& nameIn, bool& inSynth, std
     return true;
 }
 
-bool ChameleonPlugin::StartUpload(PresetUpload form, const std::string& phrase, int root, std::string& error)
+bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRender>& renders, int64_t previewBytes, std::string& error)
 {
     m_uploadPrepareError.clear();
+    if (renders.empty() || renders.front().name != "preview")
+    {
+        error = "Nothing to render for the preview";
+        return false;
+    }
     if (!m_hosted)
     {
         error = "Load a synth first";
@@ -921,8 +926,8 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::string& phrase, 
     form.pluginName = d.name;
     form.pluginVendor = d.vendor;
     form.pluginVersion = d.version;
-    form.phrase = phrase;
-    form.root = root;
+    form.phrase = renders.front().phrase;
+    form.root = renders.front().root;
 
     // the preview comes from the saved file, so it also shows the file brings the sound back
     std::error_code ec;
@@ -940,8 +945,11 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::string& phrase, 
     }
     if (!m_previewJob) m_previewJob = std::make_unique<PreviewJob>();
     const int rate = m_active && m_sampleRate >= 8000.0 ? int(std::lround(m_sampleRate)) : PreviewJob::kRate;
-    if (!m_previewJob->Start(d, path.u8string(), phrase, root, rate, error)) return false;
+    std::vector<PreviewJob::Spec> specs;
+    for (const auto& r : renders) specs.push_back({r.name, r.phrase, r.root});
+    if (!m_previewJob->Start(d, path.u8string(), std::move(specs), rate, error)) return false;
     m_pendingUpload = std::make_unique<PresetUpload>(std::move(form));
+    m_pendingPreviewBytes = previewBytes;
     return true;
 }
 
@@ -973,7 +981,16 @@ void ChameleonPlugin::Idle()
                 m_uploadPrepareError = r->error == "cancelled" ? std::string() : "The preview could not be made: " + r->error;
             else
             {
-                up->previewWav = std::move(r->wav); // empty when the preset made no sound on the phrase
+                for (auto& one : r->renders)
+                {
+                    // empty when the preset made no sound on the phrase
+                    if (one.spec.name == "preview") up->previewWav = std::move(one.wav);
+                    // another render that failed, was silent or is too large is left out: the
+                    // server takes the preset without it
+                    else if (one.error.empty() && !one.wav.empty() &&
+                             (m_pendingPreviewBytes <= 0 || int64_t(one.wav.size()) <= m_pendingPreviewBytes))
+                        up->renders.push_back({one.spec.name, one.spec.phrase, one.spec.root, std::move(one.wav)});
+                }
                 Cloud().UploadPreset(std::move(*up));
             }
         }

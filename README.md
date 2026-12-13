@@ -95,9 +95,13 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
 - **Uploading a preset.** Upload saves the hosted synth's current sound as a preset file: a
   `.vstpreset` for a VST3 synth, and for a CLAP synth a `.clap-preset`, the state as the synth saved
   it (CLAP has no preset file of its own; Chameleon applies one as state, never through
-  `preset-load`). A second instance of the synth applies that file, which proves it brings the
+  `preset-load`). Another instance of the synth applies that file, which proves it brings the
   sound back, and plays the catalog's preview phrase on a thread of its own (the category picks the
-  phrase and note; 48 kHz float WAV). The form asks for a title, category, tags, description,
+  phrase and note; float WAV), then whatever else the server asks for in the upload-config's
+  `renders` (today `note`: one long note at C3, the timbre the catalog compares on its own), each
+  from a fresh instance, as the server renders them. Renders with a phrase Chameleon does not know
+  are skipped; without `renders` (an older server) it makes the preview only. All of them go up
+  with the preset (`preview`, plus `renders` in `POST /v1/me/presets/uploads`; `src/upload_plan.cpp`). The form asks for a title, category, tags, description,
   license, and whether to publish now; the preset is private until published. It starts from what
   the synth's own state says about the patch (`src/patch_info.*`): the name picked in the synth's
   editor (Vital's `preset_name`, Surge XT's `<meta name>`, a `presetName`-style attribute), else the
@@ -160,7 +164,7 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `render_batch` | up to 16 such variations with the same notes, as a table; `baseline` compares each to one of them |
 | `read_render` | a render's samples as an embedded `audio/wav` resource, not normalized (32-bit float or 16-bit, stereo or mono, a time window); the renders are also MCP resources `chameleon://renders/<id>.wav` (the newest 64) |
 | `compare_renders` | how two renders differ: in samples (phase counts) and in magnitude spectra over time (phase does not), with the analysis numbers side by side |
-| `listen` | what a render sounds like to sample.cloud's CLAP model (`POST /v1/audio/analyze`, `src/mcp/listen.*`): the instruments, genres, moods and attributes the 20 nearest catalog sounds vote for (hints, not a verdict) and the most similar sounds and presets with their similarity and page. A `render_id`, or the current sound rendered first. Catalog presets are embedded from their preview phrase, so the description tells the assistant to render the way the catalog does for the category: Bass → `bass` C3; Pads, Atmospheres, Arps & Sequences → `chord` C3; Drones → `chord` C2; Drums → `hits` C2; SFX → `chord` C4; Leads, Chimes, Chiptune → `arp-chord` C4; anything else → `arp-chord` C3, the default without `notes` or `phrase` (`render` keeps its single C3 note). A render of its own `notes` compares well only with loops and one-shots, not with preset previews. `kind`, `plugin` (`current` = the hosted synth), `instrument`, `pack` filter the similar ones, so `kind: preset, plugin: current` finds catalog presets for this synth that sound like it. Sent as a 48 kHz mono 16-bit WAV, its first 30 s, peak at -1 dBFS; sample.cloud keeps nothing. Needs the user signed in; a 401 is retried with a fresh token, a 503 once after `Retry-After`. `SAMPLECLOUD_API` points it at another server, like the other cloud calls |
+| `listen` | what a render sounds like to sample.cloud's CLAP model (`POST /v1/audio/analyze`, `src/mcp/listen.*`): the instruments, genres, moods and attributes the 20 nearest catalog sounds vote for (hints, not a verdict) and the most similar sounds and presets with their similarity and page. A `render_id`, or the current sound rendered first. Each catalog preset has two CLAP vectors, its preview phrase and one long note. Without `render_id`, `notes` or `phrase` listen renders phrase `note` at C3 and searches the presets' notes (`compare: note`, presets only): the timbre alone, on equal terms (`render` keeps its single C3 note). `compare: preview` with the category's phrase compares with how the catalog plays them: Bass → `bass` C3; Pads, Atmospheres, Arps & Sequences → `chord` C3; Drones → `chord` C2; Drums → `hits` C2; SFX → `chord` C4; Leads, Chimes, Chiptune → `arp-chord` C4; anything else → `arp-chord` C3. Its own `notes` or a `render_id` use `preview`, which suits loops and one-shots; `compare` overrides. The tags always come from the previews. `kind`, `plugin` (`current` = the hosted synth), `instrument`, `pack` filter the similar ones, so `kind: preset, plugin: current` finds catalog presets for this synth that sound like it. Sent as a 48 kHz mono 16-bit WAV, its first 30 s, peak at -1 dBFS; sample.cloud keeps nothing. Needs the user signed in; a 401 is retried with a fresh token, a 503 once after `Retry-After`. `SAMPLECLOUD_API` points it at another server, like the other cloud calls |
 | `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
 | `describe_patch` | what the synth's own state holds beyond its parameters, read through its profile: patch fields, collections such as the modulation matrix (source, destination, amount per used slot), vocabularies of allowed values |
 | `edit_collection` | change or clear an item of a collection (a modulation connection); Chameleon reloads the synth with it and checks the synth kept it |
@@ -266,8 +270,10 @@ build\Release\scc-test-host.exe "build\plugins\CLAP\Release\SampleCloud Chameleo
 then reads it back through the synth after the render.
 
 `ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed, the unit
-tests (`listen-test` checks the `listen` tool's default render, audio, request, retries and summary with a fake
-transport, no network), and the crash guard: `scc-crashy.clap`, a test synth that crashes or throws where `SCC_CRASHY`
+tests (`listen-test` checks the `listen` tool's default render and compare, audio, request, retries and summary
+with a fake transport, no network; `upload-test` the upload-config's `renders`, which renders an upload makes, the
+upload request and which bytes go to each file; `preview-job-test` renders a preview and a note from Surge XT, each
+from a fresh instance), and the crash guard: `scc-crashy.clap`, a test synth that crashes or throws where `SCC_CRASHY`
 says (`create`, `init`, `activate`, `process`, `state`, `throw-process`), must be stopped with the host
 still running, inside `scc-render` and inside Chameleon.
 
@@ -308,8 +314,8 @@ Other tools:
 
 - `scc-scan <clap|vst3> <module>` lists a module's plugin classes as JSON (what the scanner does).
 - `scc-render <clap|vst3> <module> [--preset f] [--save-state f] [--load-state f] [--save-preset f]`
-  hosts any synth directly and renders a WAV. `--save-preset` writes the file Upload would send. With `--phrase arp-chord|chord|bass|hits --root N` it plays
-  sample.cloud's preview phrase instead and prints the result as JSON; SampleCloud renders the Odin 2
+  hosts any synth directly and renders a WAV. `--save-preset` writes the file Upload would send. With `--phrase arp-chord|chord|bass|hits|note --root N` it plays
+  sample.cloud's preview phrase (`note`: one note held 3 s) instead and prints the result as JSON; SampleCloud renders the Odin 2
   previews of its catalog this way. `--notes "C3:0:1.5:100,G3:0.5"` plays those notes instead
   (`NOTE[:start[:length[:velocity]]]`), `--analyze` prints the MCP render analysis and
   `--png <prefix>` writes its spectrogram and spectrum.
@@ -345,7 +351,8 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 | `src/product_match.*` | installed plugins ↔ sample.cloud plugin products |
 | `src/cloud_session.*` | sign-in, plugin products, preset search, downloads and uploads (background threads) |
 | `src/patch_info.*` | the patch name, author, category and comment in a synth's state, for the upload form |
-| `src/preview_job.*`, `src/host/preview_render.*` | the preview of an uploaded preset: a second synth instance plays the catalog's phrase |
+| `src/preview_job.*`, `src/host/preview_render.*` | the renders of an uploaded preset (its preview, a long note...): a fresh synth instance plays each phrase |
+| `src/upload_plan.cpp` | the upload-config, which renders an upload makes, the upload request and its files (no network; `upload-test`) |
 | `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |
 | `tools/` | `scc-test-host`, `scc-scan`, `scc-render`, `mcp_client.py`, `release_check.py`, the ctests, `test_plugins/crashy_clap.cpp` |

@@ -59,6 +59,14 @@ struct PluginProduct
 /// Parses GET /v1/plugin-products (data[]) and the singular-key form older servers stored.
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j);
 
+/// A render the server wants made for each uploaded preset (upload-config "renders"): its name, and a
+/// phrase (host::IsPreviewPhrase) at root, or "category": the chosen category's phrase and root.
+struct UploadRender
+{
+    std::string name, phrase;
+    int root = 48;
+};
+
 /// What the preset upload form offers (GET /v1/me/presets/upload-config).
 struct UploadConfig
 {
@@ -80,9 +88,14 @@ struct UploadConfig
     int64_t quotaBytes = 0, usedBytes = 0;
     int64_t uploadsPerDay = 0, uploadsToday = 0;
     int64_t titleChars = 100, descriptionChars = 2000, maxTags = 10;
+    int64_t previewBytes = 0; ///< the most a preview (or another render) may have; 0: not said
+    /// What the server wants rendered for each preset; rendersGiven false: an older server, only the preview.
+    using Render = UploadRender;
+    std::vector<Render> renders;
+    bool rendersGiven = false;
 };
 
-/// Parses GET /v1/me/presets/upload-config.
+/// Parses GET /v1/me/presets/upload-config (src/upload_plan.cpp).
 UploadConfig ParseUploadConfig(const nlohmann::json& j);
 
 /// One preset for UploadPreset: the file, its preview and what the user filled in.
@@ -99,7 +112,27 @@ struct PresetUpload
     int root = 48;
     bool makePublic = false;
     std::string setAuthorName; ///< non-empty: the first credit, saved to the account before the upload
+    /// The other renders the server asked for (upload-config "renders"), each a WAV like the preview.
+    struct Render
+    {
+        std::string name, phrase;
+        int root = 48;
+        std::vector<uint8_t> wav;
+    };
+    std::vector<Render> renders;
 };
+
+/// The renders to make for an upload in the category whose preview plays categoryPhrase at
+/// categoryRoot: "preview" first, then every other render of the config whose phrase Chameleon
+/// knows ("category" = the category's), each name once. Without "renders" in the config: the preview.
+std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot);
+
+/// The body of POST /v1/me/presets/uploads.
+nlohmann::json UploadRequestBody(const PresetUpload& u);
+
+/// The bytes for a file of that answer's "files": role "preset", "preview" or a render's name;
+/// null for a role Chameleon did not make.
+const std::vector<uint8_t>* UploadFileBytes(const PresetUpload& u, const std::string& role);
 
 class CloudSession
 {
