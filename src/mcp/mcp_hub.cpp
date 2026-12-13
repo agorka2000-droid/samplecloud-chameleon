@@ -1260,7 +1260,7 @@ double Round1(double v) { return std::round(v * 10) / 10; }
 /// How b differs from a: in the samples (the difference's level against a, correlation), and in
 /// the analysis numbers both have.
 json CompareSound(const std::vector<float>& al, const std::vector<float>& ar, const std::vector<float>& bl, const std::vector<float>& br,
-                  const json& aa, const json& ba)
+                  const json& aa, const json& ba, int rate = kRate)
 {
     const size_t n = std::min(al.size(), bl.size());
     double ea = 0, eb = 0, ed = 0, cross = 0, maxDiff = 0;
@@ -1286,7 +1286,7 @@ json CompareSound(const std::vector<float>& al, const std::vector<float>& ar, co
         }
     const double specDb = sa.empty() ? diffDb : Db(std::sqrt(sdiff / std::max(sref, 1e-24)));
     json out = {{"frames_compared", n},
-                {"length_difference_s", (double(bl.size()) - double(al.size())) / kRate},
+                {"length_difference_s", (double(bl.size()) - double(al.size())) / rate},
                 {"identical", maxDiff == 0.0},
                 {"max_sample_difference", maxDiff},
                 {"difference_db_vs_reference", Round1(diffDb)},
@@ -1715,7 +1715,10 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
     }
     else if (r.plugin->IsActive())
         r.plugin->Deactivate(); // a clean start: no voices or effect tails of the last render
-    if (!r.plugin->Activate(kRate, 1, kBlock))
+    // at the DAW's rate: some synths keep the rate in globals all their instances share (FB-3300,
+    // Dexed), so a second instance at another rate detunes the one the user hears
+    r.rate = p.m_active && p.m_sampleRate >= 8000.0 ? int(std::lround(p.m_sampleRate)) : kRate;
+    if (!r.plugin->Activate(r.rate, 1, kBlock))
     {
         r.plugin.reset();
         error = "a second instance of " + desc.name + " would not start";
@@ -1779,7 +1782,7 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         host::PhraseResult res;
-        if (!r.cancel) res = host::RenderNotes(plugin, job.notes, kRate, kBlock, {}, &r.cancel, job.tail);
+        if (!r.cancel) res = host::RenderNotes(plugin, job.notes, r.rate, kBlock, {}, &r.cancel, job.tail);
         plugin.StopProcessing();
         if (r.cancel)
         {
@@ -1791,21 +1794,21 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
         for (const auto& n : job.notes)
             played.push_back({{"note", host::NoteName(n.note)}, {"midi", n.note}, {"start", n.start}, {"length", n.length}, {"velocity", n.velocity}});
         {
-            const auto wav = host::WavFloat32(res.l, res.r, kRate);
+            const auto wav = host::WavFloat32(res.l, res.r, r.rate);
             std::ofstream f(std::filesystem::u8path(wavPath), std::ios::binary | std::ios::trunc);
             f.write(reinterpret_cast<const char*>(wav.data()), std::streamsize(wav.size()));
         }
         json info = {{"render_id", r.id},
                      {"instance", id},
                      {"synth", synth},
-                     {"sample_rate", kRate},
+                     {"sample_rate", r.rate},
                      {"channels", 2},
                      {"frames", res.l.size()},
                      {"played", played},
                      {"tail_cut_with_fade", res.faded},
                      {"wav", wavPath},
                      {"uri", RenderUri(r.id)},
-                     {"analysis", host::AnalyzeSound(res.l, res.r, kRate, job.notes)}};
+                     {"analysis", host::AnalyzeSound(res.l, res.r, r.rate, job.notes)}};
         if (!job.label.empty()) info["label"] = job.label;
         if (!job.applied.empty()) info["changed_for_this_render"] = job.applied;
         if (res.nonFinite) info["non_finite_samples"] = res.nonFinite;
@@ -1816,7 +1819,7 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
             if (ReadWav(std::filesystem::u8path(job.comparePath), al, ar, rate))
             {
                 info["compared_to"] = job.compareId;
-                info["comparison"] = CompareSound(al, ar, res.l, res.r, job.compareAnalysis, info["analysis"]);
+                info["comparison"] = CompareSound(al, ar, res.l, res.r, job.compareAnalysis, info["analysis"], r.rate);
             }
             else
                 info["comparison"] = "render " + job.compareId + " is gone";
@@ -1827,7 +1830,7 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
             r.images.push_back(mcp::TextContent("Spectrogram: time to the right, log frequency up (20 Hz at the bottom, 20 kHz at the top; faint lines at "
                                                 "C1..C9), level as color from black (90 dB down) through purple and orange to white; "
                                                 "faint vertical lines every 0.5 s."));
-            r.images.push_back(mcp::ImageContent(host::SpectrogramPng(res.l, res.r, kRate)));
+            r.images.push_back(mcp::ImageContent(host::SpectrogramPng(res.l, res.r, r.rate)));
         }
         if (!silent && job.spectrum && !job.notes.empty())
         {
@@ -1837,7 +1840,7 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
             r.images.push_back(mcp::TextContent("Spectrum of the first note held (" + host::NoteName(first.note) +
                                                 "): log frequency to the right (20 Hz .. 20 kHz, lines at C1..C9), level up (0 dB = the strongest "
                                                 "component, 10 dB grid down to -100 dB); orange ticks at the top mark the note's harmonics."));
-            r.images.push_back(mcp::ImageContent(host::SpectrumPng(res.l, res.r, kRate, from, to, 440.0 * std::pow(2.0, (first.note - 69) / 12.0))));
+            r.images.push_back(mcp::ImageContent(host::SpectrumPng(res.l, res.r, r.rate, from, to, 440.0 * std::pow(2.0, (first.note - 69) / 12.0))));
         }
         r.info = std::move(info);
         r.finished = true;
@@ -1897,7 +1900,7 @@ json McpHub::CompareRenders(const json& args)
     if (!ValidRenderId(b) || !ReadWav(RendersFolder() / (b + ".wav"), bl, br, rate)) throw std::runtime_error("no render " + b);
     const RenderRecord* ra = FindRender(a);
     const RenderRecord* rb = FindRender(b);
-    json out = CompareSound(al, ar, bl, br, ra ? ra->analysis : json::object(), rb ? rb->analysis : json::object());
+    json out = CompareSound(al, ar, bl, br, ra ? ra->analysis : json::object(), rb ? rb->analysis : json::object(), rate);
     out["reference"] = a;
     out["render_id"] = b;
     return out;

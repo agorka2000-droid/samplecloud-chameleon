@@ -16,7 +16,8 @@ PreviewJob::~PreviewJob()
     }
 }
 
-bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPath, const std::string& phrase, int root, std::string& error)
+bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPath, const std::string& phrase, int root, int rate,
+                       std::string& error)
 {
     if (Running())
     {
@@ -29,10 +30,11 @@ bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPa
     m_cancel = false;
     m_phrase = host::IsPreviewPhrase(phrase) ? phrase : "arp-chord";
     m_root = root;
+    m_rate = rate >= 8000 ? rate : kRate;
 
     auto plugin = host::LoadPlugin(desc, error);
     if (!plugin) return false;
-    if (!plugin->Activate(kRate, 1, kBlock))
+    if (!plugin->Activate(m_rate, 1, kBlock))
     {
         error = "the synth would not start a second time for the preview";
         return false;
@@ -59,7 +61,7 @@ bool PreviewJob::Start(const host::PluginDesc& desc, const std::string& presetPa
             p.Process(b);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        if (!m_cancel) m_render = host::RenderPhrase(p, m_phrase, m_root, kRate, kBlock, {}, &m_cancel);
+        if (!m_cancel) m_render = host::RenderPhrase(p, m_phrase, m_root, m_rate, kBlock, {}, &m_cancel);
         p.StopProcessing();
         m_finished = true;
     });
@@ -89,9 +91,9 @@ void PreviewJob::Finish()
         res.error = "cancelled";
     else
     {
-        res.seconds = double(m_render.l.size()) / kRate;
+        res.seconds = double(m_render.l.size()) / m_rate;
         res.silent = m_render.peak < host::kPreviewSilentPeak;
-        if (!res.silent) res.wav = host::WavFloat32(m_render.l, m_render.r, kRate);
+        if (!res.silent) res.wav = host::WavFloat32(m_render.l, m_render.r, m_rate);
     }
     m_render = {};
     m_result = std::move(res);

@@ -60,6 +60,7 @@ private:
         std::atomic<bool> finished{false};
         std::atomic<bool> cancel{false};
         bool busy = false;
+        int rate = 48000; ///< what it runs at: the DAW's rate
         std::string id;       ///< the render it is making
         nlohmann::json info;  ///< written by the thread until finished: the result as JSON
         nlohmann::json images; ///< and its picture content items

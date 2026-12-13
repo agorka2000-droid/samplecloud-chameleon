@@ -7,11 +7,12 @@
 // slot a value with the first notes and reads it back after the render, through the synth.
 // --serve keeps the instance running (audio blocks in real time, the main thread pumped) for a
 // while: with SCC_MCP_PORT and SCC_MCP_TOKEN set, an MCP client can drive it meanwhile.
+// --serve-wav records it, holding A3 (220 Hz) all along: a pitch check for what the client does.
 //
 //   scc-test-host <Chameleon.clap> [--plugin <clap|vst3> <id> <module path>] [--preset <file>]
 //                 [--load <state file>] [--save <state file>] [--out <wav>] [--seconds <s>]
 //                 [--gui <seconds>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
-//                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>]
+//                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>] [--serve-wav <wav>]
 //
 // Exit code 0 when the render is not silent (or with no --out), 1 when it is, 2 on errors.
 
@@ -327,7 +328,7 @@ int main(int argc, char** argv)
                              "[--out wav] [--seconds s] [--gui s] [--rate hz] [--block n]\n");
         return 2;
     }
-    std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot;
+    std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot, serveWav;
     bool listParams = false;
     int setSlot = -1;
     double setValue = 0.0;
@@ -355,6 +356,7 @@ int main(int argc, char** argv)
         else if (a == "--block") block = uint32_t(std::atoi(next().c_str()));
         else if (a == "--params") listParams = true;
         else if (a == "--serve") serveSeconds = std::atof(next().c_str());
+        else if (a == "--serve-wav") serveWav = next();
         else if (a == "--set-param")
         {
             setSlot = std::atoi(next().c_str());
@@ -459,6 +461,8 @@ int main(int argc, char** argv)
         pr.in_events = &events.in;
         pr.out_events = &kNoOutput;
         std::printf("serving for %.0f s\n", serveSeconds);
+        std::vector<float> served;
+        bool held = false;
         const auto start = std::chrono::steady_clock::now();
         uint64_t done = 0;
         while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(serveSeconds))
@@ -469,9 +473,22 @@ int main(int argc, char** argv)
             {
                 events.notes.clear();
                 events.params.clear();
+                // the held note: again whenever a client loaded another synth or preset under it
+                if (!serveWav.empty() && (!held || done % (uint64_t(rate) * 2) < block))
+                {
+                    if (held) events.notes.push_back(Note(CLAP_EVENT_NOTE_OFF, 57, 0.0));
+                    events.notes.push_back(Note(CLAP_EVENT_NOTE_ON, 57, 0.8));
+                    held = true;
+                }
                 plugin->process(plugin, &pr);
                 pr.steady_time += block;
                 done += block;
+                if (!serveWav.empty())
+                    for (uint32_t i = 0; i < block; ++i)
+                    {
+                        served.push_back(left[i]);
+                        served.push_back(right[i]);
+                    }
             }
             PumpMessages(plugin);
 #ifdef _WIN32
@@ -480,6 +497,7 @@ int main(int argc, char** argv)
         }
         plugin->stop_processing(plugin);
         plugin->deactivate(plugin);
+        if (!serveWav.empty() && !WriteWav(serveWav, served, rate)) std::fprintf(stderr, "cannot write %s\n", serveWav.c_str());
     }
 
     int code = 0;

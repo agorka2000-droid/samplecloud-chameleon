@@ -37,7 +37,8 @@ public:
 
     /// Loads another instance of the plugin, applies the preset file and starts playing the phrase
     /// (host::IsPreviewPhrase) at root. False and error if the plugin or the file would not load.
-    bool Start(const host::PluginDesc& desc, const std::string& presetPath, const std::string& phrase, int root, std::string& error);
+    /// rate: the DAW's (some synths share it between instances through globals)
+    bool Start(const host::PluginDesc& desc, const std::string& presetPath, const std::string& phrase, int root, int rate, std::string& error);
     /// Call often (every ~16 ms): the instance's main-thread work, and the end of the job.
     void Tick();
     void Cancel();
@@ -57,6 +58,7 @@ private:
     std::atomic<bool> m_cancel{false};
     std::string m_phrase;
     int m_root = 48;
+    int m_rate = kRate;
     host::PhraseResult m_render; ///< written by the render thread until m_finished
     std::optional<Result> m_result;
 };

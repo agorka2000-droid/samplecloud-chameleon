@@ -903,7 +903,8 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::string& phrase, 
         }
     }
     if (!m_previewJob) m_previewJob = std::make_unique<PreviewJob>();
-    if (!m_previewJob->Start(d, path.u8string(), phrase, root, error)) return false;
+    const int rate = m_active && m_sampleRate >= 8000.0 ? int(std::lround(m_sampleRate)) : PreviewJob::kRate;
+    if (!m_previewJob->Start(d, path.u8string(), phrase, root, rate, error)) return false;
     m_pendingUpload = std::make_unique<PresetUpload>(std::move(form));
     return true;
 }
