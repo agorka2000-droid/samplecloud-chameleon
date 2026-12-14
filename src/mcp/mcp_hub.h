@@ -130,14 +130,14 @@ private:
     nlohmann::json Snapshot(Entry& e, const nlohmann::json& args);
     nlohmann::json SetPresetName(Entry& e, const nlohmann::json& args);
     nlohmann::json DescribePatch(Entry& e, const nlohmann::json& args);
-    nlohmann::json EditCollection(Entry& e, const nlohmann::json& args);
+    void EditCollection(Entry& e, const nlohmann::json& args, Reply reply);
     nlohmann::json DumpState(Entry& e, const nlohmann::json& args);
     nlohmann::json ListAssets(Entry& e, const nlohmann::json& args);
-    nlohmann::json SetAsset(Entry& e, const nlohmann::json& args);
+    void SetAsset(Entry& e, const nlohmann::json& args, Reply reply);
     nlohmann::json ReadAsset(Entry& e, const nlohmann::json& args);
-    nlohmann::json SetStateValues(Entry& e, const nlohmann::json& args);
+    void SetStateValues(Entry& e, const nlohmann::json& args, Reply reply);
     nlohmann::json ExportState(Entry& e, const nlohmann::json& args);
-    nlohmann::json ImportState(Entry& e, const nlohmann::json& args);
+    void ImportState(Entry& e, const nlohmann::json& args, Reply reply);
     // sample.cloud: its catalog of synths with presets, the preset search, getting a preset
     void ListCloudSynths(Entry& e, const nlohmann::json& args, Reply reply);
     void SearchCloudPresets(Entry& e, const nlohmann::json& args, Reply reply);
@@ -148,7 +148,17 @@ private:
     void WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
     /// Runs then once the phrases are fresh from sample.cloud (GET /v1/phrases, at most every
     /// 10 minutes); without an answer in a few seconds, with the phrases it has (phrase_book.h).
-    void WithPhrases(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
+    /// Runs then once the phrases and synth profiles sample.cloud serves are fresh (fetched at most
+    /// every 10 min, a minute apart after a failure, waiting up to 5 s), or with what there is.
+    void WithCloudData(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
+    /// What a change makes of the state the synth gives back after LoadAndCheck loaded it: the
+    /// reply's result, or null while the change is not there yet. With last true it has to decide
+    /// (restoring the synth's state itself when the change did not hold, and throwing).
+    using ReadBack = std::function<nlohmann::json(Entry& e, const std::vector<uint8_t>& now, bool last)>;
+    /// Loads own into the hosted synth, then replies with check's result. Some synths take a state
+    /// only on their next audio block (Surge XT while audio runs), so while check returns null the
+    /// state is read again on later ticks, for up to 2 s.
+    void LoadAndCheck(Entry& e, const std::vector<uint8_t>& own, Reply reply, ReadBack check);
     /// Runs work on a worker thread (it may block on the network) and replies with its result
     /// as tool content; a thrown error becomes the tool's error.
     void InBackground(uint32_t instance, Reply reply, std::function<nlohmann::json()> work, int timeoutMs = 60000);
@@ -177,7 +187,7 @@ private:
 
     std::vector<std::unique_ptr<Entry>> m_entries;
     std::vector<Op> m_ops;
-    Clock::time_point m_phrasesAsked{}; ///< when WithPhrases last asked sample.cloud for the phrases
+    Clock::time_point m_phrasesAsked{}; ///< when WithCloudData last asked sample.cloud for the phrases and profiles
     uint32_t m_nextId = 1;
     bool m_toolsSet = false;
 };

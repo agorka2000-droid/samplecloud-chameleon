@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "id": "surge-xt",
+  "title": "Surge XT",
+  "match": {
+    "clap": [
+      "org.surge-synth-team.surge-xt"
+    ],
+    "vst3": [
+      "ABCDEF019182FAEB566D624153675854"
+    ]
+  },
+  "container": "surge",
+  "requires": {
+    "chameleon": "0.1.13"
+  },
+  "version": {
+    "path": "patch@revision"
+  },
+  "fields": {
+    "name": {
+      "path": "meta@name",
+      "writable": true
+    },
+    "category": {
+      "path": "meta@category",
+      "writable": true
+    },
+    "author": {
+      "path": "meta@author",
+      "writable": true
+    },
+    "comment": {
+      "path": "meta@comment",
+      "writable": true
+    }
+  },
+  "collections": {
+    "modulations": {
+      "kind": "elements",
+      "title": "Modulation routes",
+      "description": "Each route connects a source to a parameter (its destination) with a depth. Surge XT keeps them inside their destination, so there are no slots: leave index out to add a route (a route with the same destination and source is changed instead), give index and clear to remove one. Only continuous parameters take routes.",
+      "element": "modrouting",
+      "within": "parameters",
+      "key": ["destination", "source", "source_index", "source_scene"],
+      "attributes": ["source", "depth", "muted", "source_index", "source_scene"],
+      "fields": {
+        "destination": {
+          "parent": true,
+          "values": "destinations",
+          "required": true
+        },
+        "source": {
+          "attr": "source",
+          "values": "sources",
+          "required": true
+        },
+        "depth": {
+          "attr": "depth",
+          "type": "number",
+          "required": true
+        },
+        "muted": {
+          "attr": "muted",
+          "values": [0, 1],
+          "default": 0,
+          "write_default": true
+        },
+        "source_index": {
+          "attr": "source_index",
+          "type": "number",
+          "min": 0,
+          "max": 7,
+          "default": 0,
+          "write_default": true
+        },
+        "source_scene": {
+          "attr": "source_scene",
+          "values": "scenes",
+          "default": 0
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "map": {
+        "1": "velocity",
+        "2": "keytrack",
+        "3": "poly_aftertouch",
+        "4": "channel_aftertouch",
+        "5": "pitch_bend",
+        "6": "mod_wheel",
+        "7": "macro_1",
+        "8": "macro_2",
+        "9": "macro_3",
+        "10": "macro_4",
+        "11": "macro_5",
+        "12": "macro_6",
+        "13": "macro_7",
+        "14": "macro_8",
+        "15": "amp_eg",
+        "16": "filter_eg",
+        "17": "lfo_1",
+        "18": "lfo_2",
+        "19": "lfo_3",
+        "20": "lfo_4",
+        "21": "lfo_5",
+        "22": "lfo_6",
+        "23": "scene_lfo_1",
+        "24": "scene_lfo_2",
+        "25": "scene_lfo_3",
+        "26": "scene_lfo_4",
+        "27": "scene_lfo_5",
+        "28": "scene_lfo_6",
+        "29": "timbre",
+        "30": "release_velocity",
+        "31": "random_bipolar",
+        "32": "random_unipolar",
+        "33": "alternate_bipolar",
+        "34": "alternate_unipolar",
+        "35": "breath",
+        "36": "expression",
+        "37": "sustain",
+        "38": "lowest_key",
+        "39": "highest_key",
+        "40": "latest_key"
+      }
+    },
+    "destinations": {
+      "elements_in": "parameters",
+      "where": {
+        "type": 2
+      }
+    },
+    "scenes": {
+      "map": {
+        "0": "A",
+        "1": "B"
+      }
+    }
+  },
+  "hints": [
+    "depth is in the destination's own units, the same as its value: semitones for a_filter1_cutoff and a_pitch, so velocity to a_filter1_cutoff with depth 12 opens the filter by up to an octave on hard notes. A negative depth turns the modulation around.",
+    "Scene A's parameters start with a_, scene B's with b_; a route to a scene's parameter uses that scene's sources. lfo_1 to lfo_6 are the voice LFOs, scene_lfo_1 to scene_lfo_6 the scene LFOs (one per scene, shared by its voices).",
+    "Parameters without a_ or b_ (the effects, volume) are global: source_scene says which scene's LFO or envelope drives them.",
+    "source_index picks an output of a source that has several (a Formula LFO's); 0 for the rest.",
+    "Codes come from Surge XT's source (src/common/ModulationSource.h)."
+  ]
+}

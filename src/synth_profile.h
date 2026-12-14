@@ -39,6 +39,41 @@ public:
     /// The keys under path that hold numbers (JSON objects), for "keys_of" vocabularies.
     virtual std::vector<std::string> NumericKeys(const std::string& path) const = 0;
 
+    // Elements that come and go (XML states: Surge XT keeps each modulation route as a <modrouting>
+    // inside its destination parameter). An element is addressed by its tag and its ordinal: the
+    // k-th element with that tag inside the first `within` element, in document order.
+    struct StateElement
+    {
+        std::string tag;
+        std::string parent;  ///< the tag of the element it is in
+        nlohmann::json attrs; ///< name -> value (numbers as numbers)
+    };
+    /// Elements with tag (any tag if empty) inside the first element `within`; direct: only its children.
+    virtual std::vector<StateElement> Elements(const std::string& tag, const std::string& within, bool direct) const
+    {
+        (void)tag, (void)within, (void)direct;
+        return {};
+    }
+    /// Adds <tag attrs/> as the last child of the first element `parent` inside `within`.
+    virtual bool AddElement(const std::string& within, const std::string& parent, const std::string& tag,
+                            const std::vector<std::pair<std::string, nlohmann::json>>& attrs)
+    {
+        (void)within, (void)parent, (void)tag, (void)attrs;
+        return false;
+    }
+    /// Sets (or adds) an attribute of the ordinal-th element tag inside within.
+    virtual bool SetElementAttr(const std::string& within, const std::string& tag, int ordinal, const std::string& attr, const nlohmann::json& value)
+    {
+        (void)within, (void)tag, (void)ordinal, (void)attr, (void)value;
+        return false;
+    }
+    /// Removes the ordinal-th element tag inside within, with what it holds.
+    virtual bool RemoveElement(const std::string& within, const std::string& tag, int ordinal)
+    {
+        (void)within, (void)tag, (void)ordinal;
+        return false;
+    }
+
 protected:
     std::string m_container;
 };
@@ -62,9 +97,21 @@ struct SynthProfile
     std::string source; ///< "built-in" or the file it came from
 };
 
-/// The profiles: those built into Chameleon, each replaced by a file with the same id in
-/// overrideDir (*.json), and the files' new ones. problems: files that could not be read.
+/// The profiles: those built into Chameleon, replaced (by id) by those sample.cloud sent
+/// (RememberServerProfiles), then by files in overrideDir (*.json), with the new ones of each.
+/// problems: files that could not be read.
 std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vector<std::string>* problems = nullptr);
+
+/// Takes the profiles of GET /v1/synth-profiles ({"profiles": [...]}) that this Chameleon can read:
+/// a decoder it has, requires.chameleon not newer than version, at most 256 KB each. They stay for
+/// the process; LoadProfiles puts them over the built-in ones. fresh: false for a copy read from
+/// the disk cache (ServerProfilesAge stays as it was). Returns how many it took; problems: the
+/// profiles skipped and why.
+size_t RememberServerProfiles(const nlohmann::json& response, const std::string& version, bool fresh, std::vector<std::string>* problems = nullptr);
+/// Seconds since profiles came from sample.cloud in this process, or -1.
+double ServerProfilesAge();
+/// Whether a version ("0.1.13") is at least another.
+bool VersionAtLeast(const std::string& version, const std::string& least);
 /// Reads one profile; false and error if it is not a schema-1 profile.
 bool ParseProfile(const std::string& text, SynthProfile& out, std::string& error);
 /// The profile for a plugin class (by its CLAP id or VST3 class id), or nullptr.
@@ -86,7 +133,7 @@ nlohmann::json ReadItem(const SynthProfile& profile, const PatchDoc& doc, const 
 struct ItemEdit
 {
     std::string collection;
-    int index = -1;      ///< -1: the first free item
+    int index = -1;      ///< -1: the first free item (element collections: a new item)
     nlohmann::json set;  ///< field -> value (names from the vocabulary, or raw values)
     bool clear = false;  ///< free the item (then set, if any)
 };
@@ -97,6 +144,13 @@ bool EditCollection(const SynthProfile& profile, PatchDoc& doc, const ItemEdit& 
 
 /// True if the item at index of the doc has the values edit.set asked for (after a synth reloaded it).
 bool ItemMatches(const SynthProfile& profile, const PatchDoc& doc, const ItemEdit& edit, int index);
+
+/// Whether a collection holds elements that come and go (kind "elements", Surge XT's routes)
+/// rather than fixed slots. Its items are added without an index and removed with clear.
+bool IsElementCollection(const SynthProfile& profile, const std::string& collection);
+/// Whether doc has an item with the same key fields (destination, source...) as item, which is
+/// one ReadItem returned: to check that a removed item stayed removed.
+bool ItemPresent(const SynthProfile& profile, const PatchDoc& doc, const std::string& collection, const nlohmann::json& item);
 
 // ------------------------------------------------------------------------------------------ assets
 // An asset is a part of the state replaced whole, such as one of Vital's wavetables. The profile's

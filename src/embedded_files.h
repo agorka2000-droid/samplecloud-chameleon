@@ -21,6 +21,7 @@ EmbeddedFile FontSemiBold();
 // synth profiles (profiles/*.json, synth_profile.h)
 EmbeddedFile ProfileVital();
 EmbeddedFile ProfileOdin2();
+EmbeddedFile ProfileSurgeXt();
 } // namespace embedded
 
 } // namespace scc

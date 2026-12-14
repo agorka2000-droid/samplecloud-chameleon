@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -248,10 +249,22 @@ std::string AttrText(const json& value)
     return XmlEscape(value.dump());
 }
 
+/// How XML text sits in a synth's state.
+enum class XmlWrap
+{
+    Bare,      ///< the text alone
+    JuceBlock, ///< "VC2!", length, text, NUL (JUCE's copyXmlToBinary)
+    Surge,     ///< Surge XT: "sub3", the XML's size, 6 wavetable sizes (32 bytes), XML, wavetables
+};
+
 class XmlDoc final : public PatchDoc
 {
 public:
-    XmlDoc(std::string xml, bool block, std::string trail) : m_xml(std::move(xml)), m_block(block), m_trail(std::move(trail)) { m_container = "juce-xml"; }
+    XmlDoc(std::string xml, XmlWrap wrap, std::string head, std::string trail)
+        : m_xml(std::move(xml)), m_wrap(wrap), m_head(std::move(head)), m_trail(std::move(trail))
+    {
+        m_container = wrap == XmlWrap::Surge ? "surge" : "juce-xml";
+    }
 
     bool Get(const std::string& path, json& out) const override
     {
@@ -272,13 +285,20 @@ public:
     std::vector<uint8_t> Encode() const override
     {
         std::string out;
-        if (m_block)
+        if (m_wrap == XmlWrap::JuceBlock)
         {
             const uint32_t len = uint32_t(m_xml.size() + 1);
             out = "VC2!";
             for (int i = 0; i < 4; ++i) out += static_cast<char>(len >> (8 * i));
             out += m_xml;
             out += '\0';
+        }
+        else if (m_wrap == XmlWrap::Surge)
+        {
+            out = m_head; // the wavetable sizes stay: the wavetables after the XML are kept as they are
+            const uint32_t len = uint32_t(m_xml.size());
+            for (int i = 0; i < 4; ++i) out[4 + i] = static_cast<char>(len >> (8 * i));
+            out += m_xml;
         }
         else
             out = m_xml;
@@ -291,12 +311,205 @@ public:
         if (path.empty() || path == "/") return Cut(m_xml, maxChars);
         size_t tagBegin = 0, tagEnd = 0;
         if (!Element(path.substr(0, path.find('@')), tagBegin, tagEnd)) return "(no element " + path + ")";
+        // the whole element, with what it holds (Surge's routes are inside their parameter)
+        for (const Node& n : Nodes())
+            if (n.begin == tagBegin) return Cut(m_xml.substr(n.begin, n.end - n.begin), maxChars);
         return Cut(m_xml.substr(tagBegin, tagEnd - tagBegin + 1), maxChars);
     }
 
     std::vector<std::string> NumericKeys(const std::string&) const override { return {}; }
 
+    std::vector<StateElement> Elements(const std::string& tag, const std::string& within, bool direct) const override
+    {
+        std::vector<StateElement> out;
+        const auto nodes = Nodes();
+        for (const int i : Inside(nodes, within, tag, direct))
+        {
+            const Node& n = nodes[size_t(i)];
+            StateElement e{n.tag, n.parent >= 0 ? nodes[size_t(n.parent)].tag : std::string(), json::object()};
+            for (const auto& [name, raw] : Attrs(n)) e.attrs[name] = AttrValue(raw);
+            out.push_back(std::move(e));
+        }
+        return out;
+    }
+
+    bool AddElement(const std::string& within, const std::string& parent, const std::string& tag,
+                    const std::vector<std::pair<std::string, json>>& attrs) override
+    {
+        const auto nodes = Nodes();
+        const auto parents = Inside(nodes, within, parent, false);
+        if (parents.empty()) return false;
+        const Node& p = nodes[size_t(parents[0])];
+        std::string el = "<" + tag;
+        for (const auto& [name, value] : attrs) el += " " + name + "=\"" + AttrText(value) + "\"";
+        el += " />";
+        if (p.selfClosing)
+        {
+            // <p a="1" /> -> <p a="1">el</p>
+            size_t close = p.startEnd; // at '>'
+            size_t slash = close;
+            while (slash > p.begin && m_xml[slash] != '/') --slash;
+            size_t keep = slash;
+            while (keep > p.begin && std::isspace(static_cast<unsigned char>(m_xml[keep - 1]))) --keep;
+            m_xml.replace(keep, close + 1 - keep, ">" + el + "</" + p.tag + ">");
+        }
+        else
+            m_xml.insert(p.closeBegin, el);
+        return true;
+    }
+
+    bool SetElementAttr(const std::string& within, const std::string& tag, int ordinal, const std::string& attr, const json& value) override
+    {
+        const auto nodes = Nodes();
+        const auto found = Inside(nodes, within, tag, false);
+        if (ordinal < 0 || size_t(ordinal) >= found.size()) return false;
+        const Node& n = nodes[size_t(found[size_t(ordinal)])];
+        size_t b = 0, e = 0;
+        if (Attr(n.begin, n.startEnd, attr, b, e))
+            m_xml.replace(b, e - b, AttrText(value));
+        else
+        {
+            size_t at = n.startEnd;
+            if (n.selfClosing)
+                while (at > n.begin && m_xml[at] != '/') --at;
+            while (at > n.begin && std::isspace(static_cast<unsigned char>(m_xml[at - 1]))) --at;
+            m_xml.insert(at, " " + attr + "=\"" + AttrText(value) + "\"");
+        }
+        return true;
+    }
+
+    bool RemoveElement(const std::string& within, const std::string& tag, int ordinal) override
+    {
+        const auto nodes = Nodes();
+        const auto found = Inside(nodes, within, tag, false);
+        if (ordinal < 0 || size_t(ordinal) >= found.size()) return false;
+        const Node& n = nodes[size_t(found[size_t(ordinal)])];
+        m_xml.erase(n.begin, n.end - n.begin);
+        return true;
+    }
+
 private:
+    /// One element of the text: its start tag [begin, startEnd], its end tag [closeBegin, end).
+    struct Node
+    {
+        std::string tag;
+        size_t begin = 0, startEnd = 0, closeBegin = 0, end = 0;
+        bool selfClosing = false;
+        int parent = -1;
+        int depth = 0;
+    };
+
+    /// The elements of the text in document order (comments, declarations and CDATA skipped).
+    std::vector<Node> Nodes() const
+    {
+        std::vector<Node> nodes;
+        std::vector<int> open;
+        for (size_t at = m_xml.find('<'); at != std::string::npos; at = m_xml.find('<', at + 1))
+        {
+            if (at + 1 >= m_xml.size()) break;
+            const char c = m_xml[at + 1];
+            if (c == '?' || c == '!')
+            {
+                const char* closer = m_xml.compare(at, 4, "<!--") == 0 ? "-->" : m_xml.compare(at, 9, "<![CDATA[") == 0 ? "]]>" : ">";
+                const size_t e = m_xml.find(closer, at);
+                if (e == std::string::npos) break;
+                at = e;
+                continue;
+            }
+            size_t e = at + 1;
+            char quote = 0;
+            for (; e < m_xml.size(); ++e)
+            {
+                const char ch = m_xml[e];
+                if (quote)
+                {
+                    if (ch == quote) quote = 0;
+                }
+                else if (ch == '"' || ch == '\'')
+                    quote = ch;
+                else if (ch == '>')
+                    break;
+            }
+            if (e >= m_xml.size()) break;
+            if (c == '/')
+            {
+                if (!open.empty())
+                {
+                    Node& n = nodes[size_t(open.back())];
+                    n.closeBegin = at;
+                    n.end = e + 1;
+                    open.pop_back();
+                }
+                at = e;
+                continue;
+            }
+            Node n;
+            size_t t = at + 1;
+            while (t < e && !std::isspace(static_cast<unsigned char>(m_xml[t])) && m_xml[t] != '/') ++t;
+            n.tag = m_xml.substr(at + 1, t - at - 1);
+            n.begin = at;
+            n.startEnd = e;
+            size_t back = e;
+            while (back > at && std::isspace(static_cast<unsigned char>(m_xml[back - 1]))) --back;
+            n.selfClosing = back > at && m_xml[back - 1] == '/';
+            n.parent = open.empty() ? -1 : open.back();
+            n.depth = int(open.size());
+            if (n.selfClosing) n.closeBegin = n.end = e + 1;
+            nodes.push_back(n);
+            if (!n.selfClosing) open.push_back(int(nodes.size() - 1));
+            at = e;
+        }
+        return nodes;
+    }
+
+    /// Indexes of the elements tag (any if empty) inside the first element within (the whole text if empty).
+    static std::vector<int> Inside(const std::vector<Node>& nodes, const std::string& within, const std::string& tag, bool direct)
+    {
+        int root = -1;
+        if (!within.empty())
+        {
+            for (size_t i = 0; i < nodes.size() && root < 0; ++i)
+                if (nodes[i].tag == within) root = int(i);
+            if (root < 0) return {};
+        }
+        std::vector<int> out;
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            if (!tag.empty() && nodes[i].tag != tag) continue;
+            if (root >= 0)
+            {
+                if (direct ? nodes[i].parent != root : !(nodes[i].begin > nodes[size_t(root)].begin && nodes[i].end <= nodes[size_t(root)].end)) continue;
+            }
+            else if (direct && nodes[i].parent != -1)
+                continue;
+            out.push_back(int(i));
+        }
+        return out;
+    }
+
+    /// The attributes of a start tag, raw (still escaped), in order.
+    std::vector<std::pair<std::string, std::string>> Attrs(const Node& n) const
+    {
+        std::vector<std::pair<std::string, std::string>> out;
+        size_t at = n.begin + 1 + n.tag.size();
+        while (at < n.startEnd)
+        {
+            while (at < n.startEnd && (std::isspace(static_cast<unsigned char>(m_xml[at])) || m_xml[at] == '/')) ++at;
+            const size_t eq = m_xml.find('=', at);
+            if (eq == std::string::npos || eq >= n.startEnd) break;
+            std::string name = m_xml.substr(at, eq - at);
+            while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+            size_t q = eq + 1;
+            while (q < n.startEnd && std::isspace(static_cast<unsigned char>(m_xml[q]))) ++q;
+            if (q >= n.startEnd || (m_xml[q] != '"' && m_xml[q] != '\'')) break;
+            const size_t close = m_xml.find(m_xml[q], q + 1);
+            if (close == std::string::npos || close > n.startEnd) break;
+            out.emplace_back(name, m_xml.substr(q + 1, close - q - 1));
+            at = close + 1;
+        }
+        return out;
+    }
+
     /// The start tag of the first element `tag` or `tag[key=value]`: [begin, end] with end at its '>'.
     bool Element(const std::string& selector, size_t& begin, size_t& end) const
     {
@@ -371,8 +584,9 @@ private:
     }
 
     std::string m_xml;
-    bool m_block;        ///< a JUCE state block ("VC2!", length, text, NUL), not bare text
-    std::string m_trail; ///< bytes after the block
+    XmlWrap m_wrap;
+    std::string m_head;  ///< Surge: the 32-byte header
+    std::string m_trail; ///< bytes after the XML (Surge: its wavetables)
 };
 
 std::unique_ptr<PatchDoc> DecodeJson(const std::vector<uint8_t>& state, std::string& error)
@@ -413,14 +627,31 @@ std::unique_ptr<PatchDoc> DecodeJuceXml(const std::vector<uint8_t>& state, std::
         }
         std::string xml = s.substr(8, n);
         xml.resize(std::strlen(xml.c_str()));
-        return std::make_unique<XmlDoc>(std::move(xml), true, s.substr(8 + n));
+        return std::make_unique<XmlDoc>(std::move(xml), XmlWrap::JuceBlock, std::string(), s.substr(8 + n));
     }
     size_t lead = 0;
     if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF && static_cast<unsigned char>(s[1]) == 0xBB) lead = 3;
     while (lead < s.size() && std::isspace(static_cast<unsigned char>(s[lead]))) ++lead;
-    if (lead < s.size() && s[lead] == '<') return std::make_unique<XmlDoc>(s, false, std::string());
+    if (lead < s.size() && s[lead] == '<') return std::make_unique<XmlDoc>(s, XmlWrap::Bare, std::string(), std::string());
     error = "the state is neither a JUCE state block nor XML";
     return nullptr;
+}
+
+std::unique_ptr<PatchDoc> DecodeSurge(const std::vector<uint8_t>& state, std::string& error)
+{
+    if (state.size() < 33 || std::memcmp(state.data(), "sub3", 4) != 0)
+    {
+        error = "the state is not Surge XT's (no \"sub3\" header)";
+        return nullptr;
+    }
+    const uint32_t n = uint32_t(state[4]) | uint32_t(state[5]) << 8 | uint32_t(state[6]) << 16 | uint32_t(state[7]) << 24;
+    if (n == 0 || 32 + size_t(n) > state.size() || state[32] != '<')
+    {
+        error = "the Surge XT state is damaged (its XML size does not fit)";
+        return nullptr;
+    }
+    const std::string s(state.begin(), state.end());
+    return std::make_unique<XmlDoc>(s.substr(32, n), XmlWrap::Surge, s.substr(0, 32), s.substr(32 + n));
 }
 
 // ------------------------------------------------------------------------------------ vocabularies
@@ -431,6 +662,8 @@ struct Vocabulary
     std::vector<std::pair<json, std::string>> entries;
     bool any = false; ///< no vocabulary: any value
 };
+
+bool SameValue(const json& a, const json& b);
 
 Vocabulary VocabularyOf(const SynthProfile& p, const PatchDoc& doc, const json& field)
 {
@@ -464,6 +697,18 @@ Vocabulary VocabularyOf(const SynthProfile& p, const PatchDoc& doc, const json& 
         {
             for (const auto& x : spec.value("extra", json::array())) v.entries.emplace_back(x, x.get<std::string>());
             for (const auto& k : doc.NumericKeys(spec["keys_of"].get<std::string>())) v.entries.emplace_back(json(k), k);
+        }
+        // the tags of the children of an element, those whose attributes match "where" (XML states)
+        if (spec.contains("elements_in"))
+        {
+            const json& where = Child(spec, "where");
+            for (const auto& el : doc.Elements("", spec["elements_in"].get<std::string>(), true))
+            {
+                bool ok = true;
+                for (auto w = where.begin(); w != where.end() && ok; ++w)
+                    ok = el.attrs.contains(w.key()) && SameValue(w.value(), el.attrs[w.key()]);
+                if (ok) v.entries.emplace_back(json(el.tag), el.tag);
+            }
         }
     }
     return v;
@@ -555,18 +800,65 @@ const json* Collection(const SynthProfile& p, const std::string& name, std::stri
     return nullptr;
 }
 
+// A collection of kind "elements" holds elements that come and go (Surge XT's <modrouting>): no
+// slots, an item is the k-th element. A field is an attribute ("attr") or the tag of the element
+// it is in ("parent": true); "default" is its value when the attribute is not written.
+
+bool IsElements(const json& coll) { return coll.value("kind", "") == "elements"; }
+
+std::vector<PatchDoc::StateElement> ItemsOf(const PatchDoc& doc, const json& coll)
+{
+    return doc.Elements(coll.value("element", ""), coll.value("within", ""), false);
+}
+
+/// The raw value of a field of an element item, or null.
+json ElementField(const json& field, const PatchDoc::StateElement& el)
+{
+    if (field.value("parent", false)) return el.parent;
+    const std::string attr = field.value("attr", "");
+    if (el.attrs.contains(attr)) return el.attrs[attr];
+    return field.contains("default") ? field["default"] : json();
+}
+
+/// The raw values of all fields of an element item.
+json ElementRaw(const json& coll, const PatchDoc::StateElement& el)
+{
+    json raw = json::object();
+    const json& fields = Child(coll, "fields");
+    for (auto it = fields.begin(); it != fields.end(); ++it)
+    {
+        json v = ElementField(it.value(), el);
+        if (!v.is_null()) raw[it.key()] = v;
+    }
+    return raw;
+}
+
+/// Whether two raw items are the same item by the collection's key fields.
+bool SameKey(const json& coll, const json& a, const json& b)
+{
+    for (const auto& k : coll.value("key", json::array()))
+    {
+        const std::string name = k.get<std::string>();
+        const json x = a.value(name, json()), y = b.value(name, json());
+        if (x.is_null() != y.is_null() || (!x.is_null() && !SameValue(x, y))) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::unique_ptr<PatchDoc> DecodePatch(const std::string& container, const std::vector<uint8_t>& state, std::string& error)
 {
     if (container == "json") return DecodeJson(state, error);
     if (container == "juce-xml") return DecodeJuceXml(state, error);
+    if (container == "surge") return DecodeSurge(state, error);
     if (container.empty())
     {
         std::string ignored;
         if (auto d = DecodeJson(state, ignored)) return d;
         if (auto d = DecodeJuceXml(state, ignored)) return d;
-        error = "Chameleon has no decoder for this state (neither JSON nor JUCE XML)";
+        if (auto d = DecodeSurge(state, ignored)) return d;
+        error = "Chameleon has no decoder for this state (neither JSON, JUCE XML nor Surge XT's XML)";
         return nullptr;
     }
     error = "unknown container \"" + container + "\"";
@@ -597,10 +889,102 @@ bool ParseProfile(const std::string& text, SynthProfile& out, std::string& error
     return true;
 }
 
+namespace
+{
+
+struct ServerProfiles
+{
+    std::mutex mutex;
+    std::vector<SynthProfile> profiles;
+    std::chrono::steady_clock::time_point fetched{};
+    bool any = false;
+};
+
+ServerProfiles& Server()
+{
+    static ServerProfiles s;
+    return s;
+}
+
+} // namespace
+
+bool VersionAtLeast(const std::string& version, const std::string& least)
+{
+    auto parts = [](const std::string& v, long out[3]) {
+        const char* s = v.c_str();
+        for (int i = 0; i < 3; ++i)
+        {
+            char* end = nullptr;
+            out[i] = std::strtol(s, &end, 10);
+            s = *end == '.' ? end + 1 : end;
+        }
+    };
+    long a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
+    parts(version, a);
+    parts(least, b);
+    for (int i = 0; i < 3; ++i)
+        if (a[i] != b[i]) return a[i] > b[i];
+    return true;
+}
+
+size_t RememberServerProfiles(const json& response, const std::string& version, bool fresh, std::vector<std::string>* problems)
+{
+    std::vector<SynthProfile> took;
+    const json& list = Child(response, "profiles").is_array() ? response["profiles"] : json::array();
+    for (const auto& j : list)
+    {
+        const std::string id = j.is_object() ? j.value("id", std::string("?")) : std::string("?");
+        auto skip = [&](const std::string& why) {
+            if (problems) problems->push_back("sample.cloud's profile " + id + ": " + why);
+        };
+        if (j.dump().size() > 256 * 1024)
+        {
+            skip("over 256 KB");
+            continue;
+        }
+        SynthProfile p;
+        std::string error;
+        if (!ParseProfile(j.dump(), p, error))
+        {
+            skip(error);
+            continue;
+        }
+        const std::string container = p.j.value("container", "");
+        if (container != "json" && container != "juce-xml" && container != "surge")
+        {
+            skip("its container " + container + " needs a newer Chameleon");
+            continue;
+        }
+        const std::string requires_ = Child(p.j, "requires").value("chameleon", std::string());
+        if (!requires_.empty() && !VersionAtLeast(version, requires_))
+        {
+            skip("it needs Chameleon " + requires_);
+            continue;
+        }
+        p.source = "sample.cloud";
+        took.push_back(std::move(p));
+    }
+    ServerProfiles& s = Server();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (!fresh && s.any) return took.size(); // the cache never replaces what came from the server
+    s.profiles = std::move(took);
+    s.any = true;
+    if (fresh) s.fetched = std::chrono::steady_clock::now();
+    return s.profiles.size();
+}
+
+double ServerProfilesAge()
+{
+    ServerProfiles& s = Server();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.fetched.time_since_epoch().count() == 0) return -1.0;
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - s.fetched).count();
+}
+
 std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vector<std::string>* problems)
 {
     std::vector<SynthProfile> out;
-    for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2()})
+    for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2(), embedded::ProfileSurgeXt()})
     {
         SynthProfile p;
         std::string error;
@@ -611,6 +995,16 @@ std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vect
         }
         else if (problems)
             problems->push_back("a built-in profile: " + error);
+    }
+    {
+        ServerProfiles& s = Server();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        for (const SynthProfile& p : s.profiles)
+        {
+            auto same = std::find_if(out.begin(), out.end(), [&](const SynthProfile& x) { return x.id == p.id; });
+            if (same != out.end()) *same = p;
+            else out.push_back(p);
+        }
     }
     std::error_code ec;
     const auto dir = std::filesystem::u8path(overrideDir);
@@ -652,6 +1046,17 @@ json ReadItem(const SynthProfile& p, const PatchDoc& doc, const std::string& col
 {
     std::string error;
     const json* coll = Collection(p, collection, error);
+    if (coll && IsElements(*coll))
+    {
+        const auto items = ItemsOf(doc, *coll);
+        if (index < 0 || size_t(index) >= items.size()) return nullptr;
+        json item = {{"index", index}};
+        const json raw = ElementRaw(*coll, items[size_t(index)]);
+        const json& fields = Child(*coll, "fields");
+        for (auto it = fields.begin(); it != fields.end(); ++it)
+            if (raw.contains(it.key())) item[it.key()] = Display(VocabularyOf(p, doc, it.value()), raw[it.key()]);
+        return item;
+    }
     if (!coll || index < 0 || index >= coll->value("count", 0)) return nullptr;
     json item = {{"index", index}};
     const json& fields = Child(*coll, "fields");
@@ -685,6 +1090,24 @@ json DescribePatch(const SynthProfile& p, const PatchDoc& doc, const DescribeOpt
     for (auto it = cdefs.begin(); it != cdefs.end(); ++it)
     {
         const json& c = it.value();
+        json fieldNames = json::array();
+        for (auto f = c["fields"].begin(); f != c["fields"].end(); ++f)
+        {
+            json fd = {{"name", f.key()}};
+            if (f.value().contains("values")) fd["vocabulary"] = f.value()["values"];
+            for (const char* k : {"type", "min", "max", "default", "required"})
+                if (f.value().contains(k)) fd[k] = f.value()[k];
+            fieldNames.push_back(fd);
+        }
+        if (IsElements(c))
+        {
+            json items = json::array();
+            const size_t n = ItemsOf(doc, c).size();
+            for (size_t i = 0; i < n; ++i) items.push_back(ReadItem(p, doc, it.key(), int(i)));
+            colls[it.key()] = {{"title", c.value("title", it.key())}, {"description", c.value("description", "")}, {"count", n},
+                               {"fields", fieldNames}, {"items", items}};
+            continue;
+        }
         json used = json::array();
         int free = 0;
         for (int i = 0; i < c.value("count", 0); ++i)
@@ -692,15 +1115,6 @@ json DescribePatch(const SynthProfile& p, const PatchDoc& doc, const DescribeOpt
             const bool isFree = IsFree(p, doc, c, i);
             free += isFree ? 1 : 0;
             if (!isFree || o.emptyItems) used.push_back(ReadItem(p, doc, it.key(), i));
-        }
-        json fieldNames = json::array();
-        for (auto f = c["fields"].begin(); f != c["fields"].end(); ++f)
-        {
-            json fd = {{"name", f.key()}};
-            if (f.value().contains("values")) fd["vocabulary"] = f.value()["values"];
-            for (const char* k : {"type", "min", "max"})
-                if (f.value().contains(k)) fd[k] = f.value()[k];
-            fieldNames.push_back(fd);
         }
         colls[it.key()] = {{"title", c.value("title", it.key())}, {"description", c.value("description", "")}, {"slots", c.value("count", 0)},
                            {"free", free}, {"fields", fieldNames}, {"items", used}};
@@ -726,10 +1140,156 @@ json DescribePatch(const SynthProfile& p, const PatchDoc& doc, const DescribeOpt
     return r;
 }
 
+namespace
+{
+
+/// The edit's "set" as raw values, checked against the fields and vocabularies.
+bool RawSet(const SynthProfile& p, const PatchDoc& doc, const json& coll, const ItemEdit& e, json& out, std::string& error)
+{
+    out = json::object();
+    const json& fields = Child(coll, "fields");
+    if (!e.set.is_object()) return true;
+    for (auto it = e.set.begin(); it != e.set.end(); ++it)
+    {
+        if (!fields.contains(it.key()))
+        {
+            std::string names;
+            for (auto f = fields.begin(); f != fields.end(); ++f) names += (names.empty() ? "" : ", ") + f.key();
+            error = "no field \"" + it.key() + "\" in " + e.collection + "; it has: " + names;
+            return false;
+        }
+        json raw;
+        std::string want;
+        if (!ToRaw(VocabularyOf(p, doc, fields[it.key()]), fields[it.key()], it.value(), raw, want))
+        {
+            error = it.key() + " = " + it.value().dump() + " does not fit: it is " + want;
+            return false;
+        }
+        out[it.key()] = raw;
+    }
+    return true;
+}
+
+/// Adds an element item with raw field values; index: where it is now.
+bool AddItem(const json& coll, PatchDoc& doc, const ItemEdit& e, const json& raw, int& index, std::string& error)
+{
+    const json& fields = Child(coll, "fields");
+    std::string parent;
+    std::vector<std::pair<std::string, json>> attrs;
+    for (auto it = fields.begin(); it != fields.end(); ++it)
+    {
+        const json& f = it.value();
+        const bool has = raw.contains(it.key());
+        if (!has && f.value("required", false))
+        {
+            error = "a new " + e.collection + " item needs " + it.key();
+            return false;
+        }
+        if (f.value("parent", false))
+        {
+            if (has) parent = raw[it.key()].get<std::string>();
+            continue;
+        }
+        if (has) attrs.emplace_back(f.value("attr", it.key()), raw[it.key()]);
+        else if (f.contains("default") && f.value("write_default", false)) attrs.emplace_back(f.value("attr", it.key()), f["default"]);
+    }
+    // in the order the profile lists the attributes, as the synth writes them
+    const json order = coll.value("attributes", json::array());
+    std::stable_sort(attrs.begin(), attrs.end(), [&](const auto& a, const auto& b) {
+        auto pos = [&](const std::string& n) {
+            for (size_t i = 0; i < order.size(); ++i)
+                if (order[i] == n) return i;
+            return order.size();
+        };
+        return pos(a.first) < pos(b.first);
+    });
+    if (!doc.AddElement(coll.value("within", ""), parent, coll.value("element", ""), attrs))
+    {
+        error = "the state has no " + parent + " to add it to";
+        return false;
+    }
+    const auto items = ItemsOf(doc, coll);
+    json full = raw;
+    for (auto it = fields.begin(); it != fields.end(); ++it)
+        if (!full.contains(it.key()) && it.value().contains("default")) full[it.key()] = it.value()["default"];
+    index = -1;
+    for (size_t i = 0; i < items.size() && index < 0; ++i)
+        if (SameKey(coll, ElementRaw(coll, items[i]), full)) index = int(i);
+    return true;
+}
+
+bool EditElements(const SynthProfile& p, PatchDoc& doc, const json& coll, const ItemEdit& e, int& index, std::string& error)
+{
+    const auto items = ItemsOf(doc, coll);
+    const std::string within = coll.value("within", ""), element = coll.value("element", "");
+    if (e.index >= 0 && size_t(e.index) >= items.size())
+    {
+        error = items.empty() ? "the " + e.collection + " collection is empty: leave index out to add an item"
+                              : "index goes from 0 to " + std::to_string(items.size() - 1) + "; leave it out to add an item";
+        return false;
+    }
+    json raw;
+    if (!RawSet(p, doc, coll, e, raw, error)) return false;
+    const json& fields = Child(coll, "fields");
+    if (e.index < 0)
+    {
+        if (raw.empty())
+        {
+            error = "nothing to add: give \"set\"";
+            return false;
+        }
+        // the same key (destination, source...) is there: change that item
+        json full = raw;
+        for (auto it = fields.begin(); it != fields.end(); ++it)
+            if (!full.contains(it.key()) && it.value().contains("default")) full[it.key()] = it.value()["default"];
+        for (size_t i = 0; i < items.size(); ++i)
+            if (SameKey(coll, ElementRaw(coll, items[i]), full))
+            {
+                ItemEdit again = e;
+                again.index = int(i);
+                return EditElements(p, doc, coll, again, index, error);
+            }
+        return AddItem(coll, doc, e, raw, index, error);
+    }
+    index = e.index;
+    const json now = ElementRaw(coll, items[size_t(index)]);
+    if (e.clear && raw.empty())
+    {
+        if (doc.RemoveElement(within, element, index)) return true;
+        error = "could not remove item " + std::to_string(index);
+        return false;
+    }
+    bool moves = e.clear;
+    for (auto it = raw.begin(); it != raw.end(); ++it)
+        if (fields[it.key()].value("parent", false) && !SameValue(it.value(), now.value(it.key(), json()))) moves = true;
+    if (moves)
+    {
+        // another parent (or cleared first): take it out and add it where it belongs now
+        json merged = e.clear ? json::object() : now;
+        for (auto it = raw.begin(); it != raw.end(); ++it) merged[it.key()] = it.value();
+        if (!doc.RemoveElement(within, element, index))
+        {
+            error = "could not remove item " + std::to_string(index);
+            return false;
+        }
+        return AddItem(coll, doc, e, merged, index, error);
+    }
+    for (auto it = raw.begin(); it != raw.end(); ++it)
+        if (!doc.SetElementAttr(within, element, index, fields[it.key()].value("attr", it.key()), it.value()))
+        {
+            error = "could not set " + it.key() + " of item " + std::to_string(index);
+            return false;
+        }
+    return true;
+}
+
+} // namespace
+
 bool EditCollection(const SynthProfile& p, PatchDoc& doc, const ItemEdit& e, int& index, std::string& error)
 {
     const json* coll = Collection(p, e.collection, error);
     if (!coll) return false;
+    if (IsElements(*coll)) return EditElements(p, doc, *coll, e, index, error);
     const int count = coll->value("count", 0);
     index = e.index;
     if (index < 0)
@@ -802,6 +1362,20 @@ bool ItemMatches(const SynthProfile& p, const PatchDoc& doc, const ItemEdit& e, 
     if (!coll) return false;
     const json& fields = Child(*coll, "fields");
     if (!e.set.is_object()) return true;
+    if (IsElements(*coll))
+    {
+        const auto items = ItemsOf(doc, *coll);
+        if (index < 0 || size_t(index) >= items.size()) return false;
+        const json now = ElementRaw(*coll, items[size_t(index)]);
+        for (auto it = e.set.begin(); it != e.set.end(); ++it)
+        {
+            json want;
+            std::string ignored;
+            if (!fields.contains(it.key()) || !ToRaw(VocabularyOf(p, doc, fields[it.key()]), fields[it.key()], it.value(), want, ignored)) return false;
+            if (!now.contains(it.key()) || !SameValue(now[it.key()], want)) return false;
+        }
+        return true;
+    }
     for (auto it = e.set.begin(); it != e.set.end(); ++it)
     {
         json raw, want;
@@ -811,6 +1385,34 @@ bool ItemMatches(const SynthProfile& p, const PatchDoc& doc, const ItemEdit& e, 
         if (!SameValue(raw, want)) return false;
     }
     return true;
+}
+
+bool IsElementCollection(const SynthProfile& p, const std::string& collection)
+{
+    std::string error;
+    const json* coll = Collection(p, collection, error);
+    return coll && IsElements(*coll);
+}
+
+bool ItemPresent(const SynthProfile& p, const PatchDoc& doc, const std::string& collection, const json& item)
+{
+    std::string error;
+    const json* coll = Collection(p, collection, error);
+    if (!coll || !item.is_object()) return false;
+    const json keys = coll->value("key", json::array());
+    for (int i = 0;; ++i)
+    {
+        const json other = ReadItem(p, doc, collection, i);
+        if (other.is_null()) return false;
+        bool same = true;
+        for (const auto& k : keys)
+        {
+            const std::string name = k.get<std::string>();
+            const json a = item.value(name, json()), b = other.value(name, json());
+            if (a.is_null() != b.is_null() || (!a.is_null() && !SameValue(a, b))) same = false;
+        }
+        if (same) return true;
+    }
 }
 
 // ------------------------------------------------------------------------------------------ assets

@@ -169,22 +169,29 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `listen` | what a render sounds like to sample.cloud's CLAP model (`POST /v1/audio/analyze`, `src/mcp/listen.*`): the instruments, genres, moods and attributes the 20 nearest catalog sounds vote for (hints, not a verdict) and the most similar sounds and presets with their similarity and page. A `render_id`, or the current sound rendered first. Each catalog preset has two CLAP vectors, its preview phrase and one long note. Without `render_id`, `notes` or `phrase` listen renders phrase `note` at C3 and searches the presets' notes (`compare: note`, presets only): the timbre alone, on equal terms (`render` keeps its single C3 note). `compare: preview` with the category's phrase compares with how the catalog plays them: Bass → `bass` C3; Pads, Atmospheres, Arps & Sequences → `chord` C3; Drones → `chord` C2; Drums → `hits` C2; SFX → `chord` C4; Leads, Chimes, Chiptune → `arp-chord` C4; anything else → `arp-chord` C3. Its own `notes` or a `render_id` use `preview`, which suits loops and one-shots; `compare` overrides. The tags always come from the previews. `kind`, `plugin` (`current` = the hosted synth), `instrument`, `pack` filter the similar ones, so `kind: preset, plugin: current` finds catalog presets for this synth that sound like it. Sent as a 48 kHz mono 16-bit WAV, its first 30 s, peak at -1 dBFS; sample.cloud keeps nothing. Needs the user signed in; a 401 is retried with a fresh token, a 503 once after `Retry-After`. `SAMPLECLOUD_API` points it at another server, like the other cloud calls |
 | `snapshot` | save / restore / delete / list the synth's whole sound, for A/B and to go back |
 | `describe_patch` | what the synth's own state holds beyond its parameters, read through its profile: patch fields, collections such as the modulation matrix (source, destination, amount per used slot), vocabularies of allowed values |
-| `edit_collection` | change or clear an item of a collection (a modulation connection); Chameleon reloads the synth with it and checks the synth kept it |
+| `edit_collection` | change or clear an item of a collection (a modulation connection), or add and remove one where the synth keeps them without slots (Surge XT's routes); Chameleon reloads the synth with it and checks the synth kept it (a synth that takes a state on its next audio block, as Surge XT does while it plays, is read back again for up to 2 s) |
 | `list_assets`, `set_asset` | parts of a patch replaced whole, such as Vital's oscillator wavetables: what each slot holds, the library (the synth's own files and the ones inside installed presets), and putting one into a slot, from the library or made from frames (harmonic amplitudes, basic shapes or samples) |
 | `read_asset` | a wavetable in readable form: per frame its harmonics (amplitude and phase, the form `set_asset` takes back), its shape at a few points, peak, RMS |
-| `dump_state` | the synth's own state decoded as JSON or XML text (or a part of it; long base64 strings shortened), or its bytes as text or hex when it is neither |
+| `dump_state` | the synth's own state decoded as JSON or XML text (JUCE synths' XML, Surge XT's patch XML; or a part of it, an XML element with what it holds; long base64 strings shortened), or its bytes as text or hex when it is neither |
 | `set_state_values` | change values at paths `dump_state` shows, for what no profile covers; checked after the synth reloads, rolled back if it did not keep them |
-| `export_state`, `import_state` | the whole state as a file in `%LOCALAPPDATA%\sample.cloud\chameleon\mcp\files\` (JSON, XML or bytes) for the assistant's own tools, and back; a file that does not look like this synth's state needs `force` |
+| `export_state`, `import_state` | the whole state for the assistant's own tools, and back: as a file in `%LOCALAPPDATA%\sample.cloud\chameleon\mcp\files\` (JSON, XML or bytes) or in the call itself (`inline: true`; `text` or `base64`), for clients that cannot reach that folder. XML gets its wrapping back (the JUCE block header; Surge XT's header and the current wavetables); a state that does not look like this synth's needs `force` |
 | `set_preset_name` | name the current sound: Chameleon's preset title (saved with the project, the upload form's title) and the synth's own patch name where its JSON or XML state keeps one (Vital) |
 
 **Synth profiles** (`profiles/*.json`, `src/synth_profile.h`) say where a synth keeps the parts of a
 patch that are not parameters (its name, its modulation matrix) and how to read and change them: a
-container decoder built into Chameleon (`json`, `juce-xml`) and paths inside it, with vocabularies
-that turn codes into names, and assets (Vital's wavetables) with their library folders and a
-generator template. They are data, not code. Built in: Vital and Odin 2. A file in
-`%LOCALAPPDATA%\sample.cloud\chameleon\profiles\` replaces a built-in profile with the same `id`,
-so a profile can be tried without a build. The format and the plan to serve profiles from
-sample.cloud are in `docs/synth-profiles.md` of the SampleCloud repository.
+container decoder built into Chameleon (`json`, `juce-xml`, `surge`) and paths inside it, with
+vocabularies that turn codes into names, collections of fixed slots (Vital's and Odin 2's matrix) or
+of elements that come and go (Surge XT's `<modrouting>` inside each destination parameter), and
+assets (Vital's wavetables) with their library folders and a generator template. They are data, not
+code. Built in: Vital, Odin 2 and Surge XT. sample.cloud serves them too (`GET /v1/synth-profiles`,
+fetched with the phrases, at most every 10 minutes, kept in
+`%LOCALAPPDATA%\sample.cloud\chameleon\synth-profiles.json` for when it is out of reach): a
+profile from there replaces the built-in one with the same `id`, and a new synth whose state a
+built-in decoder reads needs no new Chameleon. Chameleon skips a served profile with a decoder it
+lacks or a `requires.chameleon` newer than itself. A file in
+`%LOCALAPPDATA%\sample.cloud\chameleon\profiles\` replaces both, so a profile can be tried
+without a build or a server. The format is in `docs/synth-profiles.md` of the SampleCloud
+repository; the served copies are in its `packages/core/synth-profiles/`.
 
 The analysis (`src/host/sound_analysis.h`) has levels and clipping, stereo correlation and width,
 the envelope (attack, decay, sustain, release, a level curve), and for the first note: the

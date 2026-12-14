@@ -1,8 +1,10 @@
 // synth_profile_test: the built-in profiles parse, and describe / edit work on state shaped like
-// Vital's (JSON) and Odin 2's (a JUCE XML block). Exit code 0 when all pass.
+// Vital's (JSON), Odin 2's (a JUCE XML block) and Surge XT's ("sub3", XML, wavetables). Exit code 0
+// when all pass.
 
 #include "synth_profile.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -45,7 +47,7 @@ int Run()
     using nlohmann::json;
     std::vector<std::string> problems;
     const auto profiles = LoadProfiles("", &problems);
-    Expect("built-in profiles", profiles.size() == 2 && problems.empty());
+    Expect("built-in profiles", profiles.size() == 3 && problems.empty());
 
     host::PluginDesc vital;
     vital.format = host::Format::Vst3;
@@ -206,6 +208,129 @@ int Run()
     auto oagain = DecodePatch("juce-xml", enc, error);
     Expect("odin item", oagain && ReadItem(*op, *oagain, "modulations", 0)["source"] == "LFO 1" && ItemMatches(*op, *oagain, oe, 0));
     Expect("odin auto decode", DecodePatch("", block, error) != nullptr);
+
+    // Surge XT: a 32-byte header (the XML's size, then six wavetable sizes), the patch XML, the
+    // wavetables; routes are <modrouting> inside their destination parameter
+    host::PluginDesc surge;
+    surge.format = host::Format::Clap;
+    surge.id = "org.surge-synth-team.surge-xt";
+    const SynthProfile* sp = MatchProfile(profiles, surge);
+    Expect("surge matched", sp && sp->id == "surge-xt");
+    if (!sp) return 1;
+    const std::string sxml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?><patch revision=\"24\"><meta name=\"Clav\" category=\"Keys\" "
+        "comment=\"\" author=\"me\" license=\"\"><tags /></meta><parameters><volume type=\"2\" value=\"-2.0\" />"
+        "<a_osc1_type type=\"0\" value=\"0\" />"
+        "<a_filter1_cutoff type=\"2\" value=\"-14.3\" extend_range=\"0\"><modrouting source=\"6\" depth=\"34.42502\" muted=\"0\" source_index=\"0\" />"
+        "</a_filter1_cutoff><a_pitch type=\"2\" value=\"0.0\" /><a_filter1_resonance type=\"2\" value=\"0.3\" /></parameters>"
+        "<extra><lfo /></extra></patch>";
+    std::string sstate = "sub3";
+    for (int i = 0; i < 4; ++i) sstate += static_cast<char>(uint32_t(sxml.size()) >> (8 * i));
+    const uint32_t wt = 3; // osc 1 of scene A has a wavetable of 3 bytes here
+    for (int i = 0; i < 4; ++i) sstate += static_cast<char>(wt >> (8 * i));
+    sstate += std::string(20, '\0');
+    sstate += sxml + "WT!";
+    auto sdoc = DecodePatch("surge", Bytes(sstate), error);
+    Expect("surge decode", sdoc && sdoc->Container() == "surge", error);
+    if (!sdoc) return 1;
+    Expect("surge auto decode", DecodePatch("", Bytes(sstate), error) != nullptr);
+    Expect("surge not juce", DecodePatch("juce-xml", Bytes(sstate), error) == nullptr);
+    Expect("surge round trip", sdoc->Encode() == Bytes(sstate));
+    json sv;
+    Expect("surge field", sdoc->Get("meta@name", sv) && sv == "Clav");
+    json sd = DescribePatch(*sp, *sdoc, {true, "", false});
+    const json& routes = sd["collections"]["modulations"];
+    Expect("surge one route", routes["count"] == 1 && routes["items"][0]["source"] == "mod_wheel" &&
+                                  routes["items"][0]["destination"] == "a_filter1_cutoff" && std::fabs(routes["items"][0]["depth"].get<double>() - 34.42502) < 1e-6,
+           routes.dump());
+    const json& dests = sd["vocabularies"]["destinations"];
+    Expect("surge destinations: continuous parameters only",
+           dests.size() == 4 && std::find(dests.begin(), dests.end(), json("a_osc1_type")) == dests.end(), dests.dump());
+
+    // add a route to a parameter without routes: <a_pitch ... /> opens up
+    ItemEdit se;
+    se.collection = "modulations";
+    se.set = {{"destination", "a_pitch"}, {"source", "LFO_1"}, {"depth", 0.5}};
+    Expect("surge add", EditCollection(*sp, *sdoc, se, index, error), error);
+    auto senc = sdoc->Encode();
+    std::string stext(senc.begin(), senc.end());
+    const uint32_t sl = uint32_t(senc[4]) | uint32_t(senc[5]) << 8 | uint32_t(senc[6]) << 16 | uint32_t(senc[7]) << 24;
+    Expect("surge header length", sl == senc.size() - 32 - 3 && stext.substr(stext.size() - 3) == "WT!" && senc[8] == 3);
+    Expect("surge route written",
+           stext.find("<a_pitch type=\"2\" value=\"0.0\"><modrouting source=\"17\" depth=\"0.5\" muted=\"0\" source_index=\"0\" /></a_pitch>") !=
+               std::string::npos,
+           stext.substr(stext.find("<a_pitch"), 160));
+    auto sagain = DecodePatch("surge", senc, error);
+    Expect("surge reads its route", sagain && ItemMatches(*sp, *sagain, se, index) && ReadItem(*sp, *sagain, "modulations", index)["source"] == "lfo_1");
+    // the same destination and source again changes that route
+    se.set["depth"] = -2.5;
+    int sameIndex = -1;
+    Expect("surge same route changes", EditCollection(*sp, *sdoc, se, sameIndex, error) && sameIndex == index &&
+                                           ReadItem(*sp, *sdoc, "modulations", sameIndex)["depth"] == -2.5 &&
+                                           DescribePatch(*sp, *sdoc)["collections"]["modulations"]["count"] == 2,
+           error);
+    // a second route in a parameter that has one; then move it to another destination
+    ItemEdit s2;
+    s2.collection = "modulations";
+    s2.set = {{"destination", "a_filter1_cutoff"}, {"source", "velocity"}, {"depth", 12}};
+    Expect("surge second route", EditCollection(*sp, *sdoc, s2, index, error) && ReadItem(*sp, *sdoc, "modulations", index)["source"] == "velocity", error);
+    ItemEdit mv;
+    mv.collection = "modulations";
+    mv.index = index;
+    mv.set = {{"destination", "a_filter1_resonance"}};
+    Expect("surge move", EditCollection(*sp, *sdoc, mv, index, error) && ReadItem(*sp, *sdoc, "modulations", index)["destination"] == "a_filter1_resonance" &&
+                             ReadItem(*sp, *sdoc, "modulations", index)["depth"] == 12,
+           error);
+    // remove the first route; the mod wheel one is gone, the others stay
+    const json first = ReadItem(*sp, *sdoc, "modulations", 0);
+    ItemEdit rm;
+    rm.collection = "modulations";
+    rm.index = 0;
+    rm.clear = true;
+    Expect("surge remove", EditCollection(*sp, *sdoc, rm, index, error) && !ItemPresent(*sp, *sdoc, "modulations", first) &&
+                               DescribePatch(*sp, *sdoc)["collections"]["modulations"]["count"] == 2,
+           error);
+    // what does not fit
+    ItemEdit sbad;
+    sbad.collection = "modulations";
+    sbad.set = {{"destination", "a_osc1_type"}, {"source", "lfo_1"}, {"depth", 1}};
+    Expect("surge stepped destination refused", !EditCollection(*sp, *sdoc, sbad, index, error));
+    sbad.set = {{"destination", "a_pitch"}, {"source", "nope"}, {"depth", 1}};
+    Expect("surge unknown source refused", !EditCollection(*sp, *sdoc, sbad, index, error));
+    sbad.set = {{"destination", "a_pitch"}, {"depth", 1}};
+    Expect("surge route needs a source", !EditCollection(*sp, *sdoc, sbad, index, error) && error.find("source") != std::string::npos, error);
+    Expect("surge element dump", sdoc->Dump("a_filter1_resonance", 1000, 0).find("<modrouting source=\"1\"") != std::string::npos,
+           sdoc->Dump("a_filter1_resonance", 1000, 0));
+    Expect("surge set value", sdoc->Set("a_pitch@value", 1.5) && sdoc->Get("a_pitch@value", sv) && sv == 1.5);
+
+    // profiles from sample.cloud (GET /v1/synth-profiles) replace the built-in ones by id and add
+    // new synths; those this Chameleon cannot read are skipped
+    Expect("version order", VersionAtLeast("0.1.13", "0.1.13") && VersionAtLeast("0.2.0", "0.1.13") && !VersionAtLeast("0.1.12", "0.1.13") &&
+                                VersionAtLeast("1.0.0", "0.9.9") && !VersionAtLeast("0.1.9", "0.1.10"));
+    Expect("no server profiles yet", ServerProfilesAge() < 0);
+    json served = {{"object", "synth_profiles"},
+                   {"profiles",
+                    json::array({{{"schema", 1}, {"id", "ob-xf"}, {"title", "OB-Xf"}, {"container", "juce-xml"}, {"match", {{"clap", {"org.surge-synth-team.OB-Xf"}}}}},
+                                 {{"schema", 1}, {"id", "surge-xt"}, {"title", "Surge XT (server)"}, {"container", "surge"}, {"requires", {{"chameleon", "0.1.13"}}},
+                                  {"match", {{"clap", {"org.surge-synth-team.surge-xt"}}}}},
+                                 {{"schema", 1}, {"id", "uhe"}, {"container", "u-he-text"}, {"match", {{"clap", {"com.u-he.x"}}}}},
+                                 {{"schema", 1}, {"id", "future"}, {"container", "json"}, {"requires", {{"chameleon", "9.0.0"}}}, {"match", {{"clap", {"a.b"}}}}},
+                                 {{"schema", 2}, {"id", "v2"}}})}};
+    std::vector<std::string> skipped;
+    Expect("server profiles taken", RememberServerProfiles(served, "0.1.13", true, &skipped) == 2 && skipped.size() == 3, json(skipped).dump());
+    Expect("server profiles age", ServerProfilesAge() >= 0 && ServerProfilesAge() < 5);
+    const auto merged = LoadProfiles("", &problems);
+    host::PluginDesc obxf;
+    obxf.format = host::Format::Clap;
+    obxf.id = "org.surge-synth-team.OB-Xf";
+    const SynthProfile* mo = MatchProfile(merged, obxf);
+    const SynthProfile* ms = MatchProfile(merged, surge);
+    Expect("server profile adds a synth", merged.size() == 4 && mo && mo->source == "sample.cloud");
+    Expect("server profile replaces the built-in", ms && ms->title == "Surge XT (server)" && ms->source == "sample.cloud");
+    // an older Chameleon skips what needs a newer one; the disk cache never replaces a fresh answer
+    skipped.clear();
+    Expect("older chameleon skips", RememberServerProfiles(served, "0.1.12", false, &skipped) == 1 && skipped.size() == 4, json(skipped).dump());
+    Expect("cache keeps the fresh answer", MatchProfile(LoadProfiles(""), surge)->title == "Surge XT (server)");
 
     if (g_failed) return 1;
     std::printf("synth_profile: all passed\n");
