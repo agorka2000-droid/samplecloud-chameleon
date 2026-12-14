@@ -178,6 +178,7 @@ void TestPhraseBook()
     CHECK(renders[2].name == "stab" && renders[2].notes[1].note == 48);
     // an older server sends no phrases: Chameleon's own, and a phrase it does not know falls back to arp-chord
     config.erase("phrases");
+    config.erase("tail_max_s");
     const auto old = RendersToMake(ParseUploadConfig(config), "pluck", 60);
     CHECK(old.size() == 2 && old[0].phrase == "arp-chord" && SameNotes(old[0].notes, host::PhraseNotes("arp-chord", 60)));
     CHECK(old[1].name == "note" && SameNotes(old[1].notes, host::PhraseNotes("note", 48)) && old[1].tailMax == 2.0);
