@@ -2585,9 +2585,11 @@ void McpHub::LoadCloudPreset(Entry& e, const json& args, Reply reply)
 const char* McpHub::Instructions()
 {
     return "SampleCloud Chameleon is an instrument plugin inside a DAW that hosts a synth (CLAP or VST3). These tools let you design "
-           "sounds on that synth: you cannot hear, so render gives you the sound as numbers and pictures.\n"
+           "sounds on that synth. render gives you the sound as numbers and pictures; if you can take audio input, read_render "
+           "gives you the render's WAV to listen to as well.\n"
            "A good loop: get_status (which synth, which instance) -> snapshot save \"start\" -> list_parameters with a query "
-           "(\"filter\", \"osc\", \"env\", \"lfo\") -> set_parameters -> render a note -> read the analysis and the spectrogram -> adjust. "
+           "(\"filter\", \"osc\", \"env\", \"lfo\") -> set_parameters -> render a note -> read the analysis and the spectrogram "
+           "(and listen through read_render if you can) -> adjust. "
            "Change a few parameters at a time and render after each step, so you learn what each one does on this synth. "
            "Values are the synth's own: VST3 values are normalized 0..1, CLAP values are in each parameter's min..max; "
            "set_parameters also takes \"text\" (\"1200 Hz\", \"Saw\") where the synth parses it. Stepped parameters list their options. "
@@ -2800,7 +2802,8 @@ json McpHub::Tools()
                          })J",
                          json::array({"items"}), true));
     tools.push_back(tool("read_render", "Get a render's audio",
-                         "A render's WAV as an embedded MCP resource (audio/wav, base64), with its sample rate, channels and frames: "
+                         "A render's WAV as an embedded MCP resource (audio/wav, base64), to listen to if you take audio input, with "
+                         "its sample rate, channels and frames: "
                          "the samples as rendered, not normalized. A window by start_s and end_s; s16 or mono for smaller files. "
                          "The same files are MCP resources (chameleon://renders/<id>.wav) for clients that read resources.",
                          R"J({
