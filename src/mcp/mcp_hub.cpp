@@ -633,7 +633,7 @@ void McpHub::SetParameters(Entry& e, const json& args, Reply reply)
         // the audio thread plays them first in its next block (or a flush the host runs)
         for (const auto& c : changes)
             if (p.m_mcpChanges.Push(c)) ++p.m_mcpPushed;
-        if (p.m_hostParams) p.m_hostParams->request_flush(p.m_host);
+        p.m_hostRequests.RequestParamFlush();
     }
     else
     {

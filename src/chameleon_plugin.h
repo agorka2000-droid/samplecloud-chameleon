@@ -14,6 +14,7 @@
 // reaching the same synth parameter.
 
 #include "chameleon_state.h"
+#include "clap_host_requests.h"
 #include "host/hosted_plugin.h"
 
 #include <clap/clap.h>
@@ -199,13 +200,8 @@ private:
 
     clap_plugin m_plugin{};
     const clap_host* m_host = nullptr;
-    const clap_host_state* m_hostState = nullptr;
-    const clap_host_latency* m_hostLatency = nullptr;
+    clap_host_requests::HostRequests m_hostRequests; ///< every request to the host but the gui's
     const clap_host_gui* m_hostGui = nullptr;
-    const clap_host_params* m_hostParams = nullptr;
-    // SAVIHost (checked with its September 2026 build) crashes, with the audio running, on any of
-    // these requests from a plugin: Chameleon makes none there (Init)
-    bool m_hostRequests = true;
 
     // the hosted plugin: owned and changed by the main thread; m_live is what the audio thread
     // plays, under m_audioMutex

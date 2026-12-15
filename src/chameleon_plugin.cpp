@@ -66,6 +66,14 @@ struct ChameleonCallbacks
     static clap_process_status process(const clap_plugin* p, const clap_process* pr) { return ChameleonPlugin::From(p)->Process(pr); }
     static const void* get_extension(const clap_plugin* p, const char* id) { return ChameleonPlugin::From(p)->GetExtension(id); }
     static void on_main_thread(const clap_plugin* p) { ChameleonPlugin::From(p)->Idle(); }
+    // timer-support: under hosts that must not get request_callback (clap_host_requests.h) a host
+    // timer stands in for it
+    static void timer_on_timer(const clap_plugin* p, clap_id timerId)
+    {
+        ChameleonPlugin* self = ChameleonPlugin::From(p);
+        bool callback = false;
+        if (self->m_hostRequests.OnTimer(timerId, callback) && callback) self->Idle();
+    }
 
     // audio ports: one stereo output
     static uint32_t audio_ports_count(const clap_plugin*, bool isInput) { return isInput ? 0 : 1; }
@@ -153,6 +161,7 @@ namespace
 const clap_plugin_audio_ports kAudioPorts = {ChameleonCallbacks::audio_ports_count, ChameleonCallbacks::audio_ports_get};
 const clap_plugin_note_ports kNotePorts = {ChameleonCallbacks::note_ports_count, ChameleonCallbacks::note_ports_get};
 const clap_plugin_state kState = {ChameleonCallbacks::state_save, ChameleonCallbacks::state_load};
+const clap_plugin_timer_support kTimerSupport = {ChameleonCallbacks::timer_on_timer};
 const clap_plugin_latency kLatency = {ChameleonCallbacks::latency_get};
 const clap_plugin_params kParams = {ChameleonCallbacks::params_count,         ChameleonCallbacks::params_get_info,
                                     ChameleonCallbacks::params_get_value,     ChameleonCallbacks::params_value_to_text,
@@ -209,7 +218,7 @@ ChameleonPlugin::~ChameleonPlugin()
 {
     platform::StopTimer(m_idleTimer);
     McpHub::Instance().Unregister(this); // its renders end, its calls get an answer
-    m_hostParams = nullptr; // no rescans of a plugin the host is destroying
+    m_hostRequests.Shutdown(); // no rescans of a plugin the host is destroying
     CloseHostedEditor();
     m_editor.reset();
     m_previewJob.reset(); // its synth instance and render thread
@@ -222,21 +231,9 @@ bool ChameleonPlugin::Init()
 {
     if (m_host && m_host->get_extension)
     {
-        m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
-        m_hostLatency = static_cast<const clap_host_latency*>(m_host->get_extension(m_host, CLAP_EXT_LATENCY));
         m_hostGui = static_cast<const clap_host_gui*>(m_host->get_extension(m_host, CLAP_EXT_GUI));
-        m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
     }
-    // SAVIHost takes a plugin's requests (callback, restart, process, params rescan and flush,
-    // latency changed) into a queue that its audio thread may empty; there it looks for its main
-    // window, finds none and crashes (SAVIHost.exe+0x2ed30). state.mark_dirty is safe. Chameleon's
-    // idle timer does without the rest there.
-    if (m_host && m_host->name && std::strncmp(m_host->name, "SAVIHost", 8) == 0)
-    {
-        m_hostRequests = false;
-        m_hostParams = nullptr;
-        m_hostLatency = nullptr;
-    }
+    m_hostRequests.Init(m_host); // see clap_host_requests.h for the hosts that crash on some requests
     ++g_instances;
     m_idleTimer = platform::StartTimer(kIdleMs, [this] { Idle(); });
     McpHub::Instance().Register(this);
@@ -247,9 +244,7 @@ bool ChameleonPlugin::Init()
 CloudSession& ChameleonPlugin::Cloud()
 {
     if (!m_cloud)
-        m_cloud = std::make_unique<CloudSession>([host = m_host, ok = m_hostRequests] {
-            if (ok && host && host->request_callback) host->request_callback(host);
-        });
+        m_cloud = std::make_unique<CloudSession>([this] { m_hostRequests.RequestCallback(); });
     return *m_cloud;
 }
 
@@ -258,6 +253,7 @@ const void* ChameleonPlugin::GetExtension(const char* id)
     if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &kAudioPorts;
     if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &kNotePorts;
     if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+    if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &kTimerSupport;
     if (!std::strcmp(id, CLAP_EXT_LATENCY)) return &kLatency;
     if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
     if (!std::strcmp(id, CLAP_EXT_GUI) && EditorWindow::PlatformApi()) return &kGui;
@@ -293,7 +289,7 @@ bool ChameleonPlugin::Activate(double sampleRate, uint32_t minFrames, uint32_t m
     if (latency != m_reportedLatency)
     {
         m_reportedLatency = latency;
-        if (m_hostLatency) m_hostLatency->changed(m_host);
+        m_hostRequests.LatencyChanged();
     }
     return true;
 }
@@ -667,7 +663,7 @@ bool ChameleonPlugin::ParamsTextToValue(clap_id id, const char* text, double* va
 
 void ChameleonPlugin::Rescan(clap_param_rescan_flags flags)
 {
-    if (m_hostParams) m_hostParams->rescan(m_host, flags);
+    m_hostRequests.RescanParams(flags);
 }
 
 void ChameleonPlugin::MapParams(const std::vector<int64_t>* saved)
@@ -728,8 +724,8 @@ void ChameleonPlugin::AssignTouched(uint32_t id)
     Rescan(CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
     // tell the host about the touch that assigned it (EmitEdits): in the next process or flush
     double plain = 0.0;
-    if (m_hosted && m_hosted->GetParamValue(p.id, plain) && m_assigned.Push({uint32_t(free - m_slots.begin()), plain}) && m_hostParams)
-        m_hostParams->request_flush(m_host);
+    if (m_hosted && m_hosted->GetParamValue(p.id, plain) && m_assigned.Push({uint32_t(free - m_slots.begin()), plain}))
+        m_hostRequests.RequestParamFlush();
     SetStatus(p.name + " can be automated now (parameter " + std::to_string(free - m_slots.begin() + 1) + ")", false);
     MarkDirty();
 }
@@ -810,7 +806,7 @@ void ChameleonPlugin::CheckLatency()
 {
     if (!m_active) return;
     const uint32_t now = m_hosted && m_hosted->IsActive() ? m_hosted->Latency() : 0;
-    if (now != m_reportedLatency && m_hostRequests && m_host && m_host->request_restart) m_host->request_restart(m_host);
+    if (now != m_reportedLatency) m_hostRequests.RequestRestart();
 }
 
 void ChameleonPlugin::RestartHosted()
@@ -1009,7 +1005,7 @@ void ChameleonPlugin::Idle()
     }
     for (uint32_t id; m_touched.Pop(id);) AssignTouched(id);
     // the synth's own edits outside process (its editor while the host is stopped): ask for a flush
-    if (m_hosted && m_hostParams && m_hosted->WantsFlush()) m_hostParams->request_flush(m_host);
+    if (m_hosted && m_hosted->WantsFlush()) m_hostRequests.RequestParamFlush();
     if (!m_cloud) return;
     auto load = m_cloud->TakeLoad();
     if (!load) return;
@@ -1058,7 +1054,7 @@ void ChameleonPlugin::Idle()
 
 void ChameleonPlugin::MarkDirty()
 {
-    if (m_hostState) m_hostState->mark_dirty(m_host);
+    m_hostRequests.MarkDirty();
 }
 
 bool ChameleonPlugin::StateSave(const clap_ostream* stream)

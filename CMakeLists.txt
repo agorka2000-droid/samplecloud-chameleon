@@ -118,6 +118,7 @@ scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
 set(SCC_SOURCES
     src/chameleon_plugin.cpp
     src/chameleon_plugin.h
+    src/clap_host_requests.h
     src/chameleon_state.cpp
     src/chameleon_state.h
     src/cloud_session.cpp
