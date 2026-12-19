@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -218,6 +219,7 @@ private:
     void Destroy()
     {
         HookKeys(false);
+        GuardKeys(false);
         if (m_hwnd) KillTimer(m_hwnd, kFrameTimer);
         if (m_ctx)
         {
@@ -318,6 +320,7 @@ private:
     {
         if (m_inFrame || !m_ctx || !m_rtv) return; // no re-entrancy from modal loops (file dialog)
         m_inFrame = true;
+        bool typing = false;
         {
             ContextScope scope(m_ctx);
             if (m_fontsDirty)
@@ -333,6 +336,7 @@ private:
             ImGui::NewFrame();
             m_ui->Frame();
             ImGui::Render();
+            typing = ImGui::GetIO().WantTextInput;
             const float clear[4] = {0.051f, 0.063f, 0.082f, 1.0f};
             m_context->OMSetRenderTargets(1, &m_rtv, nullptr);
             m_context->ClearRenderTargetView(m_rtv, clear);
@@ -342,6 +346,7 @@ private:
             m_ui->RunDeferredActions();
         }
         m_inFrame = false;
+        GuardKeys(typing);
         if (m_ui->WantsOverlay() != m_overlay) Layout();
     }
 
@@ -450,6 +455,68 @@ private:
         }
     }
 
+    // Some hosts (Basement 0.18) run their shortcuts from a keyboard hook: Space, Escape and the like
+    // go to the transport even while a text field here has the focus. While a field is being edited,
+    // a keyboard hook installed after the host's, and so called before it, lets the keys meant for
+    // this window through to it without handing them on to the host's hook.
+    void GuardKeys(bool on)
+    {
+        static thread_local HHOOK hook = nullptr;
+        static thread_local int users = 0;
+        if (on == m_guarding) return;
+        m_guarding = on;
+        if (on)
+        {
+            users++;
+            // a fresh hook each time typing starts: it is then the newest, ahead of any the host added
+            if (hook) UnhookWindowsHookEx(hook);
+            hook = SetWindowsHookExW(WH_KEYBOARD, &GuardHook, nullptr, GetCurrentThreadId());
+        }
+        else
+        {
+            std::fill(std::begin(m_keysGuarded), std::end(m_keysGuarded), false);
+            if (--users == 0 && hook)
+            {
+                UnhookWindowsHookEx(hook);
+                hook = nullptr;
+            }
+        }
+    }
+
+    bool GuardsKey(WPARAM vk, bool up)
+    {
+        const size_t k = size_t(vk & 0xFF);
+        if (up)
+        {
+            const bool guarded = m_keysGuarded[k];
+            m_keysGuarded[k] = false;
+            return guarded;
+        }
+        bool typing = false;
+        if (m_ctx)
+        {
+            ContextScope scope(m_ctx);
+            typing = ImGui::GetIO().WantTextInput;
+        }
+        m_keysGuarded[k] = typing; // its key up is kept from the host too
+        return typing;
+    }
+
+    static LRESULT CALLBACK GuardHook(int code, WPARAM wParam, LPARAM lParam)
+    {
+        if (code == HC_ACTION)
+        {
+            HWND focus = GetFocus();
+            if (focus && GetWindowLongPtrW(focus, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&WndProc))
+            {
+                auto* self = reinterpret_cast<EditorWindowWin32*>(GetWindowLongPtrW(focus, GWLP_USERDATA));
+                if (self && self->GuardsKey(wParam, (lParam & 0x80000000) != 0))
+                    return 0; // on to the window; the rest of the chain never sees it
+            }
+        }
+        return CallNextHookEx(nullptr, code, wParam, lParam);
+    }
+
     static LRESULT CALLBACK KeyHook(int code, WPARAM wParam, LPARAM lParam)
     {
         if (code == HC_ACTION && wParam == PM_REMOVE)
@@ -539,6 +606,8 @@ private:
     ImGuiContext* m_ctx = nullptr;
     bool m_hooked = false;
     bool m_keysTaken[256] = {}; ///< keys whose key down the hook took from the host
+    bool m_guarding = false;
+    bool m_keysGuarded[256] = {}; ///< keys whose key down was kept from the host's keyboard hook
     std::unique_ptr<EditorUi> m_ui;
 };
 
