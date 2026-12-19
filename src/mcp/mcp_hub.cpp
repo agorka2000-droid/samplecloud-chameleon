@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 
 namespace scc
 {
@@ -397,6 +398,7 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "list_my_cloud_presets") return ListMyCloudPresets(*e, args, reply);
         if (name == "set_cloud_preset_tags") return SetCloudPresetTags(*e, args, reply);
         if (name == "upload_preset") return UploadPreset(*e, args, reply);
+        if (name == "fill_upload_form") return FillUploadForm(*e, args, reply);
         if (!e->plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded in instance " + std::to_string(e->id) + ": load_synth first"));
         if (name == "list_parameters") return reply(Ok(ListParameters(*e, args)));
         if (name == "set_parameters") return SetParameters(*e, args, reply);
@@ -2394,6 +2396,126 @@ json McpHub::UploadStatus(Entry& e)
     return out;
 }
 
+namespace
+{
+bool Given(const json& args, const char* key) { return args.contains(key) && !args[key].is_null(); }
+
+std::string Trim(const std::string& s)
+{
+    const size_t a = s.find_first_not_of(' ');
+    return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(' ') - a + 1);
+}
+
+template <class List, class Field>
+std::string Names(const List& list, Field field)
+{
+    std::string out;
+    for (const auto& x : list) out += (out.empty() ? "" : ", ") + x.*field;
+    return out;
+}
+
+/// The upload form's fields an assistant gave (upload_preset, fill_upload_form), checked against
+/// what sample.cloud offers; what it left out stays unset.
+struct FormArgs
+{
+    std::optional<std::string> title, description;
+    int category = -1; ///< index into the config's categories
+    int license = -1;  ///< index into its licenses
+    std::optional<std::vector<std::string>> tags;
+    std::optional<bool> makePublic;
+    std::string author;
+};
+
+/// Throws on an argument of the wrong type, before anything is asked of sample.cloud.
+void CheckFormArgTypes(const json& args)
+{
+    (void)StringList(args, "tags");
+    for (const char* key : {"title", "description", "category", "license", "author"}) (void)ArgString(args, key);
+    if (Given(args, "public") && !args["public"].is_boolean()) throw std::runtime_error("\"public\" must be true or false");
+}
+
+FormArgs ReadFormArgs(const json& args, const UploadConfig& c)
+{
+    FormArgs f;
+    if (Given(args, "title"))
+    {
+        f.title = Trim(ArgString(args, "title"));
+        if (int64_t(f.title->size()) > c.titleChars) throw std::runtime_error("title is longer than " + std::to_string(c.titleChars) + " characters");
+    }
+    if (Given(args, "description"))
+    {
+        f.description = ArgString(args, "description");
+        if (int64_t(f.description->size()) > c.descriptionChars)
+            throw std::runtime_error("description is longer than " + std::to_string(c.descriptionChars) + " characters");
+    }
+    if (const std::string category = Trim(ArgString(args, "category")); !category.empty())
+    {
+        f.category = CategoryFromHints(c, {category});
+        if (f.category < 0) throw std::runtime_error("\"" + category + "\" is not a category: one of " + Names(c.categories, &UploadConfig::Category::name));
+    }
+    if (const std::string license = Lower(Trim(ArgString(args, "license"))); !license.empty())
+    {
+        for (size_t i = 0; i < c.licenses.size() && f.license < 0; ++i)
+            if (Lower(c.licenses[i].slug) == license || Lower(c.licenses[i].title) == license) f.license = int(i);
+        if (f.license < 0) throw std::runtime_error("\"" + license + "\" is not a license: one of " + Names(c.licenses, &UploadConfig::License::slug));
+    }
+    if (Given(args, "tags")) f.tags = CleanTags(StringList(args, "tags"), c.maxTags);
+    if (Given(args, "public")) f.makePublic = args["public"].get<bool>();
+    f.author = Trim(ArgString(args, "author"));
+    return f;
+}
+
+/// Throws while an upload of the instance is being prepared or sent.
+void CheckNoUpload(ChameleonPlugin& p, bool preparing)
+{
+    bool busy = false;
+    p.Cloud().Read([&](const CloudSession::View& v) { busy = v.uploading; });
+    if (busy || preparing) throw std::runtime_error("an upload is running: upload_preset with status: true tells how it goes");
+}
+} // namespace
+
+void McpHub::WithUploadConfig(Entry& e, Reply reply, std::function<void(Entry& e, const UploadConfig& c, Reply reply)> then)
+{
+    CloudSession& cloud = e.plugin->Cloud();
+    (void)SignedInClient(cloud); // throws when signed out
+    cloud.LoadUploadConfig();    // fresh: the limits count today's uploads
+    const uint32_t id = e.id;
+    Op op;
+    op.instance = id;
+    op.deadline = Clock::now() + std::chrono::seconds(30);
+    op.reply = reply;
+    op.step = [this, id, reply, then](bool timedOut) {
+        Entry* e = ById(id);
+        if (!e)
+        {
+            reply(mcp::ToolError("the Chameleon instance was closed"));
+            return true;
+        }
+        bool loading = false, loaded = false, needsSignIn = false;
+        std::string error;
+        UploadConfig c;
+        e->plugin->Cloud().Read([&](const CloudSession::View& v) {
+            loading = v.uploadConfigLoading;
+            loaded = v.uploadConfigLoaded;
+            needsSignIn = v.uploadNeedsSignIn;
+            error = v.uploadConfigError;
+            if (!loading && loaded) c = v.uploadConfig;
+        });
+        if (needsSignIn)
+            throw std::runtime_error("the user's sign-in cannot upload presets: ask them to open Upload in Chameleon's window and click "
+                                     "\"Sign in again\"");
+        if (loading && !timedOut) return false;
+        if (loading || !loaded) throw std::runtime_error("could not get the upload form from sample.cloud: " + (error.empty() ? std::string("no answer") : error));
+        if (!c.emailVerified)
+            throw std::runtime_error("the user has not confirmed their email address on sample.cloud, and uploads need it: ask them to "
+                                     "confirm it on their account page (" + c.accountUrl + ")");
+        if (c.categories.empty() || c.licenses.empty()) throw std::runtime_error("sample.cloud sent no categories or licenses for uploads");
+        then(*e, c, reply);
+        return true;
+    };
+    m_ops.push_back(std::move(op));
+}
+
 void McpHub::UploadPreset(Entry& e, const json& args, Reply reply)
 {
     if (ArgFlag(args, "status")) return reply(Ok(UploadStatus(e)));
@@ -2401,132 +2523,114 @@ void McpHub::UploadPreset(Entry& e, const json& args, Reply reply)
     if (!p.m_hosted) throw std::runtime_error("no synth is loaded in instance " + std::to_string(e.id) + ": load_synth first");
     if (!ArgFlag(args, "rights"))
         throw std::runtime_error("set rights: true, and only once the user confirmed they made this preset or may share it under the license");
-    CloudSession& cloud = p.Cloud();
-    (void)SignedInClient(cloud); // throws when signed out
-    bool busy = false;
-    cloud.Read([&](const CloudSession::View& v) { busy = v.uploading; });
-    if (busy || p.UploadPreparing() || p.m_pendingUpload)
-        throw std::runtime_error("an upload is running already: upload_preset with status: true tells how it goes");
-    // checked now, so a wrong argument fails before anything is sent
-    (void)StringList(args, "tags");
-    for (const char* key : {"title", "description", "category", "license", "author"}) (void)ArgString(args, key);
-    if (args.contains("public") && !args["public"].is_null() && !args["public"].is_boolean()) throw std::runtime_error("\"public\" must be true or false");
+    CheckNoUpload(p, p.UploadPreparing() || p.m_pendingUpload);
+    CheckFormArgTypes(args);
+    const auto until = Clock::now() + std::chrono::seconds(105); // the MCP call itself gives up at 120 s
 
-    cloud.LoadUploadConfig(); // fresh: the limits count today's uploads
-    const uint32_t id = e.id;
-    auto started = std::make_shared<bool>(false);
-    auto credited = std::make_shared<json>();
-    Op op;
-    op.instance = id;
-    op.deadline = Clock::now() + std::chrono::seconds(105); // the MCP call itself gives up at 120 s
-    op.reply = reply;
-    op.step = [this, id, args, reply, started, credited](bool timedOut) {
-        Entry* e = ById(id);
-        if (!e)
+    WithUploadConfig(e, reply, [this, args, until](Entry& e, const UploadConfig& c, Reply reply) {
+        ChameleonPlugin& p = *e.plugin;
+        CheckNoUpload(p, p.UploadPreparing() || p.m_pendingUpload);
+        const FormArgs f = ReadFormArgs(args, c);
+        const auto d = p.CurrentUploadDefaults();
+        PresetUpload u;
+        u.title = f.title ? *f.title : Trim(d.title);
+        if (u.title.empty()) throw std::runtime_error("give title: the synth names no patch");
+        if (int64_t(u.title.size()) > c.titleChars) throw std::runtime_error("the patch's name is longer than " + std::to_string(c.titleChars) + " characters: give title");
+        u.description = f.description ? *f.description : d.description;
+        if (int64_t(u.description.size()) > c.descriptionChars)
+            throw std::runtime_error("the patch's comment is longer than " + std::to_string(c.descriptionChars) + " characters: give description");
+        const int cat = f.category >= 0 ? f.category : CategoryFromHints(c, d.categoryHints);
+        if (cat < 0) throw std::runtime_error("give category: one of " + Names(c.categories, &UploadConfig::Category::name));
+        u.category = c.categories[size_t(cat)].name;
+        const size_t lic = f.license >= 0 ? size_t(f.license) : 0;
+        u.license = c.licenses[lic].slug;
+        u.makePublic = f.makePublic.value_or(true);
+        u.tags = f.tags.value_or(std::vector<std::string>{});
+        std::string author = c.authorName;
+        if (author.empty())
         {
-            reply(mcp::ToolError("the Chameleon instance was closed"));
-            return true;
+            if (f.author.empty())
+                throw std::runtime_error("the user has no author name on sample.cloud yet: ask them which name the preset should credit "
+                                         "(it is saved to their account) and give it as author");
+            author = u.setAuthorName = f.author;
         }
-        ChameleonPlugin& p = *e->plugin;
-        CloudSession& cloud = p.Cloud();
-        if (!*started)
-        {
-            bool loading = false, loaded = false, needsSignIn = false;
-            std::string error;
-            UploadConfig c;
-            cloud.Read([&](const CloudSession::View& v) {
-                loading = v.uploadConfigLoading;
-                loaded = v.uploadConfigLoaded;
-                needsSignIn = v.uploadNeedsSignIn;
-                error = v.uploadConfigError;
-                if (!loading && loaded) c = v.uploadConfig;
-            });
-            if (needsSignIn)
-                throw std::runtime_error("the user's sign-in cannot upload presets: ask them to open Upload in Chameleon's window and click "
-                                         "\"Sign in again\"");
-            if (loading && !timedOut) return false;
-            if (loading || !loaded) throw std::runtime_error("could not get the upload form from sample.cloud: " + (error.empty() ? std::string("no answer") : error));
-            if (!c.emailVerified)
-                throw std::runtime_error("the user has not confirmed their email address on sample.cloud, and uploads need it: ask them to "
-                                         "confirm it on their account page (" + c.accountUrl + ")");
-            if (c.categories.empty() || c.licenses.empty()) throw std::runtime_error("sample.cloud sent no categories or licenses for uploads");
+        json credited = {{"author", author}, {"license", c.licenses[lic].title.empty() ? u.license : c.licenses[lic].title}, {"tags", u.tags}};
+        if (!d.patchAuthor.empty() && Lower(d.patchAuthor) != Lower(author))
+            credited["note"] = "the synth names " + d.patchAuthor + " as the patch's author";
 
-            const auto d = p.CurrentUploadDefaults();
-            auto trimmed = [](std::string s) {
-                const size_t a = s.find_first_not_of(' ');
-                return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(' ') - a + 1);
-            };
-            auto names = [](const auto& list, auto field) {
-                std::string out;
-                for (const auto& x : list) out += (out.empty() ? "" : ", ") + x.*field;
-                return out;
-            };
-            PresetUpload u;
-            u.title = args.contains("title") && !args["title"].is_null() ? trimmed(ArgString(args, "title")) : trimmed(d.title);
-            if (u.title.empty()) throw std::runtime_error("give title: the synth names no patch");
-            if (int64_t(u.title.size()) > c.titleChars) throw std::runtime_error("title is longer than " + std::to_string(c.titleChars) + " characters");
-            u.description = args.contains("description") && !args["description"].is_null() ? ArgString(args, "description") : d.description;
-            if (int64_t(u.description.size()) > c.descriptionChars)
-                throw std::runtime_error("description is longer than " + std::to_string(c.descriptionChars) + " characters");
+        p.Cloud().ClearUpload();
+        std::string error;
+        const auto& catInfo = c.categories[size_t(cat)];
+        if (!p.StartUpload(std::move(u), RendersToMake(c, catInfo.phrase, catInfo.root), c.previewBytes, error)) throw std::runtime_error(error);
 
-            const std::string category = trimmed(ArgString(args, "category"));
-            const int cat = CategoryFromHints(c, category.empty() ? d.categoryHints : std::vector<std::string>{category});
-            if (cat < 0)
-                throw std::runtime_error((category.empty() ? std::string("give category") : "\"" + category + "\" is not a category") + ": one of " +
-                                         names(c.categories, &UploadConfig::Category::name));
-            u.category = c.categories[size_t(cat)].name;
-
-            const std::string license = Lower(trimmed(ArgString(args, "license")));
-            size_t lic = 0;
-            if (!license.empty())
+        // then until sample.cloud has it, or the call's time is nearly up
+        const uint32_t id = e.id;
+        Op op;
+        op.instance = id;
+        op.deadline = until;
+        op.reply = reply;
+        op.step = [this, id, reply, credited](bool timedOut) {
+            Entry* e = ById(id);
+            if (!e)
             {
-                lic = c.licenses.size();
-                for (size_t i = 0; i < c.licenses.size(); ++i)
-                    if (Lower(c.licenses[i].slug) == license || Lower(c.licenses[i].title) == license) lic = i;
-                if (lic == c.licenses.size())
-                    throw std::runtime_error("\"" + license + "\" is not a license: one of " + names(c.licenses, &UploadConfig::License::slug));
+                reply(mcp::ToolError("the Chameleon instance was closed"));
+                return true;
             }
-            u.license = c.licenses[lic].slug;
-            u.makePublic = !args.contains("public") || args["public"].is_null() || args["public"].get<bool>();
-            u.tags = CleanTags(StringList(args, "tags"), c.maxTags);
-
-            std::string author = c.authorName;
-            if (author.empty())
+            json status = UploadStatus(*e);
+            const std::string s = status.value("status", "");
+            if (s == "done")
             {
-                author = trimmed(ArgString(args, "author"));
-                if (author.empty())
-                    throw std::runtime_error("the user has no author name on sample.cloud yet: ask them which name the preset should credit "
-                                             "(it is saved to their account) and give it as author");
-                u.setAuthorName = author;
+                status.update(credited);
+                reply(Ok(status));
+                return true;
             }
-            *credited = {{"author", author}, {"license", c.licenses[lic].title.empty() ? u.license : c.licenses[lic].title}, {"tags", u.tags}};
-            if (!d.patchAuthor.empty() && Lower(d.patchAuthor) != Lower(author)) (*credited)["patch_author"] = d.patchAuthor;
-
-            cloud.ClearUpload();
-            std::string error2;
-            const auto& catInfo = c.categories[size_t(cat)];
-            if (!p.StartUpload(std::move(u), RendersToMake(c, catInfo.phrase, catInfo.root), c.previewBytes, error2)) throw std::runtime_error(error2);
-            *started = true;
-            return false;
-        }
-        json status = UploadStatus(*e);
-        const std::string s = status.value("status", "");
-        if (s == "done")
-        {
-            status.update(*credited);
-            if (status.contains("patch_author"))
-                status["note"] = "the synth names " + status["patch_author"].get<std::string>() + " as the patch's author";
+            if (s == "failed") throw std::runtime_error("the upload failed: " + status.value("error", std::string()));
+            if (s == "none") throw std::runtime_error("the upload was cancelled in Chameleon's window");
+            if (!timedOut) return false;
+            status["next"] = "still going: upload_preset with status: true tells how it ends";
             reply(Ok(status));
             return true;
-        }
-        if (s == "failed") throw std::runtime_error("the upload failed: " + status.value("error", std::string()));
-        if (s == "none") throw std::runtime_error("the upload was cancelled in Chameleon's window");
-        if (!timedOut) return false;
-        status["next"] = "still going: upload_preset with status: true tells how it ends";
-        reply(Ok(status));
-        return true;
-    };
-    m_ops.push_back(std::move(op));
+        };
+        m_ops.push_back(std::move(op));
+    });
+}
+
+void McpHub::FillUploadForm(Entry& e, const json& args, Reply reply)
+{
+    ChameleonPlugin& p = *e.plugin;
+    if (!p.m_hosted) throw std::runtime_error("no synth is loaded in instance " + std::to_string(e.id) + ": load_synth first");
+    CheckNoUpload(p, p.UploadPreparing() || p.m_pendingUpload);
+    CheckFormArgTypes(args);
+    WithUploadConfig(e, reply, [args](Entry& e, const UploadConfig& c, Reply reply) {
+        ChameleonPlugin& p = *e.plugin;
+        const FormArgs f = ReadFormArgs(args, c);
+        const auto d = p.CurrentUploadDefaults();
+        UploadFormFill fill;
+        fill.title = f.title;
+        fill.description = f.description;
+        if (f.category >= 0) fill.category = c.categories[size_t(f.category)].name;
+        if (f.license >= 0) fill.license = c.licenses[size_t(f.license)].slug;
+        fill.tags = f.tags;
+        fill.makePublic = f.makePublic.value_or(true);
+        if (c.authorName.empty()) fill.author = f.author;
+        p.FillUploadForm(fill);
+
+        // what the form shows now: the fields given, the rest as the window fills them in
+        const int cat = f.category >= 0 ? f.category : CategoryFromHints(c, d.categoryHints);
+        const size_t lic = f.license >= 0 ? size_t(f.license) : 0;
+        json out = {{"title", f.title ? *f.title : Trim(d.title)},
+                    {"category", cat >= 0 ? json(c.categories[size_t(cat)].name) : json(nullptr)},
+                    {"tags", f.tags.value_or(std::vector<std::string>{})},
+                    {"description", f.description ? *f.description : d.description},
+                    {"license", c.licenses[lic].title.empty() ? c.licenses[lic].slug : c.licenses[lic].title},
+                    {"public", *fill.makePublic},
+                    {"editor_open", p.m_editor != nullptr}};
+        out["next"] = p.m_editor ? "Chameleon's window shows the Upload page with these fields: the user checks them, confirms the rights and clicks Upload"
+                                 : "the Upload page shows these fields when the user opens Chameleon's window; they confirm the rights and click Upload";
+        if (cat < 0) out["missing"] = "a category: the user picks one, or call again with category";
+        if (c.authorName.empty() && f.author.empty()) out["author"] = "the user fills in their credit name in the form";
+        reply(Ok(out));
+    });
 }
 
 void McpHub::ListCloudSynths(Entry& e, const json& args, Reply reply)
@@ -2891,7 +2995,9 @@ const char* McpHub::Instructions()
            "and load_cloud_preset loads one.\n"
            "The user's own uploads to sample.cloud: list_my_cloud_presets lists them, and set_cloud_preset_tags sets the category "
            "and tags of one (load_cloud_preset and render let you hear it first). upload_preset uploads the current sound when "
-           "the user asks for it: public unless they want it private, and only once they confirmed it is theirs to share.";
+           "the user asks for it: public unless they want it private, and only once they confirmed it is theirs to share. "
+           "fill_upload_form writes the same fields into Chameleon's Upload page instead, for the user to check and upload: "
+           "tags go in their own field there, not as hashtags in the description.";
 }
 
 json McpHub::Tools()
@@ -2996,6 +3102,24 @@ json McpHub::Tools()
                              "author": {"type": "string", "description": "the credit, only for a user who has none on sample.cloud yet (it is saved to the account); ask them"},
                              "rights": {"type": "boolean", "description": "true: the user confirmed they made this preset or may share it under the license"},
                              "status": {"type": "boolean", "description": "true: only tell how the last upload went, upload nothing"}
+                         })J",
+                         json::array(), false, false));
+    tools.back()["annotations"]["openWorldHint"] = true;
+    tools.push_back(tool("fill_upload_form", "Fill in the upload form for the user",
+                         "Writes title, category, tags, description, license and public into Chameleon's Upload page for the current "
+                         "sound and opens it (or it opens so when the user opens the window), without uploading: the user reads it, "
+                         "confirms the rights and clicks Upload. Use it when the user wants to check before uploading, and to give "
+                         "tags their own field rather than hashtags in the description. Fields left out are what the form starts "
+                         "with (the patch's name, comment and category); public defaults to true. Category and license are checked "
+                         "against sample.cloud's (list_my_cloud_presets gives the categories).",
+                         R"J({
+                             "title": {"type": "string"},
+                             "description": {"type": "string", "description": "a sentence or two about the sound and how to play it"},
+                             "category": {"type": "string", "description": "one of the categories list_my_cloud_presets gives, e.g. \"Bass\""},
+                             "tags": {"type": "array", "items": {"type": "string"}, "description": "short lower-case words about the sound (\"warm\", \"evolving\"), at most 10"},
+                             "license": {"type": "string", "description": "a license slug or title sample.cloud offers"},
+                             "public": {"type": "boolean", "description": "default true"},
+                             "author": {"type": "string", "description": "the credit, only for a user who has none on sample.cloud yet"}
                          })J",
                          json::array(), false, false));
     tools.back()["annotations"]["openWorldHint"] = true;

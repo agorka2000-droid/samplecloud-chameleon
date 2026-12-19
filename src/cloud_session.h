@@ -129,6 +129,16 @@ struct PresetUpload
     std::vector<Render> renders;
 };
 
+/// Fields an assistant wrote into the upload form over MCP (fill_upload_form); unset ones keep what
+/// the form starts with for the current sound.
+struct UploadFormFill
+{
+    std::optional<std::string> title, description;
+    std::string category, license, author; ///< empty: not given (category and license as sample.cloud names them)
+    std::optional<std::vector<std::string>> tags;
+    std::optional<bool> makePublic;
+};
+
 /// The renders to make for an upload in the category whose preview plays categoryPhrase at
 /// categoryRoot: "preview" first, then every other render of the config whose phrase Chameleon
 /// knows ("category" = the category's), each name once. Without "renders" in the config: the preview.

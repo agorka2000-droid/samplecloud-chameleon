@@ -972,6 +972,10 @@ ChameleonPlugin::UploadDefaults ChameleonPlugin::CurrentUploadDefaults()
     return d;
 }
 
+void ChameleonPlugin::FillUploadForm(const UploadFormFill& fill) { m_uploadFill = std::make_unique<UploadFormFill>(fill); }
+
+std::unique_ptr<UploadFormFill> ChameleonPlugin::TakeUploadFormFill() { return std::move(m_uploadFill); }
+
 bool ChameleonPlugin::UploadPreparing() const { return m_previewJob && m_previewJob->Running(); }
 
 void ChameleonPlugin::CancelUpload()

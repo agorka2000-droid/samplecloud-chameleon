@@ -90,6 +90,8 @@ private:
     void DrawUploadForm(const CloudSession::View& v);
     void DrawUploadDone(const CloudSession::View& v);
     void OpenUpload();
+    /// Opens the Upload page with what an assistant filled in over MCP (ChameleonPlugin::FillUploadForm).
+    void ApplyUploadFill(const UploadFormFill& fill);
     void SubmitUpload(const CloudSession::View& v);
     void DrawNothingInstalled(const CloudSession::View& v);
 
@@ -186,6 +188,7 @@ private:
         char author[96] = {};
         int category = -1; ///< index into UploadConfig::categories; -1: not chosen
         int license = 0;
+        std::string licenseWanted; ///< a slug an assistant gave (fill_upload_form), picked once the licenses load
         bool makePublic = false;
         bool rights = false;
         bool authorFilled = false; ///< author[] got the suggestion from the config

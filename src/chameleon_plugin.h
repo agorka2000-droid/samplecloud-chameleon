@@ -23,6 +23,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +38,7 @@ class PreviewJob;
 struct PluginProduct;
 struct PresetUpload;
 struct UploadRender;
+struct UploadFormFill;
 
 class ChameleonPlugin
 {
@@ -115,6 +117,11 @@ public:
         std::vector<std::string> categoryHints; ///< the synth's own category, the preset file's folder (CategoryFromHints)
     };
     UploadDefaults CurrentUploadDefaults();
+    /// What an assistant wrote into the upload form over MCP (UploadFormFill): the editor shows it on
+    /// its Upload page, now or when it opens.
+    void FillUploadForm(const UploadFormFill& fill);
+    /// The fill waiting for the editor, once; null if none.
+    std::unique_ptr<UploadFormFill> TakeUploadFormFill();
     /// The preview is being rendered (before CloudSession takes over).
     bool UploadPreparing() const;
     /// Why the last StartUpload stopped before CloudSession took it (empty: it did not).
@@ -268,6 +275,7 @@ private:
     int64_t m_pendingPreviewBytes = 0; ///< the upload-config's preview_bytes for m_pendingUpload
     std::unique_ptr<PresetUpload> m_pendingUpload;
     std::string m_uploadPrepareError;
+    std::unique_ptr<UploadFormFill> m_uploadFill;
 
     // gui
     std::unique_ptr<EditorWindow> m_editor;

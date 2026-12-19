@@ -372,6 +372,7 @@ void EditorUi::Frame()
         m_productsRequested = true;
         cloud.LoadProducts();
     }
+    if (auto fill = m_plugin.TakeUploadFormFill()) ApplyUploadFill(*fill);
 
     const ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -1583,8 +1584,36 @@ void EditorUi::OpenUpload()
     m_upload.patchAuthor = d.patchAuthor;
     m_upload.categoryHints = d.categoryHints;
     m_upload.rights = false;
+    // the last upload's tags were about that sound
+    m_upload.tags[0] = 0;
+    m_upload.licenseWanted.clear();
     m_upload.error.clear();
     cloud.LoadUploadConfig();
+}
+
+void EditorUi::ApplyUploadFill(const UploadFormFill& fill)
+{
+    OpenUpload(); // a fresh form for the current sound, then what the assistant gave over it
+    if (fill.title) std::snprintf(m_upload.title, sizeof m_upload.title, "%s", fill.title->c_str());
+    if (fill.description) std::snprintf(m_upload.description, sizeof m_upload.description, "%s", fill.description->c_str());
+    if (fill.tags)
+    {
+        std::string joined;
+        for (const auto& t : *fill.tags) joined += (joined.empty() ? "" : ", ") + t;
+        std::snprintf(m_upload.tags, sizeof m_upload.tags, "%s", joined.c_str());
+    }
+    if (!fill.category.empty())
+    {
+        m_upload.category = -1;
+        m_upload.categoryHints = {fill.category}; // picked once the categories load
+    }
+    if (!fill.license.empty()) m_upload.licenseWanted = fill.license;
+    if (!fill.author.empty())
+    {
+        std::snprintf(m_upload.author, sizeof m_upload.author, "%s", fill.author.c_str());
+        m_upload.authorFilled = true;
+    }
+    if (fill.makePublic) m_upload.makePublic = *fill.makePublic;
 }
 
 void EditorUi::SubmitUpload(const CloudSession::View& v)
@@ -1771,6 +1800,12 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
         ImGui::TextWrapped("Confirm your email address on sample.cloud first: uploads need it.");
         if (ImGui::Button("Open your account")) Later([url = c.accountUrl] { platform::OpenUrl(url.c_str()); });
         return;
+    }
+    if (!m_upload.licenseWanted.empty())
+    {
+        for (int i = 0; i < int(c.licenses.size()); ++i)
+            if (c.licenses[size_t(i)].slug == m_upload.licenseWanted) m_upload.license = i;
+        m_upload.licenseWanted.clear();
     }
     if (m_upload.license >= int(c.licenses.size())) m_upload.license = 0;
     if (m_upload.category >= int(c.categories.size())) m_upload.category = -1;

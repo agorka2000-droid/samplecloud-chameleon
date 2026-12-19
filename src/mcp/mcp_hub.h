@@ -27,6 +27,7 @@ namespace scc
 {
 
 class ChameleonPlugin;
+struct UploadConfig;
 
 class McpHub
 {
@@ -146,8 +147,14 @@ private:
     /// Uploads the hosted synth's current sound as the Upload page does (ChameleonPlugin::StartUpload),
     /// replying when sample.cloud has it, or with how far it got after ~100 s; status: true only reports.
     void UploadPreset(Entry& e, const nlohmann::json& args, Reply reply);
+    /// Writes the fields an assistant gives into the instance's Upload page (title, category, tags,
+    /// ...), checked against sample.cloud's upload config; the user confirms and uploads.
+    void FillUploadForm(Entry& e, const nlohmann::json& args, Reply reply);
     /// Where the instance's last upload stands: none, rendering, uploading, done or failed.
     nlohmann::json UploadStatus(Entry& e);
+    /// Runs then with sample.cloud's upload config, loaded fresh (waiting up to 30 s); throws, as the
+    /// tool's error, when the user is signed out, cannot upload or has no confirmed email address.
+    void WithUploadConfig(Entry& e, Reply reply, std::function<void(Entry& e, const UploadConfig& c, Reply reply)> then);
     void LoadCloudPreset(Entry& e, const nlohmann::json& args, Reply reply);
     /// Runs then() once the instance has the list of sample.cloud's synths (loading it if needed).
     void WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);
