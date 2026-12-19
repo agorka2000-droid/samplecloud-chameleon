@@ -375,6 +375,11 @@ void EditorUi::Frame()
         m_productsRequested = true;
         cloud.LoadProducts();
     }
+    if (m_draftLoadsSeen != m_plugin.UploadDraftLoads())
+    {
+        m_draftLoadsSeen = m_plugin.UploadDraftLoads();
+        RestoreUploadDraft();
+    }
     if (auto fill = m_plugin.TakeUploadFormFill()) ApplyUploadFill(*fill);
 
     const ImGuiIO& io = ImGui::GetIO();
@@ -1582,8 +1587,7 @@ void EditorUi::OpenUpload(bool fresh)
     // Back on the page for the same sound, the form stays as it was typed or filled in (an assistant's
     // fill_upload_form included); after an upload, or for another sound, it starts again.
     const auto d = m_plugin.CurrentUploadDefaults();
-    std::string key;
-    if (auto* hosted = m_plugin.Hosted()) key = hosted->Desc().id + '\n' + d.title + '\n' + d.description;
+    const std::string key = m_plugin.UploadKey(d);
     if (!fresh && !done && !key.empty() && key == m_upload.openedFor)
     {
         m_upload.error.clear();
@@ -1603,6 +1607,45 @@ void EditorUi::OpenUpload(bool fresh)
     m_upload.licenseWanted.clear();
     m_upload.error.clear();
     cloud.LoadUploadConfig();
+}
+
+void EditorUi::RestoreUploadDraft()
+{
+    const UploadDraft draft = m_plugin.GetUploadDraft();
+    if (draft.Empty()) return;
+    const auto d = m_plugin.CurrentUploadDefaults();
+    if (m_plugin.UploadKey(d) != draft.openedFor) return; // another sound now: its form starts afresh
+    m_upload.openedFor = draft.openedFor;
+    std::snprintf(m_upload.title, sizeof m_upload.title, "%s", draft.title.c_str());
+    std::snprintf(m_upload.description, sizeof m_upload.description, "%s", draft.description.c_str());
+    std::snprintf(m_upload.tags, sizeof m_upload.tags, "%s", draft.tags.c_str());
+    std::snprintf(m_upload.author, sizeof m_upload.author, "%s", draft.author.c_str());
+    m_upload.authorFilled = !draft.author.empty();
+    m_upload.titleFromSynth = d.titleFromSynth && draft.title == d.title;
+    m_upload.patchAuthor = d.patchAuthor;
+    m_upload.category = -1; // picked by name once the categories load
+    m_upload.categoryHints = draft.category.empty() ? d.categoryHints : std::vector<std::string>{draft.category};
+    m_upload.licenseWanted = draft.license;
+    m_upload.makePublic = draft.makePublic;
+    m_upload.rights = false; // asked each time
+    m_upload.error.clear();
+}
+
+void EditorUi::SaveUploadDraft(const UploadConfig& c)
+{
+    if (m_upload.openedFor.empty()) return;
+    UploadDraft draft;
+    draft.openedFor = m_upload.openedFor;
+    draft.title = m_upload.title;
+    draft.description = m_upload.description;
+    draft.tags = m_upload.tags;
+    draft.author = m_upload.author;
+    if (m_upload.category >= 0 && m_upload.category < int(c.categories.size())) draft.category = c.categories[size_t(m_upload.category)].name;
+    else if (!m_upload.categoryHints.empty()) draft.category = m_upload.categoryHints.front(); // not picked yet
+    if (!m_upload.licenseWanted.empty()) draft.license = m_upload.licenseWanted;
+    else if (m_upload.license >= 0 && m_upload.license < int(c.licenses.size())) draft.license = c.licenses[size_t(m_upload.license)].slug;
+    draft.makePublic = m_upload.makePublic;
+    m_plugin.SetUploadDraft(draft);
 }
 
 void EditorUi::ApplyUploadFill(const UploadFormFill& fill)
@@ -1730,9 +1773,15 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
         else if (v.uploading)
             DrawUploadProgress(v, false);
         else if (v.uploadDone)
+        {
+            m_plugin.SetUploadDraft({}); // it went up: the next form starts afresh
             DrawUploadDone(v);
+        }
         else
+        {
             DrawUploadForm(v);
+            SaveUploadDraft(v.uploadConfig);
+        }
 
         if (!m_plugin.UploadPrepareError().empty() && !v.uploading && !v.uploadDone)
             ImGui::TextColored(ColV(Th().error), "%s", m_plugin.UploadPrepareError().c_str());

@@ -972,7 +972,48 @@ ChameleonPlugin::UploadDefaults ChameleonPlugin::CurrentUploadDefaults()
     return d;
 }
 
-void ChameleonPlugin::FillUploadForm(const UploadFormFill& fill) { m_uploadFill = std::make_unique<UploadFormFill>(fill); }
+void ChameleonPlugin::FillUploadForm(const UploadFormFill& fill)
+{
+    m_uploadFill = std::make_unique<UploadFormFill>(fill);
+    // The draft as the editor will make it (EditorUi::ApplyUploadFill: a fresh form, the fill over it),
+    // so a project saved before the editor opens keeps it too.
+    const UploadDefaults d = CurrentUploadDefaults();
+    UploadDraft draft;
+    draft.openedFor = UploadKey(d);
+    draft.title = fill.title.value_or(d.title);
+    draft.description = fill.description.value_or(d.description);
+    if (fill.tags)
+        for (const auto& t : *fill.tags) draft.tags += (draft.tags.empty() ? "" : ", ") + t;
+    draft.category = fill.category;
+    draft.license = fill.license;
+    draft.author = fill.author;
+    draft.makePublic = fill.makePublic.value_or(GetUploadDraft().makePublic);
+    SetUploadDraft(draft, true);
+}
+
+std::string ChameleonPlugin::UploadKey(const UploadDefaults& d) const
+{
+    return m_hosted ? m_hosted->Desc().id + '\n' + d.title + '\n' + d.description : std::string();
+}
+
+UploadDraft ChameleonPlugin::GetUploadDraft() const
+{
+    std::lock_guard<std::mutex> lock(m_uploadDraftMutex);
+    return m_uploadDraft;
+}
+
+void ChameleonPlugin::SetUploadDraft(const UploadDraft& draft, bool changed)
+{
+    bool edit = false;
+    {
+        std::lock_guard<std::mutex> lock(m_uploadDraftMutex);
+        if (m_uploadDraft == draft) return;
+        edit = !draft.Empty() && draft.openedFor == m_uploadDraft.openedFor;
+        m_uploadDraft = draft;
+    }
+    // A form just opened for a sound does not change the project; what is typed into it does.
+    if (edit || changed) MarkDirty();
+}
 
 std::unique_ptr<UploadFormFill> ChameleonPlugin::TakeUploadFormFill() { return std::move(m_uploadFill); }
 
@@ -1094,6 +1135,7 @@ bool ChameleonPlugin::StateSave(const clap_ostream* stream)
         s.plugin = m_hosted->Desc();
         s.preset = m_preset;
         s.params = SlotMap();
+        s.upload = GetUploadDraft();
         if (!m_hosted->SaveState(s.blob)) s.blob.clear();
         bytes = SerializeChameleonState(s);
     }
@@ -1124,6 +1166,11 @@ bool ChameleonPlugin::StateLoad(const clap_istream* stream)
     ChameleonState s;
     if (!ParseChameleonState(bytes, s)) return false;
 
+    {
+        std::lock_guard<std::mutex> lock(m_uploadDraftMutex);
+        m_uploadDraft = s.upload;
+    }
+    ++m_uploadDraftLoads;
     if (!s.hasPlugin)
     {
         UnloadHosted();

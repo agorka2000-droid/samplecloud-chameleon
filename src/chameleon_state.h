@@ -25,6 +25,25 @@ struct PresetInfo
     bool Empty() const { return title.empty() && path.empty(); }
 };
 
+/// The Upload page's form as it was left (EditorUi::UploadForm), kept with the project so that
+/// what was typed or filled in over MCP outlives the editor window and a reload.
+struct UploadDraft
+{
+    std::string openedFor; ///< the synth and patch it was filled in for (ChameleonPlugin::UploadKey); empty: no draft
+    std::string title, description, tags; ///< tags as typed, comma-separated
+    std::string category;                 ///< a category's name; empty: from the patch
+    std::string license;                  ///< a license slug; empty: the first
+    std::string author;
+    bool makePublic = false;
+    bool Empty() const { return openedFor.empty(); }
+    bool operator==(const UploadDraft& o) const
+    {
+        return openedFor == o.openedFor && title == o.title && description == o.description && tags == o.tags &&
+               category == o.category && license == o.license && author == o.author && makePublic == o.makePublic;
+    }
+    bool operator!=(const UploadDraft& o) const { return !(*this == o); }
+};
+
 struct ChameleonState
 {
     bool hasPlugin = false;
@@ -33,6 +52,7 @@ struct ChameleonState
     std::string applyPresetFile;
     std::vector<uint8_t> blob; ///< the hosted plugin's state (HostedPlugin::SaveState)
     std::vector<int64_t> params; ///< slot -> hosted parameter id, -1 for a free slot; empty: not saved
+    UploadDraft upload;
 };
 
 std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s);

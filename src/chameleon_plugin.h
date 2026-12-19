@@ -122,6 +122,16 @@ public:
     void FillUploadForm(const UploadFormFill& fill);
     /// The fill waiting for the editor, once; null if none.
     std::unique_ptr<UploadFormFill> TakeUploadFormFill();
+    /// What the upload form is for: the synth and the patch's defaults. A draft for another key is not
+    /// shown: the form starts again for a new sound.
+    std::string UploadKey(const UploadDefaults& d) const;
+    /// The upload form as last left, saved with the project (UploadDraft).
+    UploadDraft GetUploadDraft() const;
+    /// Keeps the form's draft. The project is marked changed by an edit of the draft for the same sound,
+    /// or when changed says so (an assistant's fill); not by a form that just opened.
+    void SetUploadDraft(const UploadDraft& draft, bool changed = false);
+    /// Counts drafts that came from a project (StateLoad): the editor takes one up when it changes.
+    uint64_t UploadDraftLoads() const { return m_uploadDraftLoads; }
     /// The preview is being rendered (before CloudSession takes over).
     bool UploadPreparing() const;
     /// Why the last StartUpload stopped before CloudSession took it (empty: it did not).
@@ -276,6 +286,9 @@ private:
     std::unique_ptr<PresetUpload> m_pendingUpload;
     std::string m_uploadPrepareError;
     std::unique_ptr<UploadFormFill> m_uploadFill;
+    mutable std::mutex m_uploadDraftMutex;
+    UploadDraft m_uploadDraft;
+    std::atomic<uint64_t> m_uploadDraftLoads{0};
 
     // gui
     std::unique_ptr<EditorWindow> m_editor;

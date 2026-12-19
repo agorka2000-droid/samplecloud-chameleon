@@ -89,6 +89,8 @@ private:
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
     void DrawUploadDone(const CloudSession::View& v);
+    void RestoreUploadDraft(); ///< the form from the plugin's draft (a project's, or one left by another editor window)
+    void SaveUploadDraft(const UploadConfig& c); ///< the form into the plugin's draft, saved with the project
     void DrawUploadProgress(const CloudSession::View& v, bool preparing);
     void OpenUpload(bool fresh = false); ///< fresh: a new form even if one is open for this sound
     /// Opens the Upload page with what an assistant filled in over MCP (ChameleonPlugin::FillUploadForm).
@@ -204,6 +206,7 @@ private:
                                                 ///< the first that names one of ours picks it once they load
     };
     UploadForm m_upload;
+    uint64_t m_draftLoadsSeen = ~uint64_t(0); ///< ChameleonPlugin::UploadDraftLoads the form was restored for
 
     std::string m_settingsError;
     SettingsSection m_settingsSection = SettingsSection::Plugins;

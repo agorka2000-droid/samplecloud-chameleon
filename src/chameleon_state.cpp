@@ -53,6 +53,10 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
         while (n > 0 && s.params[n - 1] < 0) --n;
         j["params"] = std::vector<int64_t>(s.params.begin(), s.params.begin() + std::ptrdiff_t(n));
     }
+    if (!s.upload.Empty())
+        j["upload_draft"] = {{"opened_for", s.upload.openedFor}, {"title", s.upload.title},     {"description", s.upload.description},
+                              {"tags", s.upload.tags},           {"category", s.upload.category}, {"license", s.upload.license},
+                              {"author", s.upload.author},       {"public", s.upload.makePublic}};
     const std::string text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     std::vector<uint8_t> out = {'S', 'C', 'C', 'H'};
@@ -99,6 +103,18 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
     {
         for (const auto& v : *p) out.params.push_back(v.is_number_integer() ? v.get<int64_t>() : -1);
         if (out.params.empty()) out.params.push_back(-1); // saved with no slot mapped: not the default mapping
+    }
+    if (const auto p = j.find("upload_draft"); p != j.end() && p->is_object())
+    {
+        out.upload.openedFor = Str(*p, "opened_for");
+        out.upload.title = Str(*p, "title");
+        out.upload.description = Str(*p, "description");
+        out.upload.tags = Str(*p, "tags");
+        out.upload.category = Str(*p, "category");
+        out.upload.license = Str(*p, "license");
+        out.upload.author = Str(*p, "author");
+        const auto pub = p->find("public");
+        out.upload.makePublic = pub != p->end() && pub->is_boolean() && pub->get<bool>();
     }
     return true;
 }

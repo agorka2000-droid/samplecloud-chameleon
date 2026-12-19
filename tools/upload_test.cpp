@@ -1,6 +1,7 @@
 // Checks of src/upload_plan.cpp: the upload-config's "renders", which renders an upload makes, the
 // body of POST /v1/me/presets/uploads and which bytes go to each file of its answer. No network.
 
+#include "chameleon_state.h"
 #include "cloud_session.h"
 #include "host/preview_render.h"
 #include "phrase_book.h"
@@ -207,6 +208,31 @@ void TestFormHelpers()
     CHECK(CleanTags({"a", "b"}, 0).empty());
 }
 
+// The upload form's draft goes with the project: saved, read back, and absent when there is none.
+void TestDraftState()
+{
+    ChameleonState s;
+    s.hasPlugin = true;
+    s.plugin.id = "com.example.synth";
+    s.plugin.name = "Synth";
+    s.blob = {1, 2, 3};
+    s.upload.openedFor = "com.example.synth\nNight Ferry\n";
+    s.upload.title = "Night Ferry";
+    s.upload.description = "A slow pad \"with\" quotes";
+    s.upload.tags = "warm, evolving";
+    s.upload.category = "Pads";
+    s.upload.license = "cc-by-4.0";
+    s.upload.author = "Someone";
+    s.upload.makePublic = true;
+    ChameleonState back;
+    CHECK(ParseChameleonState(SerializeChameleonState(s), back));
+    CHECK(back.upload == s.upload);
+    CHECK(back.blob == s.blob);
+
+    s.upload = {};
+    CHECK(ParseChameleonState(SerializeChameleonState(s), back) && back.upload.Empty());
+}
+
 int main()
 {
     TestNotePhrase();
@@ -214,6 +240,7 @@ int main()
     TestBodyAndFiles();
     TestPhraseBook();
     TestFormHelpers();
+    TestDraftState();
     if (g_failures) std::fprintf(stderr, "%d check(s) failed\n", g_failures);
     else std::printf("upload: all checks passed\n");
     return g_failures ? 1 : 0;
