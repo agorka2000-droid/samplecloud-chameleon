@@ -1,5 +1,6 @@
 #include "editor_ui.h"
 
+#include "build_date.h"
 #include "chameleon_plugin.h"
 #include "editor_platform.h"
 #include "editor_window.h"
@@ -2431,6 +2432,8 @@ void EditorUi::DrawSettingsAccount(const CloudSession::View& v)
     ImGui::BeginGroup();
     ImGui::AlignTextToFramePadding();
     ImGui::Text("%s %s", SCC_NAME, SCC_VERSION);
+    ImGui::SameLine();
+    ImGui::TextDisabled("built %s", kBuildDate);
     ImGui::SameLine();
     if (ImGui::Button("Open sample.cloud")) Later([] { platform::OpenUrl("https://sample.cloud"); });
     Hint((std::string("(c) ") + SCC_YEAR + " " + SCC_VENDOR + ". Each preset's page on sample.cloud gives its author and license.").c_str());

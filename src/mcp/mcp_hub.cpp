@@ -1,5 +1,6 @@
 #include "mcp_hub.h"
 
+#include "build_date.h"
 #include "chameleon_plugin.h"
 #include "cloud_session.h"
 #include "host/sound_analysis.h"
@@ -464,7 +465,7 @@ json McpHub::GetStatus()
         i["snapshots"] = snaps;
         instances.push_back(i);
     }
-    return {{"chameleon_version", SCC_VERSION}, {"instances", instances}};
+    return {{"chameleon_version", SCC_VERSION}, {"chameleon_built", std::string(kBuildDate)}, {"instances", instances}};
 }
 
 json McpHub::ListSynths(const json& args)

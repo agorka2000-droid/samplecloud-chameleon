@@ -105,6 +105,14 @@ set(SCC_OAUTH_CLIENT_ID "app_01M936G6Y5F4ZV20508K5Y4NCC" CACHE STRING "sample.cl
 set(SCC_TOKEN_STORE_NAME "SampleCloud Player" CACHE STRING "credential store shared with SampleCloud Player")
 string(TIMESTAMP SCC_YEAR "%Y")
 configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
+# The build date shown next to the version: refreshed on each build, rewritten only when the day changes.
+set(SCC_BUILD_DATE_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/build_date.cpp)
+add_custom_target(scc_build_date
+    COMMAND ${CMAKE_COMMAND} -DOUT=${SCC_BUILD_DATE_CPP} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/WriteBuildDate.cmake
+    BYPRODUCTS ${SCC_BUILD_DATE_CPP}
+    COMMENT "Build date"
+    VERBATIM)
+set_target_properties(scc_build_date PROPERTIES FOLDER tools)
 include(cmake/EmbedFiles.cmake)
 set(SCC_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts)
 scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
@@ -116,6 +124,8 @@ scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
     ProfileSurgeXt ${CMAKE_CURRENT_SOURCE_DIR}/profiles/surge-xt.json)
 
 set(SCC_SOURCES
+    src/build_date.h
+    ${SCC_BUILD_DATE_CPP}
     src/chameleon_plugin.cpp
     src/chameleon_plugin.h
     src/clap_host_requests.h
@@ -164,6 +174,7 @@ else()
 endif()
 
 add_library(SampleCloudChameleon-impl STATIC ${SCC_SOURCES})
+add_dependencies(SampleCloudChameleon-impl scc_build_date)
 target_include_directories(SampleCloudChameleon-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(SampleCloudChameleon-impl
     PUBLIC clap clap-wrapper-extensions scc_host
