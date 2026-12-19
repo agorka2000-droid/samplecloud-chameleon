@@ -6,6 +6,7 @@
 #include "cloud_session.h"
 #include "product_match.h"
 #include "settings.h"
+#include "wrapped_text.h"
 
 #include <chrono>
 #include <cstdint>
@@ -206,6 +207,7 @@ private:
                                                 ///< the first that names one of ours picks it once they load
     };
     UploadForm m_upload;
+    WrappedText m_descriptionWrap;
     uint64_t m_draftLoadsSeen = ~uint64_t(0); ///< ChameleonPlugin::UploadDraftLoads the form was restored for
 
     std::string m_settingsError;

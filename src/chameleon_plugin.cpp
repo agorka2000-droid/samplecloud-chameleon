@@ -1017,7 +1017,9 @@ void ChameleonPlugin::SetUploadDraft(const UploadDraft& draft, bool changed)
 
 std::unique_ptr<UploadFormFill> ChameleonPlugin::TakeUploadFormFill() { return std::move(m_uploadFill); }
 
-bool ChameleonPlugin::UploadPreparing() const { return m_previewJob && m_previewJob->Running(); }
+// until Idle hands the upload to CloudSession, not just while the job runs: the editor would show
+// the form for the frames in between
+bool ChameleonPlugin::UploadPreparing() const { return (m_previewJob && m_previewJob->Running()) || m_pendingUpload; }
 
 void ChameleonPlugin::CancelUpload()
 {

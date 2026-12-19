@@ -133,6 +133,8 @@ set(SCC_SOURCES
     src/chameleon_state.h
     src/cloud_session.cpp
     src/upload_plan.cpp
+    src/wrapped_text.cpp
+    src/wrapped_text.h
     src/phrase_book.cpp
     src/phrase_book.h
     src/cloud_session.h
@@ -331,6 +333,13 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(upload-test)
     set_target_properties(upload-test PROPERTIES FOLDER tools)
     add_test(NAME upload COMMAND upload-test)
+
+    add_executable(wrapped-text-test tools/wrapped_text_test.cpp src/wrapped_text.cpp)
+    target_include_directories(wrapped-text-test PRIVATE src)
+    target_link_libraries(wrapped-text-test PRIVATE scc_imgui)
+    scc_set_warnings(wrapped-text-test)
+    set_target_properties(wrapped-text-test PROPERTIES FOLDER tools)
+    add_test(NAME wrapped-text COMMAND wrapped-text-test)
 endif()
 
 # ctests with the synths Chameleon was tried with, when they are installed (per user or system wide)

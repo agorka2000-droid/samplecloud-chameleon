@@ -67,6 +67,13 @@ void DrawGear(ImDrawList* dl, ImVec2 c, float r, ImU32 col)
     dl->AddCircle(c, (body + hole) * 0.5f, col, 0, body - hole);
 }
 
+// The top of the upload progress and done cards: the same for both, a little above the middle for
+// a block of the done card's height, so that the card does not move as the upload goes on.
+float UploadCardTop(float top, float availH, float scale)
+{
+    return top + std::max(0.0f, (availH - 330.0f * scale) * 0.42f);
+}
+
 std::string Ellipsize(const std::string& s, float maxW)
 {
     if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
@@ -1868,9 +1875,8 @@ void EditorUi::DrawUploadDone(const CloudSession::View& v)
     const bool hasQuota = cfg.uploadsPerDay > 0;
     const float totalH = cardH + belowH + (hasQuota ? 6.0f * s + lineH : 0);
 
-    // the block a little above the middle, never off the top
     const float x0 = origin.x + std::max(0.0f, (avail.x - width) * 0.5f);
-    const float y0 = origin.y + std::max(0.0f, (avail.y - totalH) * 0.42f);
+    const float y0 = UploadCardTop(origin.y, avail.y, s);
     const float cx = x0 + width * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
@@ -1957,7 +1963,7 @@ void EditorUi::DrawUploadProgress(const CloudSession::View& v, bool preparing)
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float width = std::min(avail.x, 470.0f * s);
-    const float padX = 28.0f * s, padY = 26.0f * s, spinR = 20.0f * s;
+    const float padX = 28.0f * s, padY = 26.0f * s, spinR = 22.0f * s; // the done card's check mark: the lines below stay put
     const uint32_t tone = Th().accent;
     ImGui::PushTextWrapPos(-1.0f);
 
@@ -1977,12 +1983,12 @@ void EditorUi::DrawUploadProgress(const CloudSession::View& v, bool preparing)
     const float lineH = ImGui::GetTextLineHeight(), frameH = ImGui::GetFrameHeight();
     const float smallFs = ImGui::GetFontSize() * 0.85f;
     const float trackH = 10.0f * s + 8.0f * s + smallFs;
-    const float cardH = padY + spinR * 2 + 16.0f * s + lineH + 2.0f * s + titleSize.y + 12.0f * s + lineH + 22.0f * s + trackH + padY;
+    const float cardH = padY + spinR * 2 + 14.0f * s + lineH + 2.0f * s + titleSize.y + 12.0f * s + lineH + 22.0f * s + trackH + padY;
     const char* cancelLabel = "Cancel##preview";
     const float totalH = cardH + (preparing ? 18.0f * s + frameH : 0);
 
     const float x0 = origin.x + std::max(0.0f, (avail.x - width) * 0.5f);
-    const float y0 = origin.y + std::max(0.0f, (avail.y - totalH) * 0.42f);
+    const float y0 = UploadCardTop(origin.y, avail.y, s);
     const float cx = x0 + width * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
@@ -1999,7 +2005,7 @@ void EditorUi::DrawUploadProgress(const CloudSession::View& v, bool preparing)
     const float a0 = float(ImGui::GetTime()) * 4.2f;
     dl->PathArcTo(c, spinR, a0, a0 + 1.9f, 32);
     dl->PathStroke(Col(tone), ImDrawFlags_None, 3.0f * s);
-    y += spinR * 2 + 16.0f * s;
+    y += spinR * 2 + 14.0f * s;
 
     ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(caption).x * 0.5f, y));
     ImGui::TextDisabled("%s", caption);
@@ -2139,8 +2145,8 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##tags", "warm, analog, evolving", m_upload.tags, sizeof m_upload.tags);
     label("DESCRIPTION", "optional");
-    ImGui::InputTextMultiline("##description", m_upload.description, size_t(std::min<int64_t>(int64_t(sizeof m_upload.description), c.descriptionChars + 1)),
-                              ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4.0f + st.FramePadding.y * 2));
+    WrappedTextField("##description", m_upload.description, size_t(std::min<int64_t>(int64_t(sizeof m_upload.description), c.descriptionChars + 1)),
+                     ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4.0f + st.FramePadding.y * 2), m_descriptionWrap);
     endCard();
 
     if (twoColumns) ImGui::SameLine(0.0f, gap);
