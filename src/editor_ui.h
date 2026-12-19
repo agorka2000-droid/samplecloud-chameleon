@@ -146,6 +146,7 @@ private:
     float m_meterActive = 0.0f; ///< 0: silence (the plain light title), 1: sound (dark letters, filled)
     float m_devMeter = -1.0f;   ///< SCC_EDITOR_METER: a fixed linear peak for screenshots
     int m_devSelect = -1;       ///< SCC_EDITOR_SELECT: this result shows as the loaded preset
+    bool m_devUploadDone = false; ///< SCC_EDITOR_UPLOAD_DONE: the Upload page shows a made-up finished upload
     const void* m_appliedTheme = nullptr;
 
     Page m_page = Page::Browser;

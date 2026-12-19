@@ -246,6 +246,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
     if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
+    if (std::getenv("SCC_EDITOR_UPLOAD_DONE")) m_devUploadDone = true; // screenshots of the done page without an upload
     if (const char* q = std::getenv("SCC_EDITOR_QUERY")) snprintf(m_query, sizeof m_query, "%s", q), m_queryDirty = true;
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
     m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
@@ -1646,18 +1647,41 @@ void EditorUi::SubmitUpload(const CloudSession::View& v)
 
 void EditorUi::DrawUpload(const CloudSession::View& v)
 {
+    if (m_devUploadDone)
+    {
+        m_devUploadDone = false;
+        CloudSession::View dv = v;
+        dv.account = CloudSession::Account::SignedIn;
+        dv.uploadConfigLoaded = dv.uploadDone = dv.uploadedPublic = dv.uploadedPreview = true;
+        dv.uploading = dv.uploadNeedsSignIn = false;
+        dv.uploadError.clear();
+        dv.uploadedTitle = "Night Ferry";
+        dv.uploadedSynth = "Pathogen";
+        dv.uploadedCategory = "Pads";
+        dv.uploadedPageUrl = dv.uploadConfig.profileUrl = "https://sample.cloud";
+        dv.uploadConfig.uploadsToday = 7;
+        dv.uploadConfig.uploadsPerDay = 300;
+        DrawUpload(dv);
+        m_devUploadDone = true;
+        return;
+    }
     using A = CloudSession::Account;
     const ImGuiStyle& st = ImGui::GetStyle();
     ImGui::SetCursorPos(ImVec2(st.WindowPadding.x, ImGui::GetCursorPosY() + st.WindowPadding.y));
     ImGui::BeginChild("##upload", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
     ImGui::PushTextWrapPos(std::min(ImGui::GetContentRegionAvail().x, 620.0f * m_scale));
 
-    ImGui::PushFont(m_fontTitle);
-    ImGui::TextUnformatted(v.uploadDone ? "Uploaded to sample.cloud" : "Upload to your sample.cloud profile");
-    ImGui::PopFont();
+    // the done page is a centered card that says it all; the other states keep a page title
+    const bool donePage = v.uploadDone && v.uploadConfigLoaded && !v.uploading && !m_plugin.UploadPreparing() && m_plugin.Hosted();
     auto* hosted = m_plugin.Hosted();
-    if (hosted && !v.uploadDone) ImGui::TextDisabled("The current sound of %s (%s), with a preview Chameleon plays.", hosted->Desc().name.c_str(), FormatLabel(hosted->Desc().format));
-    ImGui::Spacing();
+    if (!donePage)
+    {
+        ImGui::PushFont(m_fontTitle);
+        ImGui::TextUnformatted("Upload to your sample.cloud profile");
+        ImGui::PopFont();
+        if (hosted) ImGui::TextDisabled("The current sound of %s (%s), with a preview Chameleon plays.", hosted->Desc().name.c_str(), FormatLabel(hosted->Desc().format));
+        ImGui::Spacing();
+    }
 
     // after a new sign-in, the form needs its config again
     if (v.account == A::SignedIn && !v.uploadConfigLoaded && !v.uploadConfigLoading && v.uploadConfigError.empty() && !v.uploadNeedsSignIn)
@@ -1710,87 +1734,153 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
 
 void EditorUi::DrawUploadDone(const CloudSession::View& v)
 {
+    // A centered card: check mark, title, what went up, where to see it; "Upload another" under it.
+    // Every line is measured first, so the whole block can sit in the middle of the page.
     const float s = m_scale;
     const ImGuiStyle& st = ImGui::GetStyle();
-    const float pad = 16.0f * s, iconR = 15.0f * s;
-    const float width = std::min(ImGui::GetContentRegionAvail().x, 620.0f * s);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float width = std::min(avail.x, 470.0f * s);
+    const float padX = 28.0f * s, padY = 26.0f * s, iconR = 22.0f * s;
+    const float inner = width - padX * 2;
     const uint32_t tone = v.uploadedPublic ? Th().ok : Th().accent;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const float textX = p0.x + pad + iconR * 2 + 14.0f * s;
+    ImGui::PushTextWrapPos(-1.0f); // lines are wrapped here, by hand, to be centered
 
-    // the content first, on top; the card behind it once its height is known
-    dl->ChannelsSplit(2);
-    dl->ChannelsSetCurrent(1);
-    ImGui::SetCursorScreenPos(ImVec2(textX, p0.y + pad));
-    ImGui::BeginGroup();
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (p0.x + width - pad - textX));
+    auto buttonW = [&](const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + st.FramePadding.x * 2; };
+    auto wrap = [&](const std::string& text) {
+        std::vector<std::string> lines;
+        std::string line, word;
+        auto flush = [&] {
+            if (word.empty()) return;
+            const std::string tryLine = line.empty() ? word : line + " " + word;
+            if (!line.empty() && ImGui::CalcTextSize(tryLine.c_str()).x > inner)
+            {
+                lines.push_back(line);
+                line = word;
+            }
+            else
+                line = tryLine;
+            word.clear();
+        };
+        for (char ch : text)
+            if (ch == ' ') flush();
+            else word += ch;
+        flush();
+        if (!line.empty()) lines.push_back(line);
+        return lines;
+    };
 
-    // the title, and whether others see it
+    // the pieces and their sizes
+    const char* caption = "Uploaded to sample.cloud";
     ImGui::PushFont(m_fontTitle);
-    const std::string title = v.uploadedTitle.empty() ? std::string("Uploaded") : v.uploadedTitle;
-    const char* pill = v.uploadedPublic ? "Public" : "Private";
-    const float pillW = ImGui::CalcTextSize(pill).x * 0.85f + 16.0f * s;
-    ImGui::TextUnformatted(Ellipsize(title, p0.x + width - pad - textX - pillW - 10.0f * s).c_str());
-    const ImVec2 t0 = ImGui::GetItemRectMin(), t1 = ImGui::GetItemRectMax();
+    const std::string title = Ellipsize(v.uploadedTitle.empty() ? std::string("Uploaded") : v.uploadedTitle, inner);
+    const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str());
     ImGui::PopFont();
-    {
-        const float fs = ImGui::GetFontSize() * 0.85f;
-        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, pill);
-        const ImVec2 a(t1.x + 10.0f * s, (t0.y + t1.y) * 0.5f - ts.y * 0.5f - 3.0f * s);
-        const ImVec2 b(a.x + ts.x + 16.0f * s, a.y + ts.y + 6.0f * s);
-        dl->AddRectFilled(a, b, Col(tone, 0.16f), (b.y - a.y) * 0.5f);
-        dl->AddRect(a, b, Col(tone, 0.45f), (b.y - a.y) * 0.5f);
-        dl->AddText(ImGui::GetFont(), fs, ImVec2(a.x + 8.0f * s, a.y + 3.0f * s), Col(v.uploadedPublic ? Th().ok : Th().accentText), pill);
-    }
-
-    // what went up
+    const char* pill = v.uploadedPublic ? "Public" : "Private";
+    const float pillFs = ImGui::GetFontSize() * 0.85f;
+    const ImVec2 pillText = ImGui::GetFont()->CalcTextSizeA(pillFs, FLT_MAX, 0.0f, pill);
+    const ImVec2 pillSize(pillText.x + 16.0f * s, pillText.y + 6.0f * s);
     std::string meta = v.uploadedSynth;
     if (!v.uploadedCategory.empty()) meta += (meta.empty() ? "" : "  \xC2\xB7  ") + v.uploadedCategory;
     meta += std::string(meta.empty() ? "" : "  \xC2\xB7  ") + (v.uploadedPreview ? "with a preview" : "no preview: it made no sound");
-    ImGui::TextDisabled("%s", meta.c_str());
-    ImGui::Dummy(ImVec2(0, 4.0f * s));
-    ImGui::TextWrapped("%s", v.uploadedPublic ? "Published: it is in the sample.cloud catalog and on your profile."
-                                              : "Only you see it. Publish it on sample.cloud when it is ready.");
-    ImGui::Dummy(ImVec2(0, 6.0f * s));
-    if (!v.uploadedPageUrl.empty())
-    {
-        if (AccentButton("Open on sample.cloud")) Later([url = v.uploadedPageUrl] { platform::OpenUrl(url.c_str()); });
-        ImGui::SameLine();
-    }
+    meta = Ellipsize(meta, inner - pillSize.x - 10.0f * s);
+    const float metaW = pillSize.x + 10.0f * s + ImGui::CalcTextSize(meta.c_str()).x;
+    const std::vector<std::string> message = wrap(v.uploadedPublic ? "Published: it is in the sample.cloud catalog and on your profile."
+                                                                   : "Only you see it. Publish it on sample.cloud when it is ready.");
+    const char* openLabel = "Open on sample.cloud";
+    const bool hasOpen = !v.uploadedPageUrl.empty();
     const std::string& listUrl = v.uploadedPublic ? v.uploadConfig.profileUrl : v.uploadConfig.accountUrl;
-    if (!listUrl.empty() && ImGui::Button(v.uploadedPublic ? "Your profile" : "Your presets"))
-        Later([url = listUrl] { platform::OpenUrl(url.c_str()); });
-    ImGui::PopTextWrapPos();
-    ImGui::EndGroup();
-    const ImVec2 p1(p0.x + width, ImGui::GetItemRectMax().y + pad);
+    const char* listLabel = v.uploadedPublic ? "Your profile" : "Your presets";
+    const bool hasList = !listUrl.empty();
+    const float gapBtn = 8.0f * s;
+    const float buttonsW = (hasOpen ? buttonW(openLabel) : 0) + (hasList ? buttonW(listLabel) : 0) + (hasOpen && hasList ? gapBtn : 0);
+    const float lineH = ImGui::GetTextLineHeight(), frameH = ImGui::GetFrameHeight();
+
+    const float cardH = padY + iconR * 2 + 14.0f * s + lineH + 2.0f * s + titleSize.y + 10.0f * s + std::max(pillSize.y, lineH) + 16.0f * s +
+                        lineH * message.size() + ((hasOpen || hasList) ? 20.0f * s + frameH : 0) + padY;
+    const float belowH = 18.0f * s + frameH;
+    const UploadConfig& cfg = v.uploadConfig;
+    const bool hasQuota = cfg.uploadsPerDay > 0;
+    const float totalH = cardH + belowH + (hasQuota ? 6.0f * s + lineH : 0);
+
+    // the block a little above the middle, never off the top
+    const float x0 = origin.x + std::max(0.0f, (avail.x - width) * 0.5f);
+    const float y0 = origin.y + std::max(0.0f, (avail.y - totalH) * 0.42f);
+    const float cx = x0 + width * 0.5f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // the card and its check mark
-    dl->ChannelsSetCurrent(0);
-    const float r = 8.0f * s;
+    const ImVec2 p0(x0, y0), p1(x0 + width, y0 + cardH);
+    const float r = 10.0f * s;
     dl->AddRectFilled(p0, p1, Col(Th().panel), r);
     dl->AddRectFilled(p0, p1, Col(tone, 0.06f), r);
     dl->AddRect(p0, p1, Col(tone, 0.30f), r);
-    const ImVec2 c(p0.x + pad + iconR, p0.y + pad + iconR);
-    dl->AddCircleFilled(c, iconR, Col(tone, 0.18f), 32);
-    dl->AddCircle(c, iconR, Col(tone, 0.55f), 32, 1.5f * s);
-    const ImVec2 check[3] = {ImVec2(c.x - iconR * 0.42f, c.y + iconR * 0.02f), ImVec2(c.x - iconR * 0.10f, c.y + iconR * 0.34f),
-                             ImVec2(c.x + iconR * 0.45f, c.y - iconR * 0.32f)};
-    dl->AddPolyline(check, 3, Col(tone), ImDrawFlags_None, 2.2f * s);
-    dl->ChannelsMerge();
+    float y = y0 + padY;
+    const ImVec2 c(cx, y + iconR);
+    dl->AddCircleFilled(c, iconR, Col(tone, 0.18f), 40);
+    dl->AddCircle(c, iconR, Col(tone, 0.55f), 40, 1.5f * s);
+    const ImVec2 check[3] = {ImVec2(c.x - iconR * 0.40f, c.y + iconR * 0.02f), ImVec2(c.x - iconR * 0.10f, c.y + iconR * 0.32f),
+                             ImVec2(c.x + iconR * 0.42f, c.y - iconR * 0.30f)};
+    dl->AddPolyline(check, 3, Col(tone), ImDrawFlags_None, 2.4f * s);
+    y += iconR * 2 + 14.0f * s;
 
-    ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
-    ImGui::Dummy(ImVec2(width, st.ItemSpacing.y + 6.0f * s));
+    // what happened, the title, whether others see it and what went up
+    ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(caption).x * 0.5f, y));
+    ImGui::TextDisabled("%s", caption);
+    y += lineH + 2.0f * s;
+    ImGui::PushFont(m_fontTitle);
+    ImGui::SetCursorScreenPos(ImVec2(cx - titleSize.x * 0.5f, y));
+    ImGui::TextUnformatted(title.c_str());
+    ImGui::PopFont();
+    y += titleSize.y + 10.0f * s;
+    {
+        const float rowH = std::max(pillSize.y, lineH);
+        const ImVec2 a(cx - metaW * 0.5f, y + (rowH - pillSize.y) * 0.5f);
+        const ImVec2 b(a.x + pillSize.x, a.y + pillSize.y);
+        dl->AddRectFilled(a, b, Col(tone, 0.16f), pillSize.y * 0.5f);
+        dl->AddRect(a, b, Col(tone, 0.45f), pillSize.y * 0.5f);
+        dl->AddText(ImGui::GetFont(), pillFs, ImVec2(a.x + 8.0f * s, a.y + 3.0f * s), Col(v.uploadedPublic ? Th().ok : Th().accentText), pill);
+        ImGui::SetCursorScreenPos(ImVec2(b.x + 10.0f * s, y + (rowH - lineH) * 0.5f));
+        ImGui::TextDisabled("%s", meta.c_str());
+        y += rowH + 16.0f * s;
+    }
+    for (const std::string& line : message)
+    {
+        ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(line.c_str()).x * 0.5f, y));
+        ImGui::TextUnformatted(line.c_str());
+        y += lineH;
+    }
+
+    // where to see it
+    if (hasOpen || hasList)
+    {
+        y += 20.0f * s;
+        ImGui::SetCursorScreenPos(ImVec2(cx - buttonsW * 0.5f, y));
+        if (hasOpen)
+        {
+            if (AccentButton(openLabel)) Later([url = v.uploadedPageUrl] { platform::OpenUrl(url.c_str()); });
+            if (hasList) ImGui::SameLine(0, gapBtn);
+        }
+        if (hasList && ImGui::Button(listLabel)) Later([url = listUrl] { platform::OpenUrl(url.c_str()); });
+    }
 
     // the next one, and how many are left today
-    if (ImGui::Button("Upload another")) OpenUpload();
-    const UploadConfig& cfg = v.uploadConfig;
-    if (cfg.uploadsPerDay > 0)
+    y = p1.y + 18.0f * s;
+    const char* againLabel = "Upload another";
+    ImGui::SetCursorScreenPos(ImVec2(cx - buttonW(againLabel) * 0.5f, y));
+    if (ImGui::Button(againLabel)) OpenUpload();
+    if (hasQuota)
     {
-        ImGui::SameLine(0, 12.0f * s);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%lld of %lld uploads today", static_cast<long long>(cfg.uploadsToday), static_cast<long long>(cfg.uploadsPerDay));
+        char quota[96];
+        std::snprintf(quota, sizeof quota, "%lld of %lld uploads today", static_cast<long long>(cfg.uploadsToday),
+                      static_cast<long long>(cfg.uploadsPerDay));
+        y += frameH + 6.0f * s;
+        ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(quota).x * 0.5f, y));
+        ImGui::TextDisabled("%s", quota);
     }
+    ImGui::PopTextWrapPos();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, y0 + totalH));
+    ImGui::Dummy(ImVec2(0, 0));
 }
 
 void EditorUi::DrawUploadForm(const CloudSession::View& v)
