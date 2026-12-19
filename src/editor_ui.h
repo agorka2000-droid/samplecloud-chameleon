@@ -89,6 +89,7 @@ private:
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
     void DrawUploadDone(const CloudSession::View& v);
+    void DrawUploadProgress(const CloudSession::View& v, bool preparing);
     void OpenUpload(bool fresh = false); ///< fresh: a new form even if one is open for this sound
     /// Opens the Upload page with what an assistant filled in over MCP (ChameleonPlugin::FillUploadForm).
     void ApplyUploadFill(const UploadFormFill& fill);
@@ -147,6 +148,7 @@ private:
     float m_devMeter = -1.0f;   ///< SCC_EDITOR_METER: a fixed linear peak for screenshots
     int m_devSelect = -1;       ///< SCC_EDITOR_SELECT: this result shows as the loaded preset
     bool m_devUploadDone = false; ///< SCC_EDITOR_UPLOAD_DONE: the Upload page shows a made-up finished upload
+    std::string m_devUploadStage; ///< SCC_EDITOR_UPLOAD_STAGE: ... or a made-up upload at this stage
     const void* m_appliedTheme = nullptr;
 
     Page m_page = Page::Browser;

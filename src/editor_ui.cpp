@@ -247,6 +247,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
     if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
     if (std::getenv("SCC_EDITOR_UPLOAD_DONE")) m_devUploadDone = true; // screenshots of the done page without an upload
+    if (const char* stage = std::getenv("SCC_EDITOR_UPLOAD_STAGE")) m_devUploadStage = stage, m_devUploadDone = true;
     if (const char* q = std::getenv("SCC_EDITOR_QUERY")) snprintf(m_query, sizeof m_query, "%s", q), m_queryDirty = true;
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
     m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
@@ -1672,6 +1673,13 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
         dv.uploadedPageUrl = dv.uploadConfig.profileUrl = "https://sample.cloud";
         dv.uploadConfig.uploadsToday = 7;
         dv.uploadConfig.uploadsPerDay = 300;
+        if (!m_devUploadStage.empty())
+        {
+            dv.uploadDone = false;
+            dv.uploading = true;
+            dv.uploadStage = m_devUploadStage;
+            std::snprintf(m_upload.title, sizeof m_upload.title, "Night Ferry");
+        }
         DrawUpload(dv);
         m_devUploadDone = true;
         return;
@@ -1682,10 +1690,10 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
     ImGui::BeginChild("##upload", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
     ImGui::PushTextWrapPos(std::min(ImGui::GetContentRegionAvail().x, 620.0f * m_scale));
 
-    // the done page is a centered card that says it all; the other states keep a page title
-    const bool donePage = v.uploadDone && v.uploadConfigLoaded && !v.uploading && !m_plugin.UploadPreparing() && m_plugin.Hosted();
+    // the progress and done pages are centered cards that say it all; the other states keep a page title
+    const bool cardPage = v.uploadConfigLoaded && m_plugin.Hosted() && (v.uploadDone || v.uploading || m_plugin.UploadPreparing());
     auto* hosted = m_plugin.Hosted();
-    if (!donePage)
+    if (!cardPage)
     {
         ImGui::PushFont(m_fontTitle);
         ImGui::TextUnformatted("Upload to your sample.cloud profile");
@@ -1718,12 +1726,9 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
     else if (v.uploadConfigLoaded)
     {
         if (m_plugin.UploadPreparing())
-        {
-            ImGui::TextUnformatted("Rendering the preview...");
-            if (ImGui::Button("Cancel##preview")) m_plugin.CancelUpload();
-        }
+            DrawUploadProgress(v, true);
         else if (v.uploading)
-            ImGui::TextUnformatted(v.uploadStage.c_str());
+            DrawUploadProgress(v, false);
         else if (v.uploadDone)
             DrawUploadDone(v);
         else
@@ -1888,6 +1893,110 @@ void EditorUi::DrawUploadDone(const CloudSession::View& v)
         y += frameH + 6.0f * s;
         ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(quota).x * 0.5f, y));
         ImGui::TextDisabled("%s", quota);
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, y0 + totalH));
+    ImGui::Dummy(ImVec2(0, 0));
+}
+
+void EditorUi::DrawUploadProgress(const CloudSession::View& v, bool preparing)
+{
+    // A centered card while the preview renders and the upload runs: a spinner, the sound's title,
+    // what is happening now and the four steps with the current one lit.
+    const float s = m_scale;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float width = std::min(avail.x, 470.0f * s);
+    const float padX = 28.0f * s, padY = 26.0f * s, spinR = 20.0f * s;
+    const uint32_t tone = Th().accent;
+    ImGui::PushTextWrapPos(-1.0f);
+
+    static const char* const kSteps[] = {"Preview", "Upload", "Check", "Publish"};
+    int step = 0;
+    if (!preparing)
+    {
+        const std::string& sg = v.uploadStage;
+        step = sg.rfind("Checking", 0) == 0 ? 2 : sg.rfind("sample.cloud is making", 0) == 0 ? 3 : 1;
+    }
+    const std::string stage = preparing ? std::string("Rendering the preview...") : (v.uploadStage.empty() ? std::string("Uploading...") : v.uploadStage);
+    const char* caption = "Uploading to sample.cloud";
+    ImGui::PushFont(m_fontTitle);
+    const std::string title = Ellipsize(m_upload.title[0] ? std::string(m_upload.title) : std::string("Your sound"), width - padX * 2);
+    const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str());
+    ImGui::PopFont();
+    const float lineH = ImGui::GetTextLineHeight(), frameH = ImGui::GetFrameHeight();
+    const float smallFs = ImGui::GetFontSize() * 0.85f;
+    const float trackH = 10.0f * s + 8.0f * s + smallFs;
+    const float cardH = padY + spinR * 2 + 16.0f * s + lineH + 2.0f * s + titleSize.y + 12.0f * s + lineH + 22.0f * s + trackH + padY;
+    const char* cancelLabel = "Cancel##preview";
+    const float totalH = cardH + (preparing ? 18.0f * s + frameH : 0);
+
+    const float x0 = origin.x + std::max(0.0f, (avail.x - width) * 0.5f);
+    const float y0 = origin.y + std::max(0.0f, (avail.y - totalH) * 0.42f);
+    const float cx = x0 + width * 0.5f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    const ImVec2 p0(x0, y0), p1(x0 + width, y0 + cardH);
+    const float r = 10.0f * s;
+    dl->AddRectFilled(p0, p1, Col(Th().panel), r);
+    dl->AddRectFilled(p0, p1, Col(tone, 0.05f), r);
+    dl->AddRect(p0, p1, Col(tone, 0.25f), r);
+
+    // the spinner: a faint ring and a turning arc
+    float y = y0 + padY;
+    const ImVec2 c(cx, y + spinR);
+    dl->AddCircle(c, spinR, Col(tone, 0.18f), 48, 3.0f * s);
+    const float a0 = float(ImGui::GetTime()) * 4.2f;
+    dl->PathArcTo(c, spinR, a0, a0 + 1.9f, 32);
+    dl->PathStroke(Col(tone), ImDrawFlags_None, 3.0f * s);
+    y += spinR * 2 + 16.0f * s;
+
+    ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(caption).x * 0.5f, y));
+    ImGui::TextDisabled("%s", caption);
+    y += lineH + 2.0f * s;
+    ImGui::PushFont(m_fontTitle);
+    ImGui::SetCursorScreenPos(ImVec2(cx - titleSize.x * 0.5f, y));
+    ImGui::TextUnformatted(title.c_str());
+    ImGui::PopFont();
+    y += titleSize.y + 12.0f * s;
+    ImGui::SetCursorScreenPos(ImVec2(cx - ImGui::CalcTextSize(stage.c_str()).x * 0.5f, y));
+    ImGui::TextUnformatted(stage.c_str());
+    y += lineH + 22.0f * s;
+
+    // the steps: dots on a line, the done ones filled, the current one ringed, names under them
+    {
+        const int n = 4;
+        const float trackW = std::min(width - padX * 2, 340.0f * s);
+        const float tx0 = cx - trackW * 0.5f, gap = trackW / (n - 1), dotR = 5.0f * s;
+        const float dy = y + dotR;
+        for (int i = 0; i + 1 < n; ++i)
+            dl->AddLine(ImVec2(tx0 + gap * i + dotR + 3.0f * s, dy), ImVec2(tx0 + gap * (i + 1) - dotR - 3.0f * s, dy),
+                        Col(tone, i < step ? 0.65f : 0.18f), 2.0f * s);
+        for (int i = 0; i < n; ++i)
+        {
+            const ImVec2 d(tx0 + gap * i, dy);
+            if (i < step)
+                dl->AddCircleFilled(d, dotR, Col(tone), 20);
+            else if (i == step)
+            {
+                const float pulse = 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 4.0f);
+                dl->AddCircleFilled(d, dotR + 3.0f * s, Col(tone, 0.12f + 0.12f * pulse), 20);
+                dl->AddCircleFilled(d, dotR, Col(tone), 20);
+            }
+            else
+                dl->AddCircle(d, dotR, Col(tone, 0.35f), 20, 1.5f * s);
+            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(smallFs, FLT_MAX, 0.0f, kSteps[i]);
+            dl->AddText(ImGui::GetFont(), smallFs, ImVec2(d.x - ts.x * 0.5f, dy + dotR + 8.0f * s),
+                        i == step ? Col(Th().text) : ImGui::GetColorU32(ImGuiCol_TextDisabled), kSteps[i]);
+        }
+    }
+
+    if (preparing)
+    {
+        const float cw = ImGui::CalcTextSize(cancelLabel, nullptr, true).x + st.FramePadding.x * 2;
+        ImGui::SetCursorScreenPos(ImVec2(cx - cw * 0.5f, p1.y + 18.0f * s));
+        if (ImGui::Button(cancelLabel)) m_plugin.CancelUpload();
     }
     ImGui::PopTextWrapPos();
     ImGui::SetCursorScreenPos(ImVec2(origin.x, y0 + totalH));
