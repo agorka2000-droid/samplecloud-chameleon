@@ -460,6 +460,27 @@ json McpHub::GetStatus()
             i["synth"] = nullptr;
         if (!p.m_preset.title.empty()) i["preset"] = p.m_preset.title;
         if (p.m_active) i["daw_sample_rate"] = p.m_sampleRate;
+        if (p.m_hosted)
+        {
+            // the Upload page as the window has it, so nobody needs to look at the window
+            i["upload"] = UploadStatus(*e);
+            const UploadDraft d = p.GetUploadDraft();
+            if (!d.Empty())
+            {
+                std::vector<std::string> tags;
+                for (size_t a = 0; a <= d.tags.size();)
+                {
+                    const size_t b = std::min(d.tags.find(',', a), d.tags.size());
+                    tags.push_back(d.tags.substr(a, b - a));
+                    a = b + 1;
+                }
+                json form = {{"title", d.title},     {"category", d.category}, {"tags", CleanTags(tags, 100)}, {"description", d.description},
+                             {"license", d.license}, {"public", d.makePublic}};
+                if (!d.author.empty()) form["author"] = d.author;
+                form["for_current_sound"] = d.openedFor == e->plugin->UploadKey(e->plugin->CurrentUploadDefaults());
+                i["upload_form"] = form;
+            }
+        }
         json snaps = json::array();
         for (auto& [name, bytes] : e->snapshots) snaps.push_back(name);
         i["snapshots"] = snaps;
@@ -2626,8 +2647,9 @@ void McpHub::FillUploadForm(Entry& e, const json& args, Reply reply)
                     {"license", c.licenses[lic].title.empty() ? c.licenses[lic].slug : c.licenses[lic].title},
                     {"public", *fill.makePublic},
                     {"editor_open", p.m_editor != nullptr}};
-        out["next"] = p.m_editor ? "Chameleon's window shows the Upload page with these fields: the user checks them, confirms the rights and clicks Upload"
-                                 : "the Upload page shows these fields when the user opens Chameleon's window; they confirm the rights and click Upload";
+        out["next"] = std::string(p.m_editor ? "Chameleon's window shows the Upload page with these fields" : "the Upload page shows these fields when the user opens Chameleon's window") +
+                       "; get_status reads them back. The user uploads them there, or upload_preset with the same fields once they "
+                       "confirmed the rights in the chat";
         if (cat < 0) out["missing"] = "a category: the user picks one, or call again with category";
         if (c.authorName.empty() && f.author.empty()) out["author"] = "the user fills in their credit name in the form";
         reply(Ok(out));
@@ -2998,7 +3020,12 @@ const char* McpHub::Instructions()
            "and tags of one (load_cloud_preset and render let you hear it first). upload_preset uploads the current sound when "
            "the user asks for it: public unless they want it private, and only once they confirmed it is theirs to share. "
            "fill_upload_form writes the same fields into Chameleon's Upload page instead, for the user to check and upload: "
-           "tags go in their own field there, not as hashtags in the description.";
+           "tags go in their own field there, not as hashtags in the description. get_status shows that form as it stands "
+           "(upload_form, with what the user typed there) and how the last upload went (upload).\n"
+           "Everything Chameleon's window does is in these tools: never ask the user for control of the window, and do not look "
+           "at it to check your work - read it back with get_status, describe_patch or render. The user's word in the chat is "
+           "enough for upload_preset's rights. Only signing in to sample.cloud and accepting a preset's terms need the user in "
+           "the window: the errors say when.";
 }
 
 json McpHub::Tools()
@@ -3018,7 +3045,8 @@ json McpHub::Tools()
     json tools = json::array();
     tools.push_back(tool("get_status", "Chameleon status",
                          "The open Chameleon instances: which synth each hosts (name, vendor, CLAP or VST3), the preset applied, parameter "
-                         "count, snapshots, which instance is the default. Call this first.",
+                         "count, snapshots, which instance is the default; the Upload page's form as it stands (upload_form) and how the last "
+                         "upload went (upload). Call this first.",
                          "{}", json::array(), true));
     tools.push_back(tool("list_synths", "Installed synths", "Synths (instruments) installed on this computer that Chameleon can host, with their formats.",
                          R"J({"query": {"type": "string", "description": "words that must be in the name or vendor"}})J", json::array(), true));
@@ -3088,7 +3116,7 @@ json McpHub::Tools()
                          "does: saves it as a preset file, renders a preview with the category's phrase (and the other renders "
                          "sample.cloud asks for) and uploads them; sample.cloud then checks the file. Public by default: it goes to "
                          "the catalog and the user's profile at once (public: false keeps it private until they publish it). Upload "
-                         "only when the user asked for it, and set rights only after they confirmed they made this preset or may share "
+                         "only when the user asked for it, and set rights only after they confirmed in the chat that they made this preset or may share "
                          "it under the license. title, description and category default to what the synth says about the patch "
                          "(list_my_cloud_presets gives the categories); name it with set_preset_name first if it has no name. The "
                          "reply has the preset's id and page; it waits up to about 100 s, and status: true tells how the last upload "
