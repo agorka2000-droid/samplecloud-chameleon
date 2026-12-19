@@ -1566,7 +1566,7 @@ void EditorUi::DrawTerms(const CloudSession::View& v)
 // Upload
 // =====================================================================================
 
-void EditorUi::OpenUpload()
+void EditorUi::OpenUpload(bool fresh)
 {
     m_page = Page::Upload;
     Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
@@ -1578,8 +1578,19 @@ void EditorUi::OpenUpload()
     });
     if (busy || m_plugin.UploadPreparing()) return; // show how it goes
     if (done) cloud.ClearUpload();
-    // A fresh form for the current sound; the choices of the last upload stay.
+    // Back on the page for the same sound, the form stays as it was typed or filled in (an assistant's
+    // fill_upload_form included); after an upload, or for another sound, it starts again.
     const auto d = m_plugin.CurrentUploadDefaults();
+    std::string key;
+    if (auto* hosted = m_plugin.Hosted()) key = hosted->Desc().id + '\n' + d.title + '\n' + d.description;
+    if (!fresh && !done && !key.empty() && key == m_upload.openedFor)
+    {
+        m_upload.error.clear();
+        cloud.LoadUploadConfig();
+        return;
+    }
+    m_upload.openedFor = key;
+    // A fresh form for the current sound; the choices of the last upload stay.
     m_upload.titleFromSynth = d.titleFromSynth;
     std::snprintf(m_upload.title, sizeof m_upload.title, "%s", d.title.c_str());
     std::snprintf(m_upload.description, sizeof m_upload.description, "%s", d.description.c_str());
@@ -1595,7 +1606,7 @@ void EditorUi::OpenUpload()
 
 void EditorUi::ApplyUploadFill(const UploadFormFill& fill)
 {
-    OpenUpload(); // a fresh form for the current sound, then what the assistant gave over it
+    OpenUpload(true); // a fresh form for the current sound, then what the assistant gave over it
     if (fill.title) std::snprintf(m_upload.title, sizeof m_upload.title, "%s", fill.title->c_str());
     if (fill.description) std::snprintf(m_upload.description, sizeof m_upload.description, "%s", fill.description->c_str());
     if (fill.tags)

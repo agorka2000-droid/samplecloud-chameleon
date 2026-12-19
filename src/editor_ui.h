@@ -89,7 +89,7 @@ private:
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
     void DrawUploadDone(const CloudSession::View& v);
-    void OpenUpload();
+    void OpenUpload(bool fresh = false); ///< fresh: a new form even if one is open for this sound
     /// Opens the Upload page with what an assistant filled in over MCP (ChameleonPlugin::FillUploadForm).
     void ApplyUploadFill(const UploadFormFill& fill);
     void SubmitUpload(const CloudSession::View& v);
@@ -194,6 +194,7 @@ private:
         bool rights = false;
         bool authorFilled = false; ///< author[] got the suggestion from the config
         std::string error;
+        std::string openedFor; ///< the synth and patch the form was opened for: back on the page, the form stays
         // what the synth's own state says about the patch (patch_info.h), read when the form opens
         bool titleFromSynth = false;  ///< title[] is the patch name the synth reports
         std::string patchAuthor;      ///< the patch's author as the synth has it
