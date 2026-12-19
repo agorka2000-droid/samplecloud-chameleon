@@ -245,6 +245,43 @@ else()
     endforeach()
 endif()
 
+# A local Windows build replaces the installed plugins and app, so hosts load what was just built.
+# CI sets CI and builds without it.
+if(WIN32 AND NOT DEFINED ENV{CI})
+    set(scc_install_default ON)
+else()
+    set(scc_install_default OFF)
+endif()
+option(SCC_INSTALL_AFTER_BUILD "After each Release build, copy the plugins to Common Files and the app over its installed copy" ${scc_install_default})
+if(SCC_INSTALL_AFTER_BUILD AND WIN32)
+    set(scc_common "$ENV{CommonProgramW6432}")
+    if(NOT scc_common)
+        set(scc_common "C:/Program Files/Common Files")
+    endif()
+    file(TO_CMAKE_PATH "${scc_common}" scc_common)
+    set(scc_programs "$ENV{ProgramW6432}")
+    if(NOT scc_programs)
+        set(scc_programs "C:/Program Files")
+    endif()
+    file(TO_CMAKE_PATH "${scc_programs}" scc_programs)
+    set(scc_install_script ${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallLocal.cmake)
+    add_custom_command(TARGET SampleCloudChameleon_clap POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DCONFIG=$<CONFIG> "-DDEST=${scc_common}/CLAP"
+            "-DFILES=$<TARGET_FILE:SampleCloudChameleon_clap>" -P ${scc_install_script}
+        VERBATIM)
+    add_custom_command(TARGET SampleCloudChameleon_vst3 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DCONFIG=$<CONFIG> "-DDEST=${scc_common}/VST3/${SCC_NAME}.vst3/Contents/x86_64-win"
+            "-DFILES=$<TARGET_FILE:SampleCloudChameleon_vst3>;$<TARGET_PDB_FILE:SampleCloudChameleon_vst3>" -P ${scc_install_script}
+        VERBATIM)
+    # The app only where the installer put it: a build does not install the app on a machine without it.
+    if(EXISTS "${scc_programs}/${SCC_NAME}/${SCC_NAME}.exe")
+        add_custom_command(TARGET SampleCloudChameleon_standalone POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -DCONFIG=$<CONFIG> "-DDEST=${scc_programs}/${SCC_NAME}"
+                "-DFILES=$<TARGET_FILE:SampleCloudChameleon_standalone>;$<TARGET_FILE_DIR:SampleCloudChameleon_standalone>/scc-scan.exe" -P ${scc_install_script}
+            VERBATIM)
+    endif()
+endif()
+
 # --- test host ---
 option(SCC_BUILD_TESTS "Build scc-test-host and register the ctests" ON)
 if(SCC_BUILD_TESTS)
