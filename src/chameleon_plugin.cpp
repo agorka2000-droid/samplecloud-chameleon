@@ -949,6 +949,29 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
     return true;
 }
 
+ChameleonPlugin::UploadDefaults ChameleonPlugin::CurrentUploadDefaults()
+{
+    // The synth's own state knows the patch picked in its editor; the preset Chameleon applied comes next.
+    PatchInfo patch;
+    if (m_hosted)
+    {
+        std::vector<uint8_t> state;
+        if (m_hosted->SaveState(state)) patch = ReadPatchInfo(state);
+    }
+    // a name given in Chameleon (set_preset_name) wins over the synth's
+    if (PresetRenamed()) patch.name.clear();
+    UploadDefaults d;
+    d.titleFromSynth = !patch.name.empty();
+    d.title = d.titleFromSynth ? patch.name : m_preset.title;
+    d.description = patch.comment;
+    d.patchAuthor = patch.author;
+    // The synth's category can be a word of its own (Surge XT says "Drag & Drop" for a dropped file);
+    // the folder of the preset file often names one too ("Leads/Acidofil.fxp").
+    if (!patch.category.empty()) d.categoryHints.push_back(patch.category);
+    if (!m_preset.path.empty()) d.categoryHints.push_back(std::filesystem::u8path(m_preset.path).parent_path().filename().u8string());
+    return d;
+}
+
 bool ChameleonPlugin::UploadPreparing() const { return m_previewJob && m_previewJob->Running(); }
 
 void ChameleonPlugin::CancelUpload()

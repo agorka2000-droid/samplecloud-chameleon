@@ -143,6 +143,11 @@ private:
     void SearchCloudPresets(Entry& e, const nlohmann::json& args, Reply reply);
     void ListMyCloudPresets(Entry& e, const nlohmann::json& args, Reply reply);
     void SetCloudPresetTags(Entry& e, const nlohmann::json& args, Reply reply);
+    /// Uploads the hosted synth's current sound as the Upload page does (ChameleonPlugin::StartUpload),
+    /// replying when sample.cloud has it, or with how far it got after ~100 s; status: true only reports.
+    void UploadPreset(Entry& e, const nlohmann::json& args, Reply reply);
+    /// Where the instance's last upload stands: none, rendering, uploading, done or failed.
+    nlohmann::json UploadStatus(Entry& e);
     void LoadCloudPreset(Entry& e, const nlohmann::json& args, Reply reply);
     /// Runs then() once the instance has the list of sample.cloud's synths (loading it if needed).
     void WithProducts(Entry& e, Reply reply, std::function<void(Entry& e, Reply reply)> then);

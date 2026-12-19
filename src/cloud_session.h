@@ -134,6 +134,14 @@ struct PresetUpload
 /// knows ("category" = the category's), each name once. Without "renders" in the config: the preview.
 std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot);
 
+/// The category a hint names, the first hint that names one winning: the synth's own category or the
+/// preset file's folder, matched loosely ("Bass" / "Basses", "Lead" / "Leads"). Its index, or -1.
+int CategoryFromHints(const UploadConfig& config, const std::vector<std::string>& hints);
+
+/// Tags as an upload sends them: trimmed, lower case, at most 40 characters, no repeats, at most
+/// maxTags (none when maxTags <= 0).
+std::vector<std::string> CleanTags(const std::vector<std::string>& tags, int64_t maxTags);
+
 /// The body of POST /v1/me/presets/uploads.
 nlohmann::json UploadRequestBody(const PresetUpload& u);
 

@@ -189,12 +189,31 @@ void TestPhraseBook()
     CHECK(PhrasesAge() >= 0 && CurrentPhrases().phrases.count("pluck") == 1);
 }
 
+void TestFormHelpers()
+{
+    // the synth's word or the preset's folder against sample.cloud's categories
+    const UploadConfig c = ParseUploadConfig({{"categories", json::array({{{"name", "Bass"}}, {{"name", "Leads"}}, {{"name", "Pads"}}, {{"name", "Arps & Sequences"}}})}});
+    CHECK(CategoryFromHints(c, {"Lead"}) == 1);
+    CHECK(CategoryFromHints(c, {"basses "}) == 0);
+    CHECK(CategoryFromHints(c, {"PADS"}) == 2);
+    CHECK(CategoryFromHints(c, {"arps & sequences"}) == 3);
+    CHECK(CategoryFromHints(c, {"Drag & Drop", "Leads"}) == 1); // the first hint that names one
+    CHECK(CategoryFromHints(c, {"Drag & Drop", ""}) == -1);
+    CHECK(CategoryFromHints(c, {}) == -1);
+
+    // trimmed, lower case, no repeats, nothing over 40 characters, at most the limit
+    const auto t = CleanTags({" Warm ", "warm", "", "  ", "Lo-Fi", std::string(41, 'a'), "evolving", "dark"}, 3);
+    CHECK(t.size() == 3 && t[0] == "warm" && t[1] == "lo-fi" && t[2] == "evolving");
+    CHECK(CleanTags({"a", "b"}, 0).empty());
+}
+
 int main()
 {
     TestNotePhrase();
     TestConfig();
     TestBodyAndFiles();
     TestPhraseBook();
+    TestFormHelpers();
     if (g_failures) std::fprintf(stderr, "%d check(s) failed\n", g_failures);
     else std::printf("upload: all checks passed\n");
     return g_failures ? 1 : 0;

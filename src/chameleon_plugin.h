@@ -105,6 +105,16 @@ public:
     /// form to CloudSession::UploadPreset. False and error when the preset cannot be saved or the
     /// preview cannot start. previewBytes: the most a render may have (0: no limit).
     bool StartUpload(PresetUpload form, const std::vector<UploadRender>& renders, int64_t previewBytes, std::string& error);
+    /// What the upload form starts with for the current sound.
+    struct UploadDefaults
+    {
+        std::string title;       ///< the synth's patch name, or the preset's title when the synth has none or set_preset_name renamed it
+        bool titleFromSynth = false;
+        std::string description; ///< the patch's comment
+        std::string patchAuthor; ///< who the synth names as the patch's author
+        std::vector<std::string> categoryHints; ///< the synth's own category, the preset file's folder (CategoryFromHints)
+    };
+    UploadDefaults CurrentUploadDefaults();
     /// The preview is being rendered (before CloudSession takes over).
     bool UploadPreparing() const;
     /// Why the last StartUpload stopped before CloudSession took it (empty: it did not).

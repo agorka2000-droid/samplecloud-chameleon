@@ -396,6 +396,7 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "load_cloud_preset") return LoadCloudPreset(*e, args, reply);
         if (name == "list_my_cloud_presets") return ListMyCloudPresets(*e, args, reply);
         if (name == "set_cloud_preset_tags") return SetCloudPresetTags(*e, args, reply);
+        if (name == "upload_preset") return UploadPreset(*e, args, reply);
         if (!e->plugin->m_hosted) return reply(mcp::ToolError("no synth is loaded in instance " + std::to_string(e->id) + ": load_synth first"));
         if (name == "list_parameters") return reply(Ok(ListParameters(*e, args)));
         if (name == "set_parameters") return SetParameters(*e, args, reply);
@@ -2376,6 +2377,158 @@ void McpHub::SetCloudPresetTags(Entry& e, const json& args, Reply reply)
     });
 }
 
+json McpHub::UploadStatus(Entry& e)
+{
+    ChameleonPlugin& p = *e.plugin;
+    if (p.UploadPreparing() || p.m_pendingUpload) return {{"status", "rendering"}, {"stage", "Chameleon is rendering the preview"}};
+    json out = {{"status", "none"}};
+    p.Cloud().Read([&](const CloudSession::View& v) {
+        if (v.uploading) out = {{"status", "uploading"}, {"stage", v.uploadStage}};
+        else if (v.uploadDone)
+            out = {{"status", "done"},       {"id", v.uploadedAssetId},       {"page", v.uploadedPageUrl},
+                   {"title", v.uploadedTitle}, {"synth", v.uploadedSynth},    {"category", v.uploadedCategory},
+                   {"public", v.uploadedPublic}, {"with_preview", v.uploadedPreview}};
+        else if (!v.uploadError.empty()) out = {{"status", "failed"}, {"error", v.uploadError}};
+    });
+    if (out["status"] == "none" && !p.m_uploadPrepareError.empty()) out = {{"status", "failed"}, {"error", p.m_uploadPrepareError}};
+    return out;
+}
+
+void McpHub::UploadPreset(Entry& e, const json& args, Reply reply)
+{
+    if (ArgFlag(args, "status")) return reply(Ok(UploadStatus(e)));
+    ChameleonPlugin& p = *e.plugin;
+    if (!p.m_hosted) throw std::runtime_error("no synth is loaded in instance " + std::to_string(e.id) + ": load_synth first");
+    if (!ArgFlag(args, "rights"))
+        throw std::runtime_error("set rights: true, and only once the user confirmed they made this preset or may share it under the license");
+    CloudSession& cloud = p.Cloud();
+    (void)SignedInClient(cloud); // throws when signed out
+    bool busy = false;
+    cloud.Read([&](const CloudSession::View& v) { busy = v.uploading; });
+    if (busy || p.UploadPreparing() || p.m_pendingUpload)
+        throw std::runtime_error("an upload is running already: upload_preset with status: true tells how it goes");
+    // checked now, so a wrong argument fails before anything is sent
+    (void)StringList(args, "tags");
+    for (const char* key : {"title", "description", "category", "license", "author"}) (void)ArgString(args, key);
+    if (args.contains("public") && !args["public"].is_null() && !args["public"].is_boolean()) throw std::runtime_error("\"public\" must be true or false");
+
+    cloud.LoadUploadConfig(); // fresh: the limits count today's uploads
+    const uint32_t id = e.id;
+    auto started = std::make_shared<bool>(false);
+    auto credited = std::make_shared<json>();
+    Op op;
+    op.instance = id;
+    op.deadline = Clock::now() + std::chrono::seconds(105); // the MCP call itself gives up at 120 s
+    op.reply = reply;
+    op.step = [this, id, args, reply, started, credited](bool timedOut) {
+        Entry* e = ById(id);
+        if (!e)
+        {
+            reply(mcp::ToolError("the Chameleon instance was closed"));
+            return true;
+        }
+        ChameleonPlugin& p = *e->plugin;
+        CloudSession& cloud = p.Cloud();
+        if (!*started)
+        {
+            bool loading = false, loaded = false, needsSignIn = false;
+            std::string error;
+            UploadConfig c;
+            cloud.Read([&](const CloudSession::View& v) {
+                loading = v.uploadConfigLoading;
+                loaded = v.uploadConfigLoaded;
+                needsSignIn = v.uploadNeedsSignIn;
+                error = v.uploadConfigError;
+                if (!loading && loaded) c = v.uploadConfig;
+            });
+            if (needsSignIn)
+                throw std::runtime_error("the user's sign-in cannot upload presets: ask them to open Upload in Chameleon's window and click "
+                                         "\"Sign in again\"");
+            if (loading && !timedOut) return false;
+            if (loading || !loaded) throw std::runtime_error("could not get the upload form from sample.cloud: " + (error.empty() ? std::string("no answer") : error));
+            if (!c.emailVerified)
+                throw std::runtime_error("the user has not confirmed their email address on sample.cloud, and uploads need it: ask them to "
+                                         "confirm it on their account page (" + c.accountUrl + ")");
+            if (c.categories.empty() || c.licenses.empty()) throw std::runtime_error("sample.cloud sent no categories or licenses for uploads");
+
+            const auto d = p.CurrentUploadDefaults();
+            auto trimmed = [](std::string s) {
+                const size_t a = s.find_first_not_of(' ');
+                return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(' ') - a + 1);
+            };
+            auto names = [](const auto& list, auto field) {
+                std::string out;
+                for (const auto& x : list) out += (out.empty() ? "" : ", ") + x.*field;
+                return out;
+            };
+            PresetUpload u;
+            u.title = args.contains("title") && !args["title"].is_null() ? trimmed(ArgString(args, "title")) : trimmed(d.title);
+            if (u.title.empty()) throw std::runtime_error("give title: the synth names no patch");
+            if (int64_t(u.title.size()) > c.titleChars) throw std::runtime_error("title is longer than " + std::to_string(c.titleChars) + " characters");
+            u.description = args.contains("description") && !args["description"].is_null() ? ArgString(args, "description") : d.description;
+            if (int64_t(u.description.size()) > c.descriptionChars)
+                throw std::runtime_error("description is longer than " + std::to_string(c.descriptionChars) + " characters");
+
+            const std::string category = trimmed(ArgString(args, "category"));
+            const int cat = CategoryFromHints(c, category.empty() ? d.categoryHints : std::vector<std::string>{category});
+            if (cat < 0)
+                throw std::runtime_error((category.empty() ? std::string("give category") : "\"" + category + "\" is not a category") + ": one of " +
+                                         names(c.categories, &UploadConfig::Category::name));
+            u.category = c.categories[size_t(cat)].name;
+
+            const std::string license = Lower(trimmed(ArgString(args, "license")));
+            size_t lic = 0;
+            if (!license.empty())
+            {
+                lic = c.licenses.size();
+                for (size_t i = 0; i < c.licenses.size(); ++i)
+                    if (Lower(c.licenses[i].slug) == license || Lower(c.licenses[i].title) == license) lic = i;
+                if (lic == c.licenses.size())
+                    throw std::runtime_error("\"" + license + "\" is not a license: one of " + names(c.licenses, &UploadConfig::License::slug));
+            }
+            u.license = c.licenses[lic].slug;
+            u.makePublic = !args.contains("public") || args["public"].is_null() || args["public"].get<bool>();
+            u.tags = CleanTags(StringList(args, "tags"), c.maxTags);
+
+            std::string author = c.authorName;
+            if (author.empty())
+            {
+                author = trimmed(ArgString(args, "author"));
+                if (author.empty())
+                    throw std::runtime_error("the user has no author name on sample.cloud yet: ask them which name the preset should credit "
+                                             "(it is saved to their account) and give it as author");
+                u.setAuthorName = author;
+            }
+            *credited = {{"author", author}, {"license", c.licenses[lic].title.empty() ? u.license : c.licenses[lic].title}, {"tags", u.tags}};
+            if (!d.patchAuthor.empty() && Lower(d.patchAuthor) != Lower(author)) (*credited)["patch_author"] = d.patchAuthor;
+
+            cloud.ClearUpload();
+            std::string error2;
+            const auto& catInfo = c.categories[size_t(cat)];
+            if (!p.StartUpload(std::move(u), RendersToMake(c, catInfo.phrase, catInfo.root), c.previewBytes, error2)) throw std::runtime_error(error2);
+            *started = true;
+            return false;
+        }
+        json status = UploadStatus(*e);
+        const std::string s = status.value("status", "");
+        if (s == "done")
+        {
+            status.update(*credited);
+            if (status.contains("patch_author"))
+                status["note"] = "the synth names " + status["patch_author"].get<std::string>() + " as the patch's author";
+            reply(Ok(status));
+            return true;
+        }
+        if (s == "failed") throw std::runtime_error("the upload failed: " + status.value("error", std::string()));
+        if (s == "none") throw std::runtime_error("the upload was cancelled in Chameleon's window");
+        if (!timedOut) return false;
+        status["next"] = "still going: upload_preset with status: true tells how it ends";
+        reply(Ok(status));
+        return true;
+    };
+    m_ops.push_back(std::move(op));
+}
+
 void McpHub::ListCloudSynths(Entry& e, const json& args, Reply reply)
 {
     WithProducts(e, reply, [args](Entry& e, Reply reply) {
@@ -2737,7 +2890,8 @@ const char* McpHub::Instructions()
            "To start from an existing sound: search_cloud_presets finds presets on sample.cloud for the hosted synth (or any other), "
            "and load_cloud_preset loads one.\n"
            "The user's own uploads to sample.cloud: list_my_cloud_presets lists them, and set_cloud_preset_tags sets the category "
-           "and tags of one (load_cloud_preset and render let you hear it first).";
+           "and tags of one (load_cloud_preset and render let you hear it first). upload_preset uploads the current sound when "
+           "the user asks for it: public unless they want it private, and only once they confirmed it is theirs to share.";
 }
 
 json McpHub::Tools()
@@ -2821,6 +2975,29 @@ json McpHub::Tools()
                              "remove_tags": {"type": "array", "items": {"type": "string"}}
                          })J",
                          json::array({"id"}), false, false));
+    tools.back()["annotations"]["openWorldHint"] = true;
+    tools.push_back(tool("upload_preset", "Upload the current sound to sample.cloud",
+                         "Uploads the hosted synth's current sound to the user's sample.cloud profile, as Chameleon's Upload page "
+                         "does: saves it as a preset file, renders a preview with the category's phrase (and the other renders "
+                         "sample.cloud asks for) and uploads them; sample.cloud then checks the file. Public by default: it goes to "
+                         "the catalog and the user's profile at once (public: false keeps it private until they publish it). Upload "
+                         "only when the user asked for it, and set rights only after they confirmed they made this preset or may share "
+                         "it under the license. title, description and category default to what the synth says about the patch "
+                         "(list_my_cloud_presets gives the categories); name it with set_preset_name first if it has no name. The "
+                         "reply has the preset's id and page; it waits up to about 100 s, and status: true tells how the last upload "
+                         "ended.",
+                         R"J({
+                             "title": {"type": "string", "description": "default: the patch's name"},
+                             "description": {"type": "string", "description": "a sentence or two about the sound; default: the patch's comment"},
+                             "category": {"type": "string", "description": "one of the categories list_my_cloud_presets gives, e.g. \"Pads\"; default: the synth's own category where it matches one"},
+                             "tags": {"type": "array", "items": {"type": "string"}, "description": "short lower-case words about the sound (\"warm\", \"evolving\"), at most 10"},
+                             "license": {"type": "string", "description": "a license slug or title sample.cloud offers; default: its first"},
+                             "public": {"type": "boolean", "description": "default true; false: only the user sees it"},
+                             "author": {"type": "string", "description": "the credit, only for a user who has none on sample.cloud yet (it is saved to the account); ask them"},
+                             "rights": {"type": "boolean", "description": "true: the user confirmed they made this preset or may share it under the license"},
+                             "status": {"type": "boolean", "description": "true: only tell how the last upload went, upload nothing"}
+                         })J",
+                         json::array(), false, false));
     tools.back()["annotations"]["openWorldHint"] = true;
     tools.push_back(tool("list_parameters", "List synth parameters",
                          "The hosted synth's automatable parameters with their current values: id, name, value, text (as the synth shows "

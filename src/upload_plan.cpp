@@ -25,7 +25,48 @@ int JsonInt(const nlohmann::json& j, const char* key, int fallback)
 }
 
 std::string Sha256(const std::vector<uint8_t>& bytes) { return samplecloud::Sha256::Hex(bytes.data(), bytes.size()); }
+
+std::string Trimmed(const std::string& s)
+{
+    const size_t a = s.find_first_not_of(' ');
+    if (a == std::string::npos) return {};
+    return s.substr(a, s.find_last_not_of(' ') - a + 1);
+}
+
+std::string LowerAscii(std::string s)
+{
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return s;
+}
 } // namespace
+
+int CategoryFromHints(const UploadConfig& config, const std::vector<std::string>& hints)
+{
+    auto same = [](const std::string& x, const std::string& y) {
+        return x == y || x + "s" == y || y + "s" == x || x + "es" == y || y + "es" == x;
+    };
+    for (const std::string& hint : hints)
+    {
+        const std::string h = LowerAscii(Trimmed(hint));
+        if (h.empty()) continue;
+        for (size_t i = 0; i < config.categories.size(); ++i)
+            if (same(LowerAscii(Trimmed(config.categories[i].name)), h)) return int(i);
+    }
+    return -1;
+}
+
+std::vector<std::string> CleanTags(const std::vector<std::string>& tags, int64_t maxTags)
+{
+    std::vector<std::string> out;
+    for (const std::string& tag : tags)
+    {
+        const std::string t = LowerAscii(Trimmed(tag));
+        if (!t.empty() && t.size() <= 40 && int64_t(out.size()) < maxTags && std::find(out.begin(), out.end(), t) == out.end())
+            out.push_back(t);
+    }
+    return out;
+}
 
 UploadConfig ParseUploadConfig(const nlohmann::json& j)
 {

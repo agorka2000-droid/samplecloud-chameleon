@@ -1575,27 +1575,13 @@ void EditorUi::OpenUpload()
     });
     if (busy || m_plugin.UploadPreparing()) return; // show how it goes
     if (done) cloud.ClearUpload();
-    // A fresh form for the current sound; the choices of the last upload stay. The synth's own state
-    // knows the patch picked in its editor; the preset Chameleon applied comes next.
-    PatchInfo patch;
-    if (auto* hosted = m_plugin.Hosted())
-    {
-        std::vector<uint8_t> state;
-        if (hosted->SaveState(state)) patch = ReadPatchInfo(state);
-    }
-    // a name given in Chameleon (set_preset_name) wins over the synth's
-    if (m_plugin.PresetRenamed()) patch.name.clear();
-    m_upload.titleFromSynth = !patch.name.empty();
-    const std::string title = m_upload.titleFromSynth ? patch.name : m_plugin.Preset().title;
-    std::snprintf(m_upload.title, sizeof m_upload.title, "%s", title.c_str());
-    std::snprintf(m_upload.description, sizeof m_upload.description, "%s", patch.comment.c_str());
-    m_upload.patchAuthor = patch.author;
-    // The synth's category can be a word of its own (Surge XT says "Drag & Drop" for a dropped file);
-    // the folder of the preset file often names one too ("Leads/Acidofil.fxp").
-    m_upload.categoryHints.clear();
-    if (!patch.category.empty()) m_upload.categoryHints.push_back(patch.category);
-    if (!m_plugin.Preset().path.empty())
-        m_upload.categoryHints.push_back(fs::u8path(m_plugin.Preset().path).parent_path().filename().u8string());
+    // A fresh form for the current sound; the choices of the last upload stay.
+    const auto d = m_plugin.CurrentUploadDefaults();
+    m_upload.titleFromSynth = d.titleFromSynth;
+    std::snprintf(m_upload.title, sizeof m_upload.title, "%s", d.title.c_str());
+    std::snprintf(m_upload.description, sizeof m_upload.description, "%s", d.description.c_str());
+    m_upload.patchAuthor = d.patchAuthor;
+    m_upload.categoryHints = d.categoryHints;
     m_upload.rights = false;
     m_upload.error.clear();
     cloud.LoadUploadConfig();
@@ -1613,20 +1599,11 @@ void EditorUi::SubmitUpload(const CloudSession::View& v)
     u.license = c.licenses[size_t(m_upload.license)].slug;
     u.makePublic = m_upload.makePublic;
     // tags: comma separated, trimmed, lower case, no repeats
-    std::string t;
-    auto addTag = [&] {
-        while (!t.empty() && t.back() == ' ') t.pop_back();
-        size_t a = 0;
-        while (a < t.size() && t[a] == ' ') ++a;
-        t = Lower(t.substr(a));
-        if (!t.empty() && t.size() <= 40 && int64_t(u.tags.size()) < c.maxTags && std::find(u.tags.begin(), u.tags.end(), t) == u.tags.end())
-            u.tags.push_back(t);
-        t.clear();
-    };
+    std::vector<std::string> typed(1);
     for (const char* p = m_upload.tags; *p; ++p)
-        if (*p == ',') addTag();
-        else t += *p;
-    addTag();
+        if (*p == ',') typed.emplace_back();
+        else typed.back() += *p;
+    u.tags = CleanTags(typed, c.maxTags);
     if (c.authorName.empty())
     {
         u.setAuthorName = m_upload.author;
@@ -1805,22 +1782,7 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     if (!m_upload.categoryHints.empty() && !c.categories.empty())
     {
         // the synth's word against ours: "Bass" / "Basses", "Lead" / "Leads"
-        auto norm = [](std::string s) {
-            s = Lower(s);
-            while (!s.empty() && s.back() == ' ') s.pop_back();
-            return s;
-        };
-        auto same = [](const std::string& x, const std::string& y) {
-            return x == y || x + "s" == y || y + "s" == x || x + "es" == y || y + "es" == x;
-        };
-        bool found = false;
-        for (const std::string& hint : m_upload.categoryHints)
-            for (int i = 0; i < int(c.categories.size()) && !found; ++i)
-                if (same(norm(c.categories[size_t(i)].name), norm(hint)))
-                {
-                    m_upload.category = i;
-                    found = true;
-                }
+        if (const int found = CategoryFromHints(c, m_upload.categoryHints); found >= 0) m_upload.category = found;
         m_upload.categoryHints.clear();
     }
 
