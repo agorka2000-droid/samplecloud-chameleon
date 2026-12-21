@@ -160,7 +160,8 @@ private:
     // what is installed and has presets
     std::vector<InstalledProduct> m_installed;
     uint64_t m_registryGeneration = ~uint64_t(0);
-    size_t m_productsSeen = ~size_t(0);
+    uint64_t m_productsSeen = ~uint64_t(0);
+    uint64_t m_catalogSeen = 0; ///< CloudSession::View::catalogVersion of the last search
     bool m_productsRequested = false;
 
     // search

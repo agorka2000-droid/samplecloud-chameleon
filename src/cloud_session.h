@@ -203,6 +203,8 @@ public:
         // plugin products
         bool productsLoading = false;
         bool productsLoaded = false;
+        uint64_t productsVersion = 0; ///< changes each time products is set
+        uint64_t catalogVersion = 0;  ///< changes when an upload adds a preset: search again
         std::vector<PluginProduct> products;
         std::string productsError;
         bool productsRetryable = false; ///< productsError may pass on its own (network, 5xx, 429)

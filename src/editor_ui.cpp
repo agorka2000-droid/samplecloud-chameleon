@@ -521,9 +521,9 @@ bool EditorUi::ErrorNotice(const char* id, const char* title, const std::string&
 void EditorUi::UpdateInstalled(const CloudSession::View& v)
 {
     const uint64_t gen = PluginRegistry::Instance().Generation();
-    if (gen == m_registryGeneration && v.products.size() == m_productsSeen) return;
+    if (gen == m_registryGeneration && v.productsVersion == m_productsSeen) return;
     m_registryGeneration = gen;
-    m_productsSeen = v.products.size();
+    m_productsSeen = v.productsVersion;
     m_installed = MatchInstalled(v.products, PluginRegistry::Instance().Plugins(false));
     if (!m_productFilter.empty() &&
         std::none_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_productFilter; }))
@@ -545,12 +545,13 @@ void EditorUi::UpdateSearch(const CloudSession::View& v)
     f.heartedOnly = m_heartedOnly;
     for (const auto& p : m_installed)
         if (m_productFilter.empty() || p.product.slug == m_productFilter) f.plugins.push_back(p.product.slug);
-    if (m_searchedOnce && f == m_searched) return;
+    if (m_searchedOnce && f == m_searched && v.catalogVersion == m_catalogSeen) return;
     // typing: wait until it stops for a moment
     if (m_queryDirty && std::chrono::steady_clock::now() - m_queryChanged < std::chrono::milliseconds(350)) return;
     m_queryDirty = false;
     m_searched = f;
     m_searchedOnce = true;
+    m_catalogSeen = v.catalogVersion;
     m_plugin.Cloud().Search(f, false);
 }
 

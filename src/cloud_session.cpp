@@ -383,6 +383,7 @@ void CloudSession::LoadProducts()
             if (!cached.empty())
                 Update([&](View& v) {
                     v.products = std::move(cached);
+                    ++v.productsVersion;
                     v.productsLoaded = true;
                 });
         }
@@ -401,6 +402,7 @@ void CloudSession::LoadProducts()
             std::filesystem::rename(tmp, cache, ec);
             Update([&](View& v) {
                 v.products = std::move(fresh);
+                ++v.productsVersion;
                 v.productsLoaded = true;
                 v.productsLoading = false;
             });
@@ -412,6 +414,7 @@ void CloudSession::LoadProducts()
             {
                 // a server without the list (or offline, first run): the synths we know
                 v.products = BuiltInProducts();
+                ++v.productsVersion;
                 v.productsLoaded = true;
             }
             if (status != 404)
@@ -889,7 +892,10 @@ void CloudSession::RunUpload(const PresetUpload& u)
                 v.uploadedPreview = !u.previewWav.empty();
                 v.uploadConfig.uploadsToday += 1;
                 v.uploadConfig.usedBytes += int64_t(u.preset.size() + u.previewWav.size());
+                ++v.catalogVersion; // the counts and results shown are from before it
             });
+            // a synth's first preset puts it in the list of synths with presets
+            LoadProducts();
             return;
         }
     }
