@@ -343,9 +343,23 @@ public:
             p.max = info.max_value;
             p.def = info.default_value;
             if (info.flags & CLAP_PARAM_IS_STEPPED) p.steps = uint32_t(std::max(0.0, std::round(info.max_value - info.min_value)));
+            if (p.steps == 1 && HasMiddleValue(info)) p.steps = 0;
             out.push_back(std::move(p));
         }
         return out;
+    }
+
+    /// A stepped 0..1 parameter whose middle reads as a value of its own: steps it keeps in 0..1
+    /// (JUCE's CLAP builds mark a choice of many this way), not a switch. Snapped to two steps,
+    /// every value the host sends back would land on the first or the last choice.
+    bool HasMiddleValue(const clap_param_info& info)
+    {
+        char low[256] = {}, middle[256] = {}, high[256] = {};
+        if (!m_extParams->value_to_text(m_plugin, info.id, info.min_value, low, sizeof(low)) ||
+            !m_extParams->value_to_text(m_plugin, info.id, (info.min_value + info.max_value) / 2, middle, sizeof(middle)) ||
+            !m_extParams->value_to_text(m_plugin, info.id, info.max_value, high, sizeof(high)))
+            return false;
+        return std::strcmp(middle, low) != 0 && std::strcmp(middle, high) != 0;
     }
 
     bool GetParamValue(uint32_t id, double& value) override { return m_extParams && m_extParams->get_value(m_plugin, id, &value); }
