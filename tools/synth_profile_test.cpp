@@ -67,7 +67,7 @@ int Run()
     using nlohmann::json;
     std::vector<std::string> problems;
     const auto profiles = LoadProfiles("", &problems);
-    Expect("built-in profiles", profiles.size() == 7 && problems.empty());
+    Expect("built-in profiles", profiles.size() == 8 && problems.empty());
 
     host::PluginDesc vital;
     vital.format = host::Format::Vst3;
@@ -428,6 +428,61 @@ int Run()
                ztext.find("#cm=MM1\nActive=1\nSource=2\nVia=0\nDest1=OSC1:Pitch\nDepth1=24.00\nCurve1=2\nDest2=MM1:Depth1\nDepth2=-10.50\n") != std::string::npos,
                ztext.substr(0, 500));
         Expect("zebralette free after", DescribePatch(*zp, *DecodePatch("u-he", zenc, error))["collections"]["matrix"]["free"] == 5);
+
+        // BazilleCM: cables are socket codes in the inputs' keys, the sequencer's 8 snapshots are V<snapshot>_<step>
+        host::PluginDesc baz;
+        baz.format = host::Format::Vst3;
+        baz.id = "D39D5B69D6AF42FA123456787542434D";
+        const SynthProfile* bp = MatchProfile(profiles, baz);
+        Expect("bazille matched", bp && bp->id == "bazillecm");
+        if (!bp) return 1;
+        std::string bz = "#pgm=initialize.h2p\n#AM=BazilleCM\n#Vers=10006\n#ms=none\n#ms=ModWhl\n#ms=LFO1 Sqr\n#nv=2\n#mv=Gate\n#mv=Env1\n"
+                         "#cm=PhsIV\nOutSrc1=8\nInvSrc1=0\n#cm=Osc1\nPMSrc=0\nPMDpt=0.00\nPDWv1=0\nPDWv2=0\nFType=0\n"
+                         "#cm=Osc2\nPMSrc=0\nPMDpt=0.00\nPDWv1=0\nPDWv2=0\nFType=0\n#cm=VCA1\nVCA=1\nPanSrc=0\nPanDpt=0.00\n#cm=Seq1\n";
+        for (int r = 1; r <= 8; ++r)
+            for (int k = 1; k <= 16; ++k) bz += "V" + std::to_string(r) + "_" + std::to_string(k) + "=0.00\n";
+        auto bd = DecodePatch("u-he", Bytes(bz), error);
+        Expect("bazille decodes", bd != nullptr, error);
+        if (!bd) return 1;
+        Expect("bazille reads cables", ReadItem(*bp, *bd, "processors", 0)["output_1"] == "Osc1" && ReadItem(*bp, *bd, "oscillators", 1)["wave_2"] == "Same" &&
+                                           ReadItem(*bp, *bd, "outputs", 0)["envelope"] == "Env1",
+               ReadItem(*bp, *bd, "processors", 0).dump());
+        ItemEdit cable;
+        cable.collection = "oscillators";
+        cable.index = 0;
+        cable.set = {{"phase_mod", "Multiple1"}, {"phase_mod_depth", 40}, {"wave_1", "Square"}, {"wave_2", "Res III"}, {"fractal_window", "Tri"}};
+        Expect("bazille cable edit", EditCollection(*bp, *bd, cable, index, error), error);
+        cable.set = {{"phase_mod", "Osc3"}};
+        Expect("bazille refuses a socket BazilleCM lacks", !EditCollection(*bp, *bd, cable, index, error));
+        cable.set = {{"wave_1", "Same"}};
+        Expect("bazille refuses Same on wave 1", !EditCollection(*bp, *bd, cable, index, error));
+        ItemEdit proc;
+        proc.collection = "processors";
+        proc.index = 0;
+        proc.set = {{"inverter", "S&H1"}};
+        Expect("bazille processor input", EditCollection(*bp, *bd, proc, index, error), error);
+        ItemEdit snap;
+        snap.collection = "snapshots";
+        snap.index = 2;
+        snap.set = {{"step_5", 24}, {"step_16", -100}};
+        Expect("bazille snapshot step", EditCollection(*bp, *bd, snap, index, error), error);
+        snap.set = {{"step_1", 101}};
+        Expect("bazille step range", !EditCollection(*bp, *bd, snap, index, error));
+        ItemEdit out;
+        out.collection = "outputs";
+        out.index = 0;
+        out.set = {{"envelope", "Gate"}, {"pan_mod", "LFO1 Sqr"}, {"pan", 80}};
+        Expect("bazille output", EditCollection(*bp, *bd, out, index, error), error);
+        out.set = {{"pan_mod", "LFO2 Sqr"}};
+        Expect("bazille refuses an unknown source", !EditCollection(*bp, *bd, out, index, error));
+        const auto benc = bd->Encode();
+        const std::string btext(benc.begin(), benc.end());
+        Expect("bazille text",
+               btext.find("#cm=PhsIV\nOutSrc1=8\nInvSrc1=55\n#cm=Osc1\nPMSrc=16\nPMDpt=40.00\nPDWv1=1\nPDWv2=8\nFType=2\n#cm=Osc2\nPMSrc=0\n") !=
+                       std::string::npos &&
+                   btext.find("#cm=VCA1\nVCA=0\nPanSrc=2\nPanDpt=80.00\n") != std::string::npos && btext.find("\nV3_5=24.00\n") != std::string::npos &&
+                   btext.find("\nV3_16=-100.00\n") != std::string::npos && btext.find("\nV2_5=0.00\n") != std::string::npos,
+               btext.substr(0, 500));
     }
 
     // Surge XT: a 32-byte header (the XML's size, then six wavetable sizes), the patch XML, the
@@ -546,7 +601,7 @@ int Run()
     obxf.id = "org.surge-synth-team.OB-Xf";
     const SynthProfile* mo = MatchProfile(merged, obxf);
     const SynthProfile* ms = MatchProfile(merged, surge);
-    Expect("server profile adds a synth", merged.size() == 8 && mo && mo->source == "sample.cloud");
+    Expect("server profile adds a synth", merged.size() == 9 && mo && mo->source == "sample.cloud");
     Expect("server profile replaces the built-in", ms && ms->title == "Surge XT (server)" && ms->source == "sample.cloud");
     // an older Chameleon skips what needs a newer one; the disk cache never replaces a fresh answer
     skipped.clear();

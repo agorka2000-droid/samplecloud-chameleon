@@ -187,7 +187,7 @@ them from the state, as u-he's list of modulation sources), collections of fixed
 Odin 2's and u-he's matrix, Podolski's arpeggiator steps) or
 of elements that come and go (Surge XT's `<modrouting>` inside each destination parameter), and
 assets (Vital's wavetables) with their library folders and a generator template. They are data, not
-code. Built in: Vital, Odin 2, Surge XT, Vaporizer2, Podolski, TyrellN6 and Zebralette 3. sample.cloud serves them too (`GET /v1/synth-profiles`,
+code. Built in: Vital, Odin 2, Surge XT, Vaporizer2, Podolski, TyrellN6, Zebralette 3 and BazilleCM. sample.cloud serves them too (`GET /v1/synth-profiles`,
 fetched with the phrases, at most every 10 minutes, kept in
 `%LOCALAPPDATA%\sample.cloud\chameleon\synth-profiles.json` for when it is out of reach): a
 profile from there replaces the built-in one with the same `id`, and a new synth whose state a

@@ -1426,7 +1426,7 @@ std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vect
 {
     std::vector<SynthProfile> out;
     for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2(), embedded::ProfileSurgeXt(), embedded::ProfileVaporizer2(),
-                                  embedded::ProfilePodolski(), embedded::ProfileTyrellN6(), embedded::ProfileZebralette3()})
+                                  embedded::ProfilePodolski(), embedded::ProfileTyrellN6(), embedded::ProfileZebralette3(), embedded::ProfileBazilleCM()})
     {
         SynthProfile p;
         std::string error;

@@ -1,0 +1,574 @@
+{
+  "schema": 1,
+  "id": "bazillecm",
+  "title": "BazilleCM",
+  "match": {
+    "clap": [
+      "com.u-he.BazilleCM"
+    ],
+    "vst3": [
+      "D39D5B69D6AF42FA123456787542434D"
+    ]
+  },
+  "container": "u-he",
+  "requires": {
+    "chameleon": "0.1.16"
+  },
+  "version": {
+    "path": "#Vers"
+  },
+  "fields": {
+    "name": {
+      "path": "#pgm",
+      "writable": false,
+      "description": "the preset file the synth loaded (Name.h2p); the synth writes it itself and keeps no other value"
+    },
+    "author": {
+      "path": "@Author",
+      "writable": true
+    },
+    "category": {
+      "path": "@Categories",
+      "writable": true,
+      "description": "u-he categories, comma-separated: Bass:Synth, Pads:Evolving"
+    },
+    "tags": {
+      "path": "@Character",
+      "writable": true,
+      "description": "u-he Character tags, comma-separated: Bright, Phat, Synthetic"
+    },
+    "features": {
+      "path": "@Features",
+      "writable": true,
+      "description": "u-he Features tags, comma-separated: Poly, Mono, Glide"
+    },
+    "comment": {
+      "path": "@Description",
+      "writable": true
+    },
+    "usage": {
+      "path": "@Usage",
+      "writable": true,
+      "description": "what the controllers do: MW = vibrato, AT = filter"
+    },
+    "bank": {
+      "path": "@Bank",
+      "writable": true
+    }
+  },
+  "collections": {
+    "oscillators": {
+      "title": "Oscillators",
+      "description": "Oscillator 1 and 2 (sections Osc1, Osc2): the cables into their modulation sockets, the two phase distortion waves and the fractal resonance window. Each one is always there: change it, do not add or clear.",
+      "count": 2,
+      "item": "Osc{n}",
+      "fields": {
+        "phase_mod": {
+          "path": "PMSrc",
+          "values": "sockets"
+        },
+        "phase_mod_depth": {
+          "path": "PMDpt",
+          "type": "number"
+        },
+        "freq_mod": {
+          "path": "FMSrc",
+          "values": "sockets"
+        },
+        "freq_mod_depth": {
+          "path": "FMDpt",
+          "type": "number"
+        },
+        "pd_mod": {
+          "path": "PDSrc",
+          "values": "sockets"
+        },
+        "pd_mod_depth": {
+          "path": "PDDpt",
+          "type": "number"
+        },
+        "fractal_mod": {
+          "path": "FSrc",
+          "values": "sockets"
+        },
+        "fractal_mod_depth": {
+          "path": "FDpt",
+          "type": "number"
+        },
+        "volume_mod": {
+          "path": "VMSc",
+          "values": "sockets"
+        },
+        "volume_mod_depth": {
+          "path": "VMDpt",
+          "type": "number"
+        },
+        "wave_1": {
+          "path": "PDWv1",
+          "values": "pd_waves"
+        },
+        "wave_2": {
+          "path": "PDWv2",
+          "values": "pd_waves_2"
+        },
+        "fractal_window": {
+          "path": "FType",
+          "values": "fractal_windows"
+        }
+      }
+    },
+    "multiplexes": {
+      "title": "Multiplexes",
+      "description": "Multiplex 1 and 2 (Multi1, Multi2): inputs 1 and 2 are summed and crossfaded or ring-modulated by the mod input against the sum of inputs 3 and 4. Their outputs are the sockets Multiple1 and Multiple2.",
+      "count": 2,
+      "item": "Multi{n}",
+      "fields": {
+        "input_1": {
+          "path": "In1A",
+          "values": "sockets"
+        },
+        "input_2": {
+          "path": "In1B",
+          "values": "sockets"
+        },
+        "mod": {
+          "path": "InRM",
+          "values": "sockets"
+        },
+        "input_3": {
+          "path": "In2A",
+          "values": "sockets"
+        },
+        "input_4": {
+          "path": "In2B",
+          "values": "sockets"
+        },
+        "gain_12": {
+          "path": "Gain12",
+          "type": "number"
+        },
+        "gain_34": {
+          "path": "Gain34",
+          "type": "number"
+        }
+      }
+    },
+    "filter": {
+      "title": "Filter",
+      "description": "The filter (Filt1): its two audio inputs, the cutoff and resonance modulation sockets. Its outputs are the sockets Lowpass1 (24 dB), LP18_1, LP12_1, LP6_1, BP1 and Highpass1.",
+      "count": 1,
+      "item": "Filt1",
+      "fields": {
+        "input": {
+          "path": "FMSrc",
+          "values": "sockets"
+        },
+        "input_b": {
+          "path": "FBSrc",
+          "values": "sockets"
+        },
+        "input_gain": {
+          "path": "FMDpt",
+          "type": "number"
+        },
+        "cutoff_mod_1": {
+          "path": "FMSrc1",
+          "values": "sockets"
+        },
+        "cutoff_mod_1_depth": {
+          "path": "FMDpt1",
+          "type": "number"
+        },
+        "cutoff_mod_2": {
+          "path": "FMSrc2",
+          "values": "sockets"
+        },
+        "cutoff_mod_2_depth": {
+          "path": "FMDpt2",
+          "type": "number"
+        },
+        "resonance_mod": {
+          "path": "ResSrc",
+          "values": "sockets"
+        },
+        "resonance_mod_depth": {
+          "path": "ResDpt",
+          "type": "number"
+        }
+      }
+    },
+    "processors": {
+      "title": "Processors and outputs",
+      "description": "Section PhsIV: the inputs of the quantizer, sample & hold, inverter and rectifier, the two output channels (each sums an A and a B input; nothing is heard unless something goes into an output) and the CV inputs that put any signal into the modulation source menus as CV1 and CV2.",
+      "count": 1,
+      "item": "PhsIV",
+      "fields": {
+        "output_1": {
+          "path": "OutSrc1",
+          "values": "sockets"
+        },
+        "output_1b": {
+          "path": "Out1B",
+          "values": "sockets"
+        },
+        "output_2": {
+          "path": "OutSrc2",
+          "values": "sockets"
+        },
+        "output_2b": {
+          "path": "Out2B",
+          "values": "sockets"
+        },
+        "quantizer": {
+          "path": "Qtz1S",
+          "values": "sockets"
+        },
+        "sample_hold": {
+          "path": "SHSrc1",
+          "values": "sockets"
+        },
+        "sample_hold_trigger": {
+          "path": "SHTrg1",
+          "values": "sockets"
+        },
+        "inverter": {
+          "path": "InvSrc1",
+          "values": "sockets"
+        },
+        "rectifier": {
+          "path": "RecSrc1",
+          "values": "sockets"
+        },
+        "cv_1": {
+          "path": "CVSrc1",
+          "values": "sockets"
+        },
+        "cv_2": {
+          "path": "CVSrc2",
+          "values": "sockets"
+        }
+      }
+    },
+    "lag": {
+      "title": "Lag generator",
+      "description": "The dual lag generator (Lag1): inputs A and B, whose outputs are the sockets Lag1A and Lag1B.",
+      "count": 1,
+      "item": "Lag1",
+      "fields": {
+        "input_a": {
+          "path": "Input",
+          "values": "sockets"
+        },
+        "input_b": {
+          "path": "Input2",
+          "values": "sockets"
+        }
+      }
+    },
+    "sequencer": {
+      "title": "Sequencer rotate input",
+      "description": "The modulation sequencer's Rotate socket (Seq1) and its amount; the sequencer's four taps are the sockets Seq4, Seq8, Seq12 and Seq16.",
+      "count": 1,
+      "item": "Seq1",
+      "fields": {
+        "rotate_mod": {
+          "path": "SnMS",
+          "values": "sockets"
+        },
+        "rotate": {
+          "path": "SnMD",
+          "type": "number"
+        }
+      }
+    },
+    "snapshots": {
+      "title": "Sequencer snapshots",
+      "description": "The modulation sequencer's 8 snapshots (Seq1/V<snapshot>_<step>), each 16 bipolar slider values from -100 to 100. The sequencer plays the snapshot its dial points at (Snapshot Morph and Rotate move it); with pitch modulation at 50.00 a value of 2 is a semitone. Every snapshot is always there: change it, do not add or clear.",
+      "count": 8,
+      "item": "Seq1",
+      "fields": {
+        "step_1": {
+          "path": "V{n}_1",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_2": {
+          "path": "V{n}_2",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_3": {
+          "path": "V{n}_3",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_4": {
+          "path": "V{n}_4",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_5": {
+          "path": "V{n}_5",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_6": {
+          "path": "V{n}_6",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_7": {
+          "path": "V{n}_7",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_8": {
+          "path": "V{n}_8",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_9": {
+          "path": "V{n}_9",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_10": {
+          "path": "V{n}_10",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_11": {
+          "path": "V{n}_11",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_12": {
+          "path": "V{n}_12",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_13": {
+          "path": "V{n}_13",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_14": {
+          "path": "V{n}_14",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_15": {
+          "path": "V{n}_15",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "step_16": {
+          "path": "V{n}_16",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        }
+      }
+    },
+    "outputs": {
+      "title": "Output channels",
+      "description": "Output channels 1 and 2 (VCA1, VCA2; their audio inputs are processors output_1/1b and output_2/2b): the envelope that shapes the level and the pan modulation source. With pan_mod none, pan is the position (-100 left to 100 right); with a source it is the modulation amount.",
+      "count": 2,
+      "item": "VCA{n}",
+      "fields": {
+        "envelope": {
+          "path": "VCA",
+          "values": "envelopes"
+        },
+        "pan_mod": {
+          "path": "PanSrc",
+          "values": "sources"
+        },
+        "pan": {
+          "path": "PanDpt",
+          "type": "number"
+        }
+      }
+    },
+    "envelopes": {
+      "title": "Envelope modulation",
+      "description": "Envelopes 1 and 2 (ENV1, ENV2): the modulation sources of their rate and level.",
+      "count": 2,
+      "item": "ENV{n}",
+      "fields": {
+        "rate_mod": {
+          "path": "RMSrc",
+          "values": "sources"
+        },
+        "rate_mod_depth": {
+          "path": "RMod",
+          "type": "number"
+        },
+        "level_mod": {
+          "path": "LMSrc",
+          "values": "sources"
+        },
+        "level_mod_depth": {
+          "path": "LMod",
+          "type": "number"
+        }
+      }
+    },
+    "lfo": {
+      "title": "LFO modulation",
+      "description": "The LFO (LFO1): the modulation sources of its depth and rate. Its outputs are the sockets LFO1 Tri, LFO1 Sqr and LFO1 Rnd.",
+      "count": 1,
+      "item": "LFO1",
+      "fields": {
+        "depth_mod": {
+          "path": "DMS1",
+          "values": "sources"
+        },
+        "depth_mod_depth": {
+          "path": "DMD1",
+          "type": "number"
+        },
+        "rate_mod": {
+          "path": "FMS1",
+          "values": "sources"
+        },
+        "rate_mod_depth": {
+          "path": "FMD1",
+          "type": "number"
+        }
+      }
+    },
+    "mapping": {
+      "title": "Mapping generator",
+      "description": "The mapping generator (MMap1): the source it maps in its Map modes (ignored in Key and Increment mode). Its output is the socket Map1 and the source MMap1; the map's values are in the synth's packed data, not here.",
+      "count": 1,
+      "item": "MMap1",
+      "fields": {
+        "source": {
+          "path": "MSrc",
+          "values": "sources"
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "list_of": "#ms"
+    },
+    "envelopes": {
+      "list_of": "#mv"
+    },
+    "sockets": {
+      "map": {
+        "0": "none",
+        "1": "Current",
+        "2": "Pink",
+        "3": "White",
+        "4": "Osc1 raw wave",
+        "5": "Osc2 raw wave",
+        "8": "Osc1",
+        "9": "Osc2",
+        "12": "Lowpass1",
+        "13": "Highpass1",
+        "16": "Multiple1",
+        "17": "Multiple2",
+        "20": "Inverter1",
+        "22": "Rectifier1",
+        "24": "Lag1A",
+        "25": "Lag1B",
+        "28": "Seq4",
+        "29": "Seq8",
+        "30": "Seq12",
+        "31": "Seq16",
+        "32": "ADSR1",
+        "33": "ADSR2",
+        "36": "ModWheel",
+        "37": "PitchWheel",
+        "38": "Velocity",
+        "39": "Key1",
+        "40": "Pressure",
+        "41": "Breath",
+        "42": "Gate",
+        "43": "XPress",
+        "44": "BP1",
+        "46": "LP6_1",
+        "48": "LP12_1",
+        "50": "LP18_1",
+        "52": "LFO1 Tri",
+        "54": "Quantiser1",
+        "55": "S&H1",
+        "56": "LFO1 Sqr",
+        "58": "LFO1 Rnd",
+        "66": "Map1",
+        "70": "Key2",
+        "72": "Random",
+        "73": "Alternate"
+      }
+    },
+    "pd_waves": {
+      "map": {
+        "0": "Saw",
+        "1": "Square",
+        "2": "Impulse",
+        "3": "2Pulse",
+        "4": "HalfSaw",
+        "5": "Res I",
+        "6": "Res II",
+        "7": "Res III"
+      }
+    },
+    "pd_waves_2": {
+      "map": {
+        "0": "Same",
+        "1": "Saw",
+        "2": "Square",
+        "3": "Impulse",
+        "4": "2Pulse",
+        "5": "HalfSaw",
+        "6": "Res I",
+        "7": "Res II",
+        "8": "Res III"
+      }
+    },
+    "fractal_windows": {
+      "map": {
+        "0": "Off",
+        "1": "Saw",
+        "2": "Tri",
+        "3": "Max"
+      }
+    }
+  },
+  "bypass": {
+    "effects": {
+      "main/#Delay1": 0
+    },
+    "delay": {
+      "main/#Delay1": 0
+    }
+  },
+  "hints": [
+    "Paths: SECTION/key for a value of a section (VCF0/Cut), #pgm for the preset file name (read only: the synth writes it), @Author, @Categories, @Character, @Features, @Description, @Usage and @Bank for the preset browser's fields. dump_state shows the patch text; dump_state with path VCF0 shows one section, with path @Meta the browser fields.",
+    "The browser fields are empty on the init patch; set_state_values adds them. Categories, Character and Features are comma-separated u-he tags (Bass:Synth, Bright, Poly).",
+    "BazilleCM is a modular: a cable is a socket code in the input's key (Osc1/PMSrc=16 is Multiple1 into oscillator 1's phase modulation). edit_collection oscillators, multiplexes, filter, processors, lag and sequencer change cables by the synth's socket names (sockets vocabulary); none unplugs. Nothing sounds unless something goes into processors output_1 or output_2.",
+    "Socket names: Osc1/Osc2 are the oscillators' attenuated outputs and Osc1 raw wave / Osc2 raw wave the full-level ones; Lowpass1 is the filter's 24 dB lowpass, Highpass1, BP1, LP6_1, LP12_1, LP18_1 its other outputs; Multiple1/2 the multiplexes; Seq4/8/12/16 the sequencer taps; ADSR1/2 the envelopes; Key1/Key2 KeyF 1/2; Current is +5V; Lag1A/Lag1B, Quantiser1, S&H1, Inverter1, Rectifier1, Map1 (mapping generator) the processors.",
+    "Many parameters share a title; the module is in the id: 0 output, 1 delay on, 2-11 voice and pitch, 12-23 envelope 1, 24-35 envelope 2, 36-45 LFO (45 vibrato) and 146 its depth source, 46-55 quantizer, outputs, CV inputs and oscillator shapes (TapTheMap1/2), 56-73 oscillator 1, 74-91 oscillator 2, 92-98 multiplex 1, 99-105 multiplex 2, 106-117 filter, 118-121 lag, 122-123 output 1, 124-125 output 2, 126-135 sequencer, 136-145 delay.",
+    "The cable sources that are parameters (PhaseModSrc, Input1, OutputSource1...) are plain 0-1 values to the host; set them with edit_collection by name. The sample & hold, inverter and rectifier inputs are not parameters at all.",
+    "Phase distortion: wave_1 and wave_2 alternate (wave_2 Same repeats wave_1), the PDValue parameter sets the amount (0 is a sine). fractal_window Off, Saw, Tri, Max with FractalValue cycles."
+  ]
+}

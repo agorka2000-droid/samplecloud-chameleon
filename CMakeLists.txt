@@ -125,7 +125,8 @@ scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
     ProfileVaporizer2 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/vaporizer2.json
     ProfilePodolski ${CMAKE_CURRENT_SOURCE_DIR}/profiles/podolski.json
     ProfileTyrellN6 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/tyrelln6.json
-    ProfileZebralette3 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/zebralette3.json)
+    ProfileZebralette3 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/zebralette3.json
+    ProfileBazilleCM ${CMAKE_CURRENT_SOURCE_DIR}/profiles/bazillecm.json)
 
 set(SCC_SOURCES
     src/build_date.h

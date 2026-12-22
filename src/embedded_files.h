@@ -26,6 +26,7 @@ EmbeddedFile ProfileVaporizer2();
 EmbeddedFile ProfilePodolski();
 EmbeddedFile ProfileTyrellN6();
 EmbeddedFile ProfileZebralette3();
+EmbeddedFile ProfileBazilleCM();
 } // namespace embedded
 
 } // namespace scc
