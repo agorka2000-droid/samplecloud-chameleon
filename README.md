@@ -185,7 +185,7 @@ container decoder built into Chameleon (`json`, `juce-xml`, `surge`) and paths i
 vocabularies that turn codes into names, collections of fixed slots (Vital's and Odin 2's matrix) or
 of elements that come and go (Surge XT's `<modrouting>` inside each destination parameter), and
 assets (Vital's wavetables) with their library folders and a generator template. They are data, not
-code. Built in: Vital, Odin 2 and Surge XT. sample.cloud serves them too (`GET /v1/synth-profiles`,
+code. Built in: Vital, Odin 2, Surge XT and Vaporizer2. sample.cloud serves them too (`GET /v1/synth-profiles`,
 fetched with the phrases, at most every 10 minutes, kept in
 `%LOCALAPPDATA%\sample.cloud\chameleon\synth-profiles.json` for when it is out of reach): a
 profile from there replaces the built-in one with the same `id`, and a new synth whose state a

@@ -984,7 +984,7 @@ double ServerProfilesAge()
 std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vector<std::string>* problems)
 {
     std::vector<SynthProfile> out;
-    for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2(), embedded::ProfileSurgeXt()})
+    for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2(), embedded::ProfileSurgeXt(), embedded::ProfileVaporizer2()})
     {
         SynthProfile p;
         std::string error;

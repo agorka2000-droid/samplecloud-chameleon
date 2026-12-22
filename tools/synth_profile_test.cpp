@@ -47,7 +47,7 @@ int Run()
     using nlohmann::json;
     std::vector<std::string> problems;
     const auto profiles = LoadProfiles("", &problems);
-    Expect("built-in profiles", profiles.size() == 3 && problems.empty());
+    Expect("built-in profiles", profiles.size() == 4 && problems.empty());
 
     host::PluginDesc vital;
     vital.format = host::Format::Vst3;
@@ -209,6 +209,58 @@ int Run()
     Expect("odin item", oagain && ReadItem(*op, *oagain, "modulations", 0)["source"] == "LFO 1" && ItemMatches(*op, *oagain, oe, 0));
     Expect("odin auto decode", DecodePatch("", block, error) != nullptr);
 
+    // Vaporizer2: a JUCE state block whose root holds the patch's name and category, and whose
+    // parameters (the modulation matrix among them) keep the text they show
+    host::PluginDesc vap;
+    vap.format = host::Format::Vst3;
+    vap.id = "abcdef019182faeb5661737456617032";
+    const SynthProfile* vpp = MatchProfile(profiles, vap);
+    Expect("vaporizer2 matched", vpp && vpp->id == "vaporizer2");
+    if (!vpp) return 1;
+    std::string vparams;
+    for (int n = 1; n <= 16; ++n)
+    {
+        const std::string k = std::to_string(n);
+        vparams += "<PARAM id=\"m_uModMatSrce" + k + "\" text=\"---\"/><PARAM id=\"m_uModMatDest" + k + "\" text=\"---\"/><PARAM id=\"m_fModMatVal" + k +
+                   "\" text=\"0\"/><PARAM id=\"m_fModMatCurve" + k + "\" text=\"0\"/><PARAM id=\"m_uModMatPolarity" + k + "\" text=\"Bipolar\"/>";
+    }
+    const std::string vxml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <VASTvaporizer2 PatchVersion=\"VASTVaporizerParamsV2.20000\" "
+                             "PatchName=\"Init Patch\" PatchCategory=\"SY\" PatchAuthor=\"VASTDynamics\">" +
+                             vparams + "<chunkData><oscBank0 waveTableName=\"Basic Saw\" numPositions=\"1\"/></chunkData></VASTvaporizer2>";
+    std::vector<uint8_t> vblock = {'V', 'C', '2', '!', 0, 0, 0, 0};
+    const uint32_t vlen = uint32_t(vxml.size() + 1);
+    for (int i = 0; i < 4; ++i) vblock[4 + size_t(i)] = uint8_t(vlen >> (8 * i));
+    vblock.insert(vblock.end(), vxml.begin(), vxml.end());
+    vblock.push_back(0);
+    auto vdoc = DecodePatch("juce-xml", vblock, error);
+    Expect("vaporizer2 decodes", vdoc != nullptr, error);
+    if (!vdoc) return 1;
+    d = DescribePatch(*vpp, *vdoc);
+    Expect("vaporizer2 fields", d["fields"]["name"] == "Init Patch" && d["fields"]["category"] == "SY" && d["fields"]["osc_a_wavetable"] == "Basic Saw",
+           d["fields"].dump());
+    Expect("vaporizer2 all free", d["collections"]["modulations"]["free"] == 16, d["collections"]["modulations"].dump());
+    ItemEdit ve;
+    ve.collection = "modulations";
+    ve.set = {{"source", "LFO1"}, {"destination", "Filter1Cutoff"}, {"amount", 40}, {"polarity", "Unipolar"}};
+    Expect("vaporizer2 add", EditCollection(*vpp, *vdoc, ve, index, error) && index == 0, error);
+    ItemEdit vbad;
+    vbad.collection = "modulations";
+    vbad.set = {{"source", "LFO9"}};
+    Expect("vaporizer2 unknown source", !EditCollection(*vpp, *vdoc, vbad, index, error));
+    const auto venc = vdoc->Encode();
+    const std::string vText(venc.begin() + 8, venc.end() - 1);
+    Expect("vaporizer2 texts",
+           vText.find("id=\"m_uModMatSrce1\" text=\"LFO1\"") != std::string::npos && vText.find("id=\"m_uModMatDest1\" text=\"Filter1Cutoff\"") != std::string::npos &&
+               vText.find("id=\"m_fModMatVal1\" text=\"40\"") != std::string::npos && vText.find("id=\"m_uModMatPolarity1\" text=\"Unipolar\"") != std::string::npos,
+           vText.substr(0, 400));
+    auto vagain = DecodePatch("juce-xml", venc, error);
+    Expect("vaporizer2 item", vagain && ReadItem(*vpp, *vagain, "modulations", 0)["destination"] == "Filter1Cutoff" && ItemMatches(*vpp, *vagain, ve, 0));
+    ItemEdit vclear;
+    vclear.collection = "modulations";
+    vclear.index = 0;
+    vclear.clear = true;
+    Expect("vaporizer2 clear", EditCollection(*vpp, *vagain, vclear, index, error) && DescribePatch(*vpp, *vagain)["collections"]["modulations"]["free"] == 16, error);
+
     // Surge XT: a 32-byte header (the XML's size, then six wavetable sizes), the patch XML, the
     // wavetables; routes are <modrouting> inside their destination parameter
     host::PluginDesc surge;
@@ -325,7 +377,7 @@ int Run()
     obxf.id = "org.surge-synth-team.OB-Xf";
     const SynthProfile* mo = MatchProfile(merged, obxf);
     const SynthProfile* ms = MatchProfile(merged, surge);
-    Expect("server profile adds a synth", merged.size() == 4 && mo && mo->source == "sample.cloud");
+    Expect("server profile adds a synth", merged.size() == 5 && mo && mo->source == "sample.cloud");
     Expect("server profile replaces the built-in", ms && ms->title == "Surge XT (server)" && ms->source == "sample.cloud");
     // an older Chameleon skips what needs a newer one; the disk cache never replaces a fresh answer
     skipped.clear();

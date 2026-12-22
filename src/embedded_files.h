@@ -22,6 +22,7 @@ EmbeddedFile FontSemiBold();
 EmbeddedFile ProfileVital();
 EmbeddedFile ProfileOdin2();
 EmbeddedFile ProfileSurgeXt();
+EmbeddedFile ProfileVaporizer2();
 } // namespace embedded
 
 } // namespace scc

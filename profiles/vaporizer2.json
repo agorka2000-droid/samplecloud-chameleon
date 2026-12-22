@@ -1,0 +1,519 @@
+{
+  "schema": 1,
+  "id": "vaporizer2",
+  "title": "Vaporizer2",
+  "match": {
+    "clap": [
+      "com.vastdynamics.VAST2"
+    ],
+    "vst3": [
+      "ABCDEF019182FAEB5661737456617032"
+    ]
+  },
+  "container": "juce-xml",
+  "version": {
+    "path": "VASTvaporizer2@PatchVersion"
+  },
+  "fields": {
+    "name": {
+      "path": "VASTvaporizer2@PatchName",
+      "writable": true
+    },
+    "author": {
+      "path": "VASTvaporizer2@PatchAuthor",
+      "writable": true
+    },
+    "category": {
+      "path": "VASTvaporizer2@PatchCategory",
+      "writable": true
+    },
+    "tags": {
+      "path": "VASTvaporizer2@PatchTag",
+      "writable": true
+    },
+    "comment": {
+      "path": "VASTvaporizer2@PatchComments",
+      "writable": true
+    },
+    "osc_a_wavetable": {
+      "path": "oscBank0@waveTableName"
+    },
+    "osc_b_wavetable": {
+      "path": "oscBank1@waveTableName"
+    },
+    "osc_c_wavetable": {
+      "path": "oscBank2@waveTableName"
+    },
+    "osc_d_wavetable": {
+      "path": "oscBank3@waveTableName"
+    },
+    "osc_a_wavetable_frames": {
+      "path": "oscBank0@numPositions"
+    },
+    "osc_b_wavetable_frames": {
+      "path": "oscBank1@numPositions"
+    },
+    "osc_c_wavetable_frames": {
+      "path": "oscBank2@numPositions"
+    },
+    "osc_d_wavetable_frames": {
+      "path": "oscBank3@numPositions"
+    }
+  },
+  "collections": {
+    "modulations": {
+      "title": "Modulation matrix",
+      "description": "16 slots. Each slot has a source, a destination, an amount from -100 to 100, a curve from -100 to 100 and a polarity. A slot is free when its source is ---.",
+      "count": 16,
+      "item": "PARAM[id=m_uModMatSrce{n}]",
+      "empty": {
+        "source": "---",
+        "destination": "---",
+        "amount": 0,
+        "curve": 0,
+        "polarity": "Bipolar"
+      },
+      "fields": {
+        "source": {
+          "path": "PARAM[id=m_uModMatSrce{n}]@text",
+          "values": "sources"
+        },
+        "destination": {
+          "path": "PARAM[id=m_uModMatDest{n}]@text",
+          "values": "destinations"
+        },
+        "amount": {
+          "path": "PARAM[id=m_fModMatVal{n}]@text",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "curve": {
+          "path": "PARAM[id=m_fModMatCurve{n}]@text",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "polarity": {
+          "path": "PARAM[id=m_uModMatPolarity{n}]@text",
+          "values": [
+            "Unipolar",
+            "Bipolar"
+          ]
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "values": [
+        "---",
+        "Velocity",
+        "AfterTouch",
+        "ModWheel",
+        "MSEG1Env",
+        "MSEG2Env",
+        "MSEG3Env",
+        "MSEG4Env",
+        "MSEG5Env",
+        "LFO1",
+        "LFO2",
+        "LFO3",
+        "LFO4",
+        "LFO5",
+        "StepSeq1",
+        "StepSeq2",
+        "StepSeq3",
+        "CustomModulator1",
+        "CustomModulator2",
+        "CustomModulator3",
+        "CustomModulator4",
+        "KeyTrack",
+        "InputWave",
+        "InputEnvelope",
+        "RandomDriftSlow",
+        "RandomDriftFast",
+        "MPETimbreMinMax",
+        "MPETimbreMax",
+        "MPETimbreMin"
+      ]
+    },
+    "destinations": {
+      "values": [
+        "---",
+        "Pitch",
+        "VoiceGain",
+        "LFO1Frequency",
+        "LFO2Frequency",
+        "LFO3Frequency",
+        "LFO4Frequency",
+        "LFO5Frequency",
+        "OscAGain",
+        "OscAPan",
+        "OscACents",
+        "OscADetune",
+        "OscASpread",
+        "OscAPhase",
+        "OscAWTPos",
+        "OscAMorph",
+        "OscBGain",
+        "OscBPan",
+        "OscBCents",
+        "OscBDetune",
+        "OscBSpread",
+        "OscBPhase",
+        "OscBWTPos",
+        "OscBMorph",
+        "OscCGain",
+        "OscCPan",
+        "OscCCents",
+        "OscCDetune",
+        "OscCSpread",
+        "OscCPhase",
+        "OscCWTPos",
+        "OscCMorph",
+        "OscDGain",
+        "OscDPan",
+        "OscDCents",
+        "OscDDetune",
+        "OscDSpread",
+        "OscDPhase",
+        "OscDWTPos",
+        "OscDMorph",
+        "MSEG1Attack",
+        "MSEG1Decay",
+        "MSEG1Sustain",
+        "MSEG1Release",
+        "MSEG2Attack",
+        "MSEG2Decay",
+        "MSEG2Sustain",
+        "MSEG2Release",
+        "MSEG3Attack",
+        "MSEG3Decay",
+        "MSEG3Sustain",
+        "MSEG3Release",
+        "MSEG4Attack",
+        "MSEG4Decay",
+        "MSEG4Sustain",
+        "MSEG4Release",
+        "MSEG5Attack",
+        "MSEG5Decay",
+        "MSEG5Sustain",
+        "MSEG5Release",
+        "MSEG1AttackSteps",
+        "MSEG1DecaySteps",
+        "MSEG1ReleaseSteps",
+        "MSEG2AttackSteps",
+        "MSEG2DecaySteps",
+        "MSEG2ReleaseSteps",
+        "MSEG3AttackSteps",
+        "MSEG3DecaySteps",
+        "MSEG3ReleaseSteps",
+        "MSEG4AttackSteps",
+        "MSEG4DecaySteps",
+        "MSEG4ReleaseSteps",
+        "MSEG5AttackSteps",
+        "MSEG5DecaySteps",
+        "MSEG5ReleaseSteps",
+        "SamplerPitch",
+        "SamplerGain",
+        "SamplerPan",
+        "SamplerLoopRange",
+        "NoiseGain",
+        "NoisePan",
+        "NoiseLowCut",
+        "NoiseHighCut",
+        "NoiseResonance",
+        "Filter1Mixin",
+        "Filter1Drive",
+        "Filter1Cutoff",
+        "Filter1Resonance",
+        "Filter1EnvMod",
+        "Filter1Scale",
+        "Filter1Gain",
+        "Filter2Mixin",
+        "Filter2Drive",
+        "Filter2Cutoff",
+        "Filter2Resonance",
+        "Filter2EnvMod",
+        "Filter2Scale",
+        "Filter2Gain",
+        "Filter3Mixin",
+        "Filter3Drive",
+        "Filter3Cutoff",
+        "Filter3Resonance",
+        "Filter3EnvMod",
+        "Filter3Scale",
+        "Filter3Gain",
+        "ArpSpeed",
+        "EQGain",
+        "ChorusDryWet",
+        "ChorusFrequency",
+        "ChorusDepth",
+        "ChorusGain",
+        "PhaserDryWet",
+        "PhaserWidth",
+        "PhaserFeedback",
+        "PhaserLFOFrequency",
+        "PhaserGain",
+        "FlangerDryWet",
+        "FlangerDelay",
+        "FlangerWidth",
+        "FlangerFeedback",
+        "FlangerLFOFrequency",
+        "FlangerGain",
+        "AtomizerDryWet",
+        "AtomizerLowCut",
+        "AtomizerHighCut",
+        "AtomizerHarmonics",
+        "AtomizerEmphasis",
+        "AtomizerDephase",
+        "AtomizerLFOFrequency",
+        "AtomizerGain",
+        "DistortionDryWet",
+        "DistortionPreGain",
+        "DistortionLowCut",
+        "DistortionDrive",
+        "DistortionFuzz",
+        "DistortionGain",
+        "BitcrushDryWet",
+        "BitcrushLowCut",
+        "BitcrushBitdepth",
+        "BitcrushBitrate",
+        "BitcrushJitter",
+        "BitcrushGain",
+        "CombDryWet",
+        "CombFrequency",
+        "CombLevel",
+        "CombDrive",
+        "CombGain",
+        "FormantFilterDryWet",
+        "FormantFilterFirstVowel",
+        "FormantFilterSecondVowel",
+        "FormantFilterMixVowels",
+        "FormantFilterGain",
+        "CompressorHighFreq",
+        "CompressorLowFreq",
+        "CompressorLowGain",
+        "CompressorMidGain",
+        "CompressorHighGain",
+        "CompressorThresholdHighBand",
+        "CompressorRatioHighBand",
+        "CompressorThresholdMidBand",
+        "CompressorRatioMidBand",
+        "CompressorThresholdLowBand",
+        "CompressorRatioLowBand",
+        "LimiterDryWet",
+        "LimiterThreshold",
+        "LimiterRatio",
+        "LimiterGain",
+        "DelayDryWet",
+        "DelayLowCut",
+        "DelayHighCut",
+        "DelayFeedback",
+        "DelayGain",
+        "ReverbDryWet",
+        "ReverbLowcut",
+        "ReverbHighcut",
+        "ReverbPredelay",
+        "ReverbSize",
+        "ReverbFeedback",
+        "ReverbDamping",
+        "ReverbGain",
+        "Fxbus1MonoFrequency",
+        "Fxbus2MonoFrequency",
+        "Fxbus3MonoFrequency",
+        "ModMatrixValue1",
+        "ModMatrixValue2",
+        "ModMatrixValue3",
+        "ModMatrixValue4",
+        "ModMatrixValue5",
+        "ModMatrixValue6",
+        "ModMatrixValue7",
+        "ModMatrixValue8",
+        "ModMatrixValue9",
+        "ModMatrixValue10",
+        "ModMatrixValue11",
+        "ModMatrixValue12",
+        "ModMatrixValue13",
+        "ModMatrixValue14",
+        "ModMatrixValue15",
+        "ModMatrixValue16",
+        "OscAWTFXVal",
+        "OscBWTFXVal",
+        "OscCWTFXVal",
+        "OscDWTFXVal",
+        "SamplerGrainInteronset",
+        "SamplerGrainRandom",
+        "SamplerGrainShape",
+        "WaveshaperDryWet",
+        "WaveshaperPreGain",
+        "WaveshaperLowCut",
+        "WaveshaperHighCut",
+        "WaveshaperDrive",
+        "WaveshaperGain"
+      ]
+    },
+    "categories": {
+      "map": {
+        "AR": "Arpeggio",
+        "AT": "Atmosphere",
+        "BA": "Bass",
+        "BR": "Brass",
+        "BL": "Bell",
+        "CH": "Chord",
+        "DK": "Drum kit",
+        "DR": "Drum",
+        "DL": "Drum loop",
+        "FX": "Effect",
+        "GT": "Guitar",
+        "IN": "Instrument",
+        "KB": "Keyboard",
+        "LD": "Lead",
+        "MA": "Mallet",
+        "OR": "Organ",
+        "OC": "Orchestral",
+        "PD": "Pad",
+        "PN": "Piano",
+        "PL": "Plucked",
+        "RI": "Riser",
+        "RD": "Reed",
+        "ST": "String",
+        "SY": "Synth",
+        "SQ": "Sequence / Split",
+        "TG": "Trancegate",
+        "VC": "Vocal / Voice",
+        "WW": "Woodwind"
+      }
+    }
+  },
+  "bypass": {
+    "effects": {
+      "PARAM[id=m_bEQOnOff]@text": "Off",
+      "PARAM[id=m_bEQOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bEQOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bChorusOnOff]@text": "Off",
+      "PARAM[id=m_bChorusOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bChorusOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bPhaserOnOff]@text": "Off",
+      "PARAM[id=m_bPhaserOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bPhaserOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bFlangerOnOff]@text": "Off",
+      "PARAM[id=m_bFlangerOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bFlangerOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bAtomizerOnOff]@text": "Off",
+      "PARAM[id=m_bAtomizerOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bAtomizerOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bDistortionOnOff]@text": "Off",
+      "PARAM[id=m_bDistortionOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bDistortionOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bBitcrushOnOff]@text": "Off",
+      "PARAM[id=m_bBitcrushOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bBitcrushOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bCombOnOff]@text": "Off",
+      "PARAM[id=m_bCombOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bCombOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bFormantOnOff]@text": "Off",
+      "PARAM[id=m_bFormantOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bFormantOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bDelayOnOff]@text": "Off",
+      "PARAM[id=m_bDelayOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bDelayOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bReverbOnOff]@text": "Off",
+      "PARAM[id=m_bReverbOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bReverbOnOff_bus3]@text": "Off",
+      "PARAM[id=m_bWaveshaperOnOff]@text": "Off",
+      "PARAM[id=m_bWaveshaperOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bWaveshaperOnOff_bus3]@text": "Off"
+    },
+    "eq": {
+      "PARAM[id=m_bEQOnOff]@text": "Off",
+      "PARAM[id=m_bEQOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bEQOnOff_bus3]@text": "Off"
+    },
+    "chorus": {
+      "PARAM[id=m_bChorusOnOff]@text": "Off",
+      "PARAM[id=m_bChorusOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bChorusOnOff_bus3]@text": "Off"
+    },
+    "phaser": {
+      "PARAM[id=m_bPhaserOnOff]@text": "Off",
+      "PARAM[id=m_bPhaserOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bPhaserOnOff_bus3]@text": "Off"
+    },
+    "flanger": {
+      "PARAM[id=m_bFlangerOnOff]@text": "Off",
+      "PARAM[id=m_bFlangerOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bFlangerOnOff_bus3]@text": "Off"
+    },
+    "atomizer": {
+      "PARAM[id=m_bAtomizerOnOff]@text": "Off",
+      "PARAM[id=m_bAtomizerOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bAtomizerOnOff_bus3]@text": "Off"
+    },
+    "distortion": {
+      "PARAM[id=m_bDistortionOnOff]@text": "Off",
+      "PARAM[id=m_bDistortionOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bDistortionOnOff_bus3]@text": "Off"
+    },
+    "bitcrush": {
+      "PARAM[id=m_bBitcrushOnOff]@text": "Off",
+      "PARAM[id=m_bBitcrushOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bBitcrushOnOff_bus3]@text": "Off"
+    },
+    "comb": {
+      "PARAM[id=m_bCombOnOff]@text": "Off",
+      "PARAM[id=m_bCombOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bCombOnOff_bus3]@text": "Off"
+    },
+    "formant": {
+      "PARAM[id=m_bFormantOnOff]@text": "Off",
+      "PARAM[id=m_bFormantOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bFormantOnOff_bus3]@text": "Off"
+    },
+    "delay": {
+      "PARAM[id=m_bDelayOnOff]@text": "Off",
+      "PARAM[id=m_bDelayOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bDelayOnOff_bus3]@text": "Off"
+    },
+    "reverb": {
+      "PARAM[id=m_bReverbOnOff]@text": "Off",
+      "PARAM[id=m_bReverbOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bReverbOnOff_bus3]@text": "Off"
+    },
+    "waveshaper": {
+      "PARAM[id=m_bWaveshaperOnOff]@text": "Off",
+      "PARAM[id=m_bWaveshaperOnOff_bus2]@text": "Off",
+      "PARAM[id=m_bWaveshaperOnOff_bus3]@text": "Off"
+    },
+    "osc_a": {
+      "PARAM[id=m_bOscOnOff_OscA]@text": "Off"
+    },
+    "osc_b": {
+      "PARAM[id=m_bOscOnOff_OscB]@text": "Off"
+    },
+    "osc_c": {
+      "PARAM[id=m_bOscOnOff_OscC]@text": "Off"
+    },
+    "osc_d": {
+      "PARAM[id=m_bOscOnOff_OscD]@text": "Off"
+    },
+    "noise": {
+      "PARAM[id=m_bNoiseOnOff]@text": "Off"
+    },
+    "sampler": {
+      "PARAM[id=m_bSamplerOnOff]@text": "Off"
+    },
+    "arpeggiator": {
+      "PARAM[id=m_bARPOnOff]@text": "Off"
+    }
+  },
+  "hints": [
+    "Vaporizer2 keeps each parameter as the text it shows (PARAM id=... text=...): matrix sources and destinations are those names (LFO1, MSEG2Env, Filter1Cutoff, OscAWTPos).",
+    "To modulate the filter, set a free slot to source LFO1, destination Filter1Cutoff, amount 40. Amount and curve run from -100 to 100; polarity Unipolar moves the destination one way only.",
+    "The modulation matrix is also in list_parameters (ModMatrix Source 1, ModMatrix Destination 1, ModMatrix Value 1...), so the DAW can automate it; edit_collection checks the names first.",
+    "category is a two-letter code: AR Arpeggio, AT Atmosphere, BA Bass, BR Brass, BL Bell, CH Chord, DK Drum kit, DR Drum, DL Drum loop, FX Effect, GT Guitar, IN Instrument, KB Keyboard, LD Lead, MA Mallet, OR Organ, OC Orchestral, PD Pad, PN Piano, PL Plucked, RI Riser, RD Reed, ST String, SY Synth, SQ Sequence / Split, TG Trancegate, VC Vocal / Voice, WW Woodwind. set_state_values on VASTvaporizer2@PatchCategory changes it.",
+    "Each oscillator (A-D) plays a wavetable; osc_N_wavetable is its name and osc_N_wavetable_frames how many positions it has. Sweep m_fOscWTPos_OscA (the parameter OscA WT Position or a matrix destination OscAWTPos) to hear it move.",
+    "render takes bypass groups (effects, reverb, delay, osc_b, noise, arpeggiator, ...) to hear a part alone; they change only the render."
+  ]
+}

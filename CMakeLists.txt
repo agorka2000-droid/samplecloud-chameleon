@@ -121,7 +121,8 @@ scc_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
     FontSemiBold ${SCC_FONT_DIR}/IBMPlexSansCondensed-SemiBold.ttf
     ProfileVital ${CMAKE_CURRENT_SOURCE_DIR}/profiles/vital.json
     ProfileOdin2 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/odin2.json
-    ProfileSurgeXt ${CMAKE_CURRENT_SOURCE_DIR}/profiles/surge-xt.json)
+    ProfileSurgeXt ${CMAKE_CURRENT_SOURCE_DIR}/profiles/surge-xt.json
+    ProfileVaporizer2 ${CMAKE_CURRENT_SOURCE_DIR}/profiles/vaporizer2.json)
 
 set(SCC_SOURCES
     src/build_date.h
