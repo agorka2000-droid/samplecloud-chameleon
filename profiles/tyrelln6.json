@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "id": "tyrelln6",
+  "title": "TyrellN6",
+  "match": {
+    "clap": [
+      "com.u-he.TyrellN6"
+    ],
+    "vst3": [
+      "D39D5B69D6AF42FA1234567874596E36"
+    ]
+  },
+  "container": "u-he",
+  "requires": {
+    "chameleon": "0.1.16"
+  },
+  "version": {
+    "path": "#Vers"
+  },
+  "fields": {
+    "name": {
+      "path": "#pgm",
+      "writable": false,
+      "description": "the preset file the synth loaded (Name.h2p); the synth writes it itself and keeps no other value"
+    },
+    "author": {
+      "path": "@Author",
+      "writable": true
+    },
+    "category": {
+      "path": "@Categories",
+      "writable": true,
+      "description": "u-he categories, comma-separated: Bass:Synth, Pads:Evolving"
+    },
+    "tags": {
+      "path": "@Character",
+      "writable": true,
+      "description": "u-he Character tags, comma-separated: Bright, Phat, Synthetic"
+    },
+    "features": {
+      "path": "@Features",
+      "writable": true,
+      "description": "u-he Features tags, comma-separated: Poly, Mono, Glide"
+    },
+    "comment": {
+      "path": "@Description",
+      "writable": true
+    },
+    "usage": {
+      "path": "@Usage",
+      "writable": true,
+      "description": "what the controllers do: MW = vibrato, AT = filter"
+    },
+    "bank": {
+      "path": "@Bank",
+      "writable": true
+    }
+  },
+  "collections": {
+    "matrix": {
+      "title": "Modulation matrix",
+      "description": "2 slots (PCore section): a source, scaled by depth and by a via source, to any target 'Module:Parameter'. The sources are also the parameters Matrix1/2 Source and ViaSrc; the target is only in the patch. A slot is free when its target is none:assigned and it has no source.",
+      "count": 2,
+      "item": "PCore",
+      "empty": {
+        "target": "none:assigned",
+        "source": 0,
+        "depth": 0,
+        "via_source": 0,
+        "via_depth": 0
+      },
+      "fields": {
+        "source": {
+          "path": "MMS{n}",
+          "values": "sources"
+        },
+        "target": {
+          "path": "MMT{n}",
+          "values": "targets"
+        },
+        "depth": {
+          "path": "MMD{n}",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "via_source": {
+          "path": "MMVS{n}",
+          "values": "sources"
+        },
+        "via_depth": {
+          "path": "MMVD{n}",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "list_of": "#ms"
+    },
+    "targets": {
+      "values": [
+        "none:assigned",
+        "VCC:Porta",
+        "VCC:Porta2",
+        "VCC:PRange",
+        "ENV1:Atk",
+        "ENV1:Dec",
+        "ENV1:Sus",
+        "ENV1:FR",
+        "ENV1:Rel",
+        "ENV1:Vel",
+        "ENV1:RMod",
+        "ENV1:LMod",
+        "ENV2:Atk",
+        "ENV2:Dec",
+        "ENV2:Sus",
+        "ENV2:FR",
+        "ENV2:Rel",
+        "ENV2:Vel",
+        "ENV2:RMod",
+        "ENV2:LMod",
+        "LFO1:Phse",
+        "LFO1:Dly",
+        "LFO1:DMD1",
+        "LFO1:Rate",
+        "LFO1:FMD1",
+        "LFO2:Phse",
+        "LFO2:Dly",
+        "LFO2:DMD1",
+        "LFO2:Rate",
+        "LFO2:FMD1",
+        "Tyrell:Shp1",
+        "Tyrell:TMDpt1",
+        "Tyrell:Shp2",
+        "Tyrell:Tune2",
+        "Tyrell:Fine2",
+        "Tyrell:TMDpt2",
+        "Tyrell:PWDpt",
+        "Tyrell:Detune",
+        "Tyrell:Sync",
+        "Tyrell:VtoD",
+        "Tyrell:Noise",
+        "Tyrell:OscVol1",
+        "Tyrell:OscVol2",
+        "Tyrell:SubVol",
+        "Tyrell:NseVol",
+        "Tyrell:RMVol",
+        "Tyrell:FBVol",
+        "Tyrell:Cutoff",
+        "Tyrell:FMDpt1",
+        "Tyrell:FMDpt2",
+        "Tyrell:KeyFol",
+        "Tyrell:Res",
+        "Tyrell:MxSp",
+        "Tyrell:ARDpt",
+        "VCA1:Vol",
+        "VCA1:Pan"
+      ]
+    }
+  },
+  "bypass": {
+    "chorus": {
+      "main/#Chrs1": 0
+    },
+    "effects": {
+      "main/#Chrs1": 0
+    }
+  },
+  "hints": [
+    "Paths: SECTION/key for a value of a section (VCF0/Cut), #pgm for the preset file name (read only: the synth writes it), @Author, @Categories, @Character, @Features, @Description, @Usage and @Bank for the preset browser's fields. dump_state shows the patch text; dump_state with path VCF0 shows one section, with path @Meta the browser fields.",
+    "The browser fields are empty on the init patch; set_state_values adds them. Categories, Character and Features are comma-separated u-he tags (Bass:Synth, Bright, Poly).",
+    "Modulation sources are numbered in the patch's #ms list (sources vocabulary): 0 is none.",
+    "TyrellN6's fixed modulation (TuneModSrc1/2, FreqModSrc1/2, PWSrc of the oscillators and filter) is in its parameters. The matrix's 2 slots reach any other knob: target Tyrell:Cutoff is the filter cutoff, Tyrell:Res resonance, VCA1:Pan the pan, ENV2:Dec a decay; module names as the patch has them (Tyrell is the oscillators, mixer and filter).",
+    "The synth drops a target it does not know (back to none:assigned); edit_collection checks the target against the targets vocabulary first."
+  ]
+}

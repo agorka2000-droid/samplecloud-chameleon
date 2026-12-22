@@ -2,12 +2,14 @@
 // Synth profiles: data that says where the meaningful parts of a synth's own state are (its patch
 // name, its modulation matrix, ...) and how to read and change them, so that an assistant can work
 // with more than the synth's parameters. A profile picks one of the container decoders built in
-// here (JSON, JUCE XML) and addresses values inside it; it carries no code. See
+// here (JSON, JUCE XML, Surge XT, u-he) and addresses values inside it; it carries no code. See
 // docs/synth-profiles.md in the SampleCloud repository for the format.
 //
 // Addressing: for "json" a JSON Pointer (/settings/modulations/{i}/source); for "juce-xml"
-// element@attribute (misc@patch_name) or element[key=value]@attribute. {i} is a slot's index from 0,
-// {n} from 1. A collection field path without a leading '/' or an '@' is relative to the item.
+// element@attribute (misc@patch_name) or element[key=value]@attribute; for "u-he" SECTION/key
+// (VCF0/Cut), #key (a header line: #pgm) or @Key (a field of the meta block: @Author). {i} is a
+// slot's index from 0, {n} from 1. A collection field path without a leading '/' or an '@' is
+// relative to the item (u-he: item "MM{n}", field "Dest1" -> MM3/Dest1).
 
 #include "host/hosted_plugin.h"
 
@@ -38,6 +40,13 @@ public:
     virtual std::string Dump(const std::string& path, size_t maxChars, size_t maxString = 0) const = 0;
     /// The keys under path that hold numbers (JSON objects), for "keys_of" vocabularies.
     virtual std::vector<std::string> NumericKeys(const std::string& path) const = 0;
+    /// The values of a list in the state (u-he's "#ms" lines), for "list_of" vocabularies: code k
+    /// is the k-th value.
+    virtual std::vector<std::string> List(const std::string& path) const
+    {
+        (void)path;
+        return {};
+    }
 
     // Elements that come and go (XML states: Surge XT keeps each modulation route as a <modrouting>
     // inside its destination parameter). An element is addressed by its tag and its ordinal: the
@@ -85,9 +94,16 @@ bool ValuesMatch(const nlohmann::json& a, const nlohmann::json& b);
 /// Base64 (RFC 4648) to bytes; false on characters outside the alphabet.
 bool DecodeBase64(const std::string& text, std::vector<uint8_t>& out);
 
-/// Decodes state with a container decoder: "json", "juce-xml", or "" to try each. Null and error if
-/// the state is not that.
+/// Decodes state with a container decoder: "json", "juce-xml", "surge", "u-he", or "" to try each.
+/// Null and error if the state is not that.
 std::unique_ptr<PatchDoc> DecodePatch(const std::string& container, const std::vector<uint8_t>& state, std::string& error);
+
+/// A u-he state's .h2p text, without the length header VST3 puts before it and the NULs after it;
+/// false if the state is not a u-he patch.
+bool UheStateText(const std::vector<uint8_t>& state, std::string& text);
+/// .h2p text (up to a NUL) as a state shaped like `like`, a u-he state: its length header, if it
+/// has one, and the bytes after its text. False if like is not a u-he state.
+bool UheStateLike(const std::vector<uint8_t>& like, const std::string& text, std::vector<uint8_t>& out);
 
 struct SynthProfile
 {

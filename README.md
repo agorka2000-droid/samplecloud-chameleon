@@ -181,11 +181,13 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 
 **Synth profiles** (`profiles/*.json`, `src/synth_profile.h`) say where a synth keeps the parts of a
 patch that are not parameters (its name, its modulation matrix) and how to read and change them: a
-container decoder built into Chameleon (`json`, `juce-xml`, `surge`) and paths inside it, with
-vocabularies that turn codes into names, collections of fixed slots (Vital's and Odin 2's matrix) or
+container decoder built into Chameleon (`json`, `juce-xml`, `surge`, and `u-he` for the `.h2p` patch
+text of u-he synths) and paths inside it, with vocabularies that turn codes into names (or take
+them from the state, as u-he's list of modulation sources), collections of fixed slots (Vital's,
+Odin 2's and u-he's matrix, Podolski's arpeggiator steps) or
 of elements that come and go (Surge XT's `<modrouting>` inside each destination parameter), and
 assets (Vital's wavetables) with their library folders and a generator template. They are data, not
-code. Built in: Vital, Odin 2, Surge XT and Vaporizer2. sample.cloud serves them too (`GET /v1/synth-profiles`,
+code. Built in: Vital, Odin 2, Surge XT, Vaporizer2, Podolski, TyrellN6 and Zebralette 3. sample.cloud serves them too (`GET /v1/synth-profiles`,
 fetched with the phrases, at most every 10 minutes, kept in
 `%LOCALAPPDATA%\sample.cloud\chameleon\synth-profiles.json` for when it is out of reach): a
 profile from there replaces the built-in one with the same `id`, and a new synth whose state a

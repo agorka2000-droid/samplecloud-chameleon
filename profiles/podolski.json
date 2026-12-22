@@ -1,0 +1,183 @@
+{
+  "schema": 1,
+  "id": "podolski",
+  "title": "Podolski",
+  "match": {
+    "clap": [
+      "com.u-he.Podolski"
+    ],
+    "vst3": [
+      "D39D5B69D6AF42FA12345678506F646F"
+    ]
+  },
+  "container": "u-he",
+  "requires": {
+    "chameleon": "0.1.16"
+  },
+  "version": {
+    "path": "#Vers"
+  },
+  "fields": {
+    "name": {
+      "path": "#pgm",
+      "writable": false,
+      "description": "the preset file the synth loaded (Name.h2p); the synth writes it itself and keeps no other value"
+    },
+    "author": {
+      "path": "@Author",
+      "writable": true
+    },
+    "category": {
+      "path": "@Categories",
+      "writable": true,
+      "description": "u-he categories, comma-separated: Bass:Synth, Pads:Evolving"
+    },
+    "tags": {
+      "path": "@Character",
+      "writable": true,
+      "description": "u-he Character tags, comma-separated: Bright, Phat, Synthetic"
+    },
+    "features": {
+      "path": "@Features",
+      "writable": true,
+      "description": "u-he Features tags, comma-separated: Poly, Mono, Glide"
+    },
+    "comment": {
+      "path": "@Description",
+      "writable": true
+    },
+    "usage": {
+      "path": "@Usage",
+      "writable": true,
+      "description": "what the controllers do: MW = vibrato, AT = filter"
+    },
+    "bank": {
+      "path": "@Bank",
+      "writable": true
+    },
+    "arp_steps": {
+      "path": "VCC/ArLL",
+      "writable": true,
+      "description": "how many of the 16 steps the arpeggiator plays (1-16)"
+    },
+    "arp_sync": {
+      "path": "VCC/ArSc",
+      "writable": true,
+      "description": "the arpeggiator's step length, a code (4 on the init patch)"
+    },
+    "arp_octaves": {
+      "path": "VCC/ArOct",
+      "writable": true,
+      "description": "0, 1 or 2 octave shifts after the note buffer"
+    },
+    "arp_order": {
+      "path": "VCC/ArOrd",
+      "writable": true,
+      "description": "0 by note, 1 as played"
+    },
+    "arp_loop": {
+      "path": "VCC/ArLp",
+      "writable": true,
+      "description": "0 forwards, 1 backwards, 2 forwards/backwards, 3 backwards/forwards"
+    }
+  },
+  "collections": {
+    "arp_steps": {
+      "title": "Arpeggiator steps",
+      "description": "The 16 steps of the arpeggiator / step sequencer (VCC section). They play when Mode is arpeggiator (the Mode parameter, VCC/Mode 3); arp_steps says how many. Every step is always there: change it, do not add or clear.",
+      "count": 16,
+      "item": "VCC",
+      "fields": {
+        "note": {
+          "path": "Amod{n}",
+          "values": "step_notes"
+        },
+        "gate": {
+          "path": "Agte{n}",
+          "values": "gates"
+        },
+        "length": {
+          "path": "Amul{n}",
+          "type": "number",
+          "min": 1,
+          "max": 4,
+          "values": [
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "voices": {
+          "path": "Avoc{n}",
+          "type": "number",
+          "min": 0,
+          "max": 6,
+          "values": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        "transpose": {
+          "path": "Atrp{n}",
+          "type": "number",
+          "min": -12,
+          "max": 12
+        },
+        "mod": {
+          "path": "AMDpt{n}",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "list_of": "#ms"
+    },
+    "step_notes": {
+      "map": {
+        "0": "next",
+        "1": "same",
+        "2": "first",
+        "3": "last"
+      }
+    },
+    "gates": {
+      "map": {
+        "0": "0 (shortest)",
+        "1": "1",
+        "2": "2",
+        "3": "3",
+        "4": "4 (longest)",
+        "5": "legato"
+      }
+    }
+  },
+  "bypass": {
+    "effects": {
+      "main/#Chrs": 0,
+      "main/#Dly1": 0
+    },
+    "chorus": {
+      "main/#Chrs": 0
+    },
+    "delay": {
+      "main/#Dly1": 0
+    }
+  },
+  "hints": [
+    "Paths: SECTION/key for a value of a section (VCF0/Cut), #pgm for the preset file name (read only: the synth writes it), @Author, @Categories, @Character, @Features, @Description, @Usage and @Bank for the preset browser's fields. dump_state shows the patch text; dump_state with path VCF0 shows one section, with path @Meta the browser fields.",
+    "The browser fields are empty on the init patch; set_state_values adds them. Categories, Character and Features are comma-separated u-he tags (Bass:Synth, Bright, Poly).",
+    "Podolski's modulation routing is in its parameters (TuneModSrc, Modsource1/2 of the filter, WarpModSrc...): use set_parameters. The profile adds the arpeggiator's 16 steps, which are not parameters, and the preset browser's fields.",
+    "Arpeggiator: set the Mode parameter to arpeggiator, then shape the steps with edit_collection arp_steps (note: next/same/first/last note of the held chord, gate 0-4 or legato, length 1-4 times the sync, voices 0 mutes the step, transpose in semitones, mod: the ArpModulator value a filter or oscillator Modsource can pick up).",
+    "Step lengths and arp_sync are codes of the synth; the Arp Step Mod parameters are the same values as the steps' mod."
+  ]
+}

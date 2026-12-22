@@ -654,6 +654,420 @@ std::unique_ptr<PatchDoc> DecodeSurge(const std::vector<uint8_t>& state, std::st
     return std::make_unique<XmlDoc>(s.substr(32, n), XmlWrap::Surge, s.substr(0, 32), s.substr(32 + n));
 }
 
+// -------------------------------------------------------------------------------------- u-he state
+// u-he synths (Podolski, TyrellN6, Zebralette 3; Diva, Hive and Zebra the same way) keep a patch as
+// the text of their .h2p preset files:
+//   #pgm=Name.h2p                    the preset's name
+//   /*@Meta ... */                   the preset browser's fields: a line "Author:", then 'the value'
+//   #AM=Podolski, #Vers=, #ms=...    header lines (#ms: the modulation sources, in code order)
+//   #cm=VCF0, then Cut=150.00 ...    sections of key=value lines
+//   // Section for ugly compressed binary Data ...   data the synth reads back as it is
+// then NULs. VST3 puts the length of what follows (4 bytes, little-endian) before the text; CLAP
+// does not. Paths: "#pgm" (a header line), "@Author" (a field of the meta block), "VCF0/Cut" (a key
+// in a section). A change replaces a value where it is; every other byte stays as it was.
+
+bool UheLooks(const std::vector<uint8_t>& s, size_t at)
+{
+    for (const char* lead : {"#pgm=", "#AM=", "/*@Meta"})
+    {
+        const size_t n = std::strlen(lead);
+        if (s.size() >= at + n && std::memcmp(s.data() + at, lead, n) == 0) return true;
+    }
+    return false;
+}
+
+/// A value of a key=value line: a number when it is only one ("150.00", "-12"), else the text.
+json UheValue(const std::string& v)
+{
+    if (!v.empty() && v.find_first_not_of("+-0123456789.") == std::string::npos)
+    {
+        char* end = nullptr;
+        const double d = std::strtod(v.c_str(), &end);
+        if (end == v.c_str() + v.size() && std::isfinite(d))
+        {
+            if (v.find('.') == std::string::npos && std::fabs(d) < 1e15) return json(static_cast<long long>(d));
+            return json(d);
+        }
+    }
+    return json(v);
+}
+
+/// A number as the synth writes the value it replaces: as many decimals ("55.10"), or a whole number.
+std::string UheNumber(const json& value, const std::string& old)
+{
+    const size_t dot = old.find('.');
+    const int decimals = dot == std::string::npos ? 0 : int(old.size() - dot - 1);
+    const double d = value.get<double>();
+    if (decimals == 0 && d == std::floor(d) && std::fabs(d) < 1e15) return std::to_string(static_cast<long long>(d));
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.*f", decimals > 0 ? decimals : 2, d);
+    return buf;
+}
+
+/// A meta value as u-he writes it inside quotes: \r\n for a line break, \' \" and \\.
+std::string UheMetaEscape(const std::string& v)
+{
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        const char c = v[i];
+        if (c == '\r' && i + 1 < v.size() && v[i + 1] == '\n') continue;
+        if (c == '\n') out += "\\r\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\'' || c == '"' || c == '\\') out += std::string("\\") + c;
+        else out += c;
+    }
+    return out;
+}
+
+std::string UheMetaUnescape(const std::string& v)
+{
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        if (v[i] != '\\' || i + 1 >= v.size())
+        {
+            out += v[i];
+            continue;
+        }
+        const char c = v[++i];
+        if (c == 'r') out += '\r';
+        else if (c == 'n') out += '\n';
+        else if (c == '\'' || c == '"' || c == '\\') out += c;
+        else out += std::string("\\") + c;
+    }
+    std::string lf; // line breaks as \n
+    for (size_t i = 0; i < out.size(); ++i)
+        if (!(out[i] == '\r' && i + 1 < out.size() && out[i + 1] == '\n')) lf += out[i];
+    return lf;
+}
+
+bool UheMetaKey(const std::string& key)
+{
+    return !key.empty() && key.size() <= 64 &&
+           std::all_of(key.begin(), key.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+}
+
+class UheDoc final : public PatchDoc
+{
+public:
+    UheDoc(std::string text, bool lengthHeader, uint32_t lengthExtra, std::string trail)
+        : m_text(std::move(text)), m_lengthHeader(lengthHeader), m_lengthExtra(lengthExtra), m_trail(std::move(trail))
+    {
+        m_container = "u-he";
+    }
+
+    const std::string& Text() const { return m_text; }
+    void SetText(std::string text) { m_text = std::move(text); }
+
+    bool Get(const std::string& path, json& out) const override
+    {
+        if (!path.empty() && path[0] == '@')
+        {
+            // a field the preset does not have is empty: Set adds it
+            const std::string key = path.substr(1);
+            if (!UheMetaKey(key)) return false;
+            size_t b = 0, e = 0;
+            out = MetaValue(key, b, e) ? json(UheMetaUnescape(m_text.substr(b, e - b))) : json("");
+            return true;
+        }
+        size_t b = 0, e = 0;
+        if (!Locate(path, b, e)) return false;
+        out = UheValue(m_text.substr(b, e - b));
+        return true;
+    }
+
+    bool Set(const std::string& path, const json& value) override
+    {
+        std::string text;
+        if (value.is_string()) text = value.get<std::string>();
+        else if (value.is_boolean()) text = value.get<bool>() ? "1" : "0";
+        else if (!value.is_number()) return false;
+        if (text.find('\0') != std::string::npos) return false;
+        if (!path.empty() && path[0] == '@')
+        {
+            const std::string key = path.substr(1);
+            if (!UheMetaKey(key)) return false;
+            if (value.is_number()) text = AttrText(value);
+            const std::string escaped = UheMetaEscape(text);
+            size_t b = 0, e = 0;
+            if (MetaValue(key, b, e))
+            {
+                m_text.replace(b, e - b, escaped);
+                return true;
+            }
+            const std::string entry = key + ":\n'" + escaped + "'\n\n";
+            size_t mb = 0, me = 0;
+            if (MetaBlock(mb, me))
+            {
+                m_text.insert(me, entry);
+                return true;
+            }
+            // no meta block yet: one after the #pgm line, where the synth puts it
+            size_t at = 0;
+            if (m_text.compare(0, 5, "#pgm=") == 0)
+            {
+                at = m_text.find('\n');
+                at = at == std::string::npos ? m_text.size() : at + 1;
+            }
+            m_text.insert(at, "/*@Meta\n\n" + entry + "*/\n\n");
+            return true;
+        }
+        size_t b = 0, e = 0;
+        if (!Locate(path, b, e)) return false;
+        if (value.is_number()) text = UheNumber(value, m_text.substr(b, e - b));
+        if (text.find_first_of("\r\n") != std::string::npos) return false;
+        m_text.replace(b, e - b, text);
+        return true;
+    }
+
+    std::vector<uint8_t> Encode() const override
+    {
+        std::string out;
+        if (m_lengthHeader)
+        {
+            const uint32_t len = uint32_t(m_text.size()) + m_lengthExtra;
+            for (int i = 0; i < 4; ++i) out += static_cast<char>(len >> (8 * i));
+        }
+        out += m_text;
+        out += m_trail;
+        return std::vector<uint8_t>(out.begin(), out.end());
+    }
+
+    std::string Dump(const std::string& path, size_t maxChars, size_t) const override
+    {
+        const size_t body = BodyEnd();
+        if (path.empty() || path == "/")
+        {
+            std::string s = m_text.substr(0, body);
+            if (body < m_text.size())
+                s += "\n(then " + std::to_string(m_text.size() - body) + " characters of the synth's packed data, kept as they are)";
+            return Cut(s, maxChars);
+        }
+        if (path == "@" || path == "@Meta")
+        {
+            size_t mb = 0, me = 0;
+            return MetaBlock(mb, me) ? Cut(m_text.substr(mb, me + 2 - mb), maxChars) : "(no meta block: @Author and the like are empty)";
+        }
+        if (path == "#")
+        {
+            std::string s;
+            ForHeaderLines([&](size_t b, size_t e) { s += m_text.substr(b, e - b) + "\n"; });
+            return Cut(s, maxChars);
+        }
+        if (path.find('/') != std::string::npos || path[0] == '#' || path[0] == '@')
+        {
+            json v;
+            return Get(path, v) ? Cut(path + " = " + v.dump(), maxChars) : "(nothing at " + path + ")";
+        }
+        size_t b = 0, e = 0;
+        if (!Section(path, b, e)) return "(no section #cm=" + path + ")";
+        return Cut(m_text.substr(b, e - b), maxChars);
+    }
+
+    /// The keys of a section that hold numbers.
+    std::vector<std::string> NumericKeys(const std::string& path) const override
+    {
+        std::vector<std::string> out;
+        size_t b = 0, e = 0;
+        if (!Section(path, b, e)) return out;
+        ForLines(LineAfter(b), e, [&](size_t lb, size_t le) {
+            const size_t eq = m_text.find('=', lb);
+            if (eq < le && m_text[lb] != '#' && UheValue(m_text.substr(eq + 1, le - eq - 1)).is_number()) out.push_back(m_text.substr(lb, eq - lb));
+        });
+        return out;
+    }
+
+    /// The values of a header line that repeats ("#ms": the modulation sources), in order.
+    std::vector<std::string> List(const std::string& path) const override
+    {
+        std::vector<std::string> out;
+        if (path.empty() || path[0] != '#') return out;
+        const std::string lead = path + "=";
+        ForHeaderLines([&](size_t b, size_t e) {
+            if (m_text.compare(b, lead.size(), lead) == 0) out.push_back(m_text.substr(b + lead.size(), e - b - lead.size()));
+        });
+        return out;
+    }
+
+private:
+    /// Where the line after the one at `at` begins (the end of the text if none).
+    size_t LineAfter(size_t at) const
+    {
+        const size_t nl = m_text.find('\n', at);
+        return nl == std::string::npos ? m_text.size() : nl + 1;
+    }
+
+    /// Calls fn(begin, end) for each line in [from, to), end before "\r\n" or "\n".
+    template <typename Fn>
+    void ForLines(size_t from, size_t to, Fn fn) const
+    {
+        if (from == std::string::npos) return;
+        to = std::min(to, m_text.size());
+        for (size_t b = from; b < to;)
+        {
+            size_t e = m_text.find('\n', b);
+            const size_t next = e == std::string::npos || e >= to ? to : e + 1;
+            if (e == std::string::npos || e > to) e = to;
+            if (e > b && m_text[e - 1] == '\r') --e;
+            fn(b, e);
+            b = next;
+        }
+    }
+
+    /// The meta block: mb at "/*@Meta", me at its "*/". It comes before the first section.
+    bool MetaBlock(size_t& mb, size_t& me) const
+    {
+        const size_t firstSection = m_text.find("\n#cm=");
+        mb = m_text.compare(0, 7, "/*@Meta") == 0 ? 0 : m_text.find("\n/*@Meta");
+        if (mb == std::string::npos || mb > firstSection) return false;
+        if (m_text[mb] == '\n') ++mb;
+        me = m_text.find("*/", mb);
+        return me != std::string::npos && me < firstSection;
+    }
+
+    /// The quoted value of a meta field: [b, e) between its quotes.
+    bool MetaValue(const std::string& key, size_t& b, size_t& e) const
+    {
+        size_t mb = 0, me = 0;
+        if (!MetaBlock(mb, me)) return false;
+        bool found = false;
+        size_t valueLine = std::string::npos;
+        ForLines(mb, me, [&](size_t lb, size_t le) {
+            if (found && valueLine == std::string::npos && le > lb) valueLine = lb;
+            if (!found && m_text.compare(lb, le - lb, key + ":") == 0) found = true;
+        });
+        if (valueLine == std::string::npos || m_text[valueLine] != '\'') return false;
+        b = valueLine + 1;
+        for (e = b; e < me; ++e)
+        {
+            if (m_text[e] == '\\') ++e;
+            else if (m_text[e] == '\'') return true;
+        }
+        return false;
+    }
+
+    /// Where the sections begin: the first line "#cm=" after the meta block.
+    size_t FirstSection() const
+    {
+        size_t mb = 0, me = 0;
+        const size_t from = MetaBlock(mb, me) ? me : 0;
+        if (from == 0 && m_text.compare(0, 4, "#cm=") == 0) return 0;
+        const size_t at = m_text.find("\n#cm=", from);
+        return at == std::string::npos ? m_text.size() : at + 1;
+    }
+
+    /// Where the text stops being key=value lines: the "// Section for ugly compressed binary
+    /// Data" comment (or "$$$$" data) after the sections.
+    size_t BodyEnd() const
+    {
+        size_t end = m_text.size();
+        bool done = false;
+        ForLines(FirstSection(), m_text.size(), [&](size_t b, size_t) {
+            if (!done && (m_text.compare(b, 2, "//") == 0 || m_text.compare(b, 4, "$$$$") == 0))
+            {
+                end = b;
+                done = true;
+            }
+        });
+        return end;
+    }
+
+    template <typename Fn>
+    void ForHeaderLines(Fn fn) const
+    {
+        size_t mb = 0, me = 0;
+        const bool meta = MetaBlock(mb, me);
+        ForLines(0, FirstSection(), [&](size_t b, size_t e) {
+            if (!meta || b < mb || b > me + 1) fn(b, e);
+        });
+    }
+
+    /// A section: [b, e) from its "#cm=" line to the next one (or the end of the sections).
+    bool Section(const std::string& name, size_t& b, size_t& e) const
+    {
+        const size_t body = BodyEnd();
+        b = e = std::string::npos;
+        ForLines(FirstSection(), body, [&](size_t lb, size_t le) {
+            if (m_text.compare(lb, 4, "#cm=") != 0) return;
+            if (b != std::string::npos && e == std::string::npos) e = lb;
+            else if (b == std::string::npos && m_text.compare(lb + 4, le - lb - 4, name) == 0 && le - lb - 4 == name.size()) b = lb;
+        });
+        if (b == std::string::npos) return false;
+        if (e == std::string::npos) e = body;
+        return true;
+    }
+
+    /// The value of "#key" (a header line) or "SECTION/key": [b, e) after the '='.
+    bool Locate(const std::string& path, size_t& b, size_t& e) const
+    {
+        b = e = std::string::npos;
+        if (path.empty()) return false;
+        if (path[0] == '#' && path.find('/') == std::string::npos)
+        {
+            const std::string lead = path + "=";
+            ForHeaderLines([&](size_t lb, size_t le) {
+                if (b == std::string::npos && m_text.compare(lb, lead.size(), lead) == 0)
+                {
+                    b = lb + lead.size();
+                    e = le;
+                }
+            });
+            return b != std::string::npos;
+        }
+        const size_t slash = path.find('/');
+        if (slash == std::string::npos || slash == 0 || slash + 1 >= path.size()) return false;
+        size_t sb = 0, se = 0;
+        if (!Section(path.substr(0, slash), sb, se)) return false;
+        const std::string lead = path.substr(slash + 1) + "=";
+        ForLines(LineAfter(sb), se, [&](size_t lb, size_t le) {
+            if (b == std::string::npos && m_text.compare(lb, lead.size(), lead) == 0)
+            {
+                b = lb + lead.size();
+                e = le;
+            }
+        });
+        return b != std::string::npos;
+    }
+
+    std::string m_text;
+    bool m_lengthHeader;
+    uint32_t m_lengthExtra; ///< bytes after the text that the length header counts (the NULs)
+    std::string m_trail;
+};
+
+std::unique_ptr<UheDoc> DecodeUheDoc(const std::vector<uint8_t>& state, std::string& error)
+{
+    size_t start = 0, limit = state.size();
+    bool header = false;
+    if (state.size() >= 8 && !UheLooks(state, 0))
+    {
+        const uint32_t n = uint32_t(state[0]) | uint32_t(state[1]) << 8 | uint32_t(state[2]) << 16 | uint32_t(state[3]) << 24;
+        if (n >= 4 && 4 + size_t(n) <= state.size() && UheLooks(state, 4))
+        {
+            header = true;
+            start = 4;
+            limit = 4 + size_t(n);
+        }
+    }
+    if (!header && !UheLooks(state, 0))
+    {
+        error = "the state is not a u-he patch (it does not start with #pgm=, #AM= or /*@Meta)";
+        return nullptr;
+    }
+    size_t end = start;
+    while (end < limit && state[end] != 0) ++end;
+    std::string text(state.begin() + long(start), state.begin() + long(end));
+    if (text.find("#AM=") == std::string::npos || text.find("\n#cm=") == std::string::npos)
+    {
+        error = "the u-he state has no #AM= line or no sections (#cm=)";
+        return nullptr;
+    }
+    return std::make_unique<UheDoc>(std::move(text), header, uint32_t(limit - end), std::string(state.begin() + long(end), state.end()));
+}
+
+std::unique_ptr<PatchDoc> DecodeUhe(const std::vector<uint8_t>& state, std::string& error) { return DecodeUheDoc(state, error); }
+
 // ------------------------------------------------------------------------------------ vocabularies
 
 /// A field's allowed values: raw value -> the name shown, in order.
@@ -693,6 +1107,12 @@ Vocabulary VocabularyOf(const SynthProfile& p, const PatchDoc& doc, const json& 
                 const long long code = std::strtoll(it.key().c_str(), &end, 10);
                 v.entries.emplace_back(*end == 0 ? json(code) : json(it.key()), it.value().get<std::string>());
             }
+        // the values of a list in the state, by their place in it (u-he's #ms: modulation sources)
+        if (spec.contains("list_of"))
+        {
+            long long code = 0;
+            for (const auto& name : doc.List(spec["list_of"].get<std::string>())) v.entries.emplace_back(json(code++), name);
+        }
         if (spec.contains("keys_of"))
         {
             for (const auto& x : spec.value("extra", json::array())) v.entries.emplace_back(x, x.get<std::string>());
@@ -852,17 +1272,38 @@ std::unique_ptr<PatchDoc> DecodePatch(const std::string& container, const std::v
     if (container == "json") return DecodeJson(state, error);
     if (container == "juce-xml") return DecodeJuceXml(state, error);
     if (container == "surge") return DecodeSurge(state, error);
+    if (container == "u-he") return DecodeUhe(state, error);
     if (container.empty())
     {
         std::string ignored;
         if (auto d = DecodeJson(state, ignored)) return d;
         if (auto d = DecodeJuceXml(state, ignored)) return d;
         if (auto d = DecodeSurge(state, ignored)) return d;
-        error = "Chameleon has no decoder for this state (neither JSON, JUCE XML nor Surge XT's XML)";
+        if (auto d = DecodeUhe(state, ignored)) return d;
+        error = "Chameleon has no decoder for this state (neither JSON, JUCE XML, Surge XT's XML nor a u-he patch)";
         return nullptr;
     }
     error = "unknown container \"" + container + "\"";
     return nullptr;
+}
+
+bool UheStateText(const std::vector<uint8_t>& state, std::string& text)
+{
+    std::string error;
+    auto doc = DecodeUheDoc(state, error);
+    if (!doc) return false;
+    text = doc->Text();
+    return true;
+}
+
+bool UheStateLike(const std::vector<uint8_t>& like, const std::string& text, std::vector<uint8_t>& out)
+{
+    std::string error;
+    auto doc = DecodeUheDoc(like, error);
+    if (!doc) return false;
+    doc->SetText(text.substr(0, std::strlen(text.c_str())));
+    out = doc->Encode();
+    return true;
 }
 
 bool ParseProfile(const std::string& text, SynthProfile& out, std::string& error)
@@ -950,7 +1391,7 @@ size_t RememberServerProfiles(const json& response, const std::string& version, 
             continue;
         }
         const std::string container = p.j.value("container", "");
-        if (container != "json" && container != "juce-xml" && container != "surge")
+        if (container != "json" && container != "juce-xml" && container != "surge" && container != "u-he")
         {
             skip("its container " + container + " needs a newer Chameleon");
             continue;
@@ -984,7 +1425,8 @@ double ServerProfilesAge()
 std::vector<SynthProfile> LoadProfiles(const std::string& overrideDir, std::vector<std::string>* problems)
 {
     std::vector<SynthProfile> out;
-    for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2(), embedded::ProfileSurgeXt(), embedded::ProfileVaporizer2()})
+    for (const EmbeddedFile& f : {embedded::ProfileVital(), embedded::ProfileOdin2(), embedded::ProfileSurgeXt(), embedded::ProfileVaporizer2(),
+                                  embedded::ProfilePodolski(), embedded::ProfileTyrellN6(), embedded::ProfileZebralette3()})
     {
         SynthProfile p;
         std::string error;

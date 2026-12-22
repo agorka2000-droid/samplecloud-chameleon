@@ -64,6 +64,21 @@ bool Matches(const std::string& text, const std::string& query)
     return true;
 }
 
+/// Whether text is valid UTF-8 (a JSON string carries it as it is).
+bool IsUtf8(const std::string& text)
+{
+    for (size_t i = 0; i < text.size();)
+    {
+        const auto c = static_cast<unsigned char>(text[i]);
+        const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (n == 0 || i + n > text.size()) return false;
+        for (size_t k = 1; k < n; ++k)
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) return false;
+        i += n;
+    }
+    return true;
+}
+
 json Ok(const json& value) { return {{"content", json::array({mcp::TextContent(value.dump(-1, ' ', false, json::error_handler_t::replace))})}, {"isError", false}}; }
 
 std::string PluginKey(const host::PluginDesc& d) { return std::string(host::FormatName(d.format)) + "|" + d.path + "|" + d.id; }
@@ -1057,10 +1072,17 @@ json McpHub::ExportState(Entry& e, const json& args)
                 const std::string xml = doc->Dump("", std::string::npos, 0);
                 data.assign(xml.begin(), xml.end());
             }
+            // u-he: the .h2p text without the length header; bytes that are not UTF-8 stay base64
+            else if (std::string h2p; container == "u-he" && UheStateText(data, h2p))
+            {
+                if (IsUtf8(h2p)) data.assign(h2p.begin(), h2p.end());
+                else container = "binary";
+            }
         }
     const bool text = container != "binary";
     const char* wrapNote = container == "juce-xml" ? "the XML of the synth's JUCE state block; import_state wraps it again"
                            : container == "surge"  ? "the patch XML of Surge XT's state; import_state puts its header and the current wavetables back"
+                           : container == "u-he"   ? "the synth's .h2p patch text; import_state puts the length header back where the synth has one"
                                                    : nullptr;
     if (ArgFlag(args, "inline"))
     {
@@ -1082,7 +1104,7 @@ json McpHub::ExportState(Entry& e, const json& args)
         char stamp[32];
         std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&now));
         name = synth + "-" + stamp + (what == "plugin" ? "-plugin" : "") +
-               (container == "json" ? ".json" : text ? ".xml" : ".bin");
+               (container == "json" ? ".json" : container == "u-he" ? ".h2p" : text ? ".xml" : ".bin");
     }
     const auto path = ExchangeFile(name);
     std::ofstream out(path, std::ios::binary);
@@ -1138,6 +1160,7 @@ void McpHub::ImportState(Entry& e, const json& args, Reply reply)
             std::string ignored;
             if (DecodePatch("json", d, ignored)) return std::string("JSON");
             if (DecodePatch("juce-xml", d, ignored) || DecodePatch("surge", d, ignored)) return std::string("XML");
+            if (DecodePatch("u-he", d, ignored)) return std::string("a u-he patch");
             return std::string("binary");
         };
         const std::string now = kindOf(probe), file = kindOf(data);
@@ -1173,6 +1196,8 @@ void McpHub::ImportState(Entry& e, const json& args, Reply reply)
             own.insert(own.end(), probe.begin() + 32 + long(old), probe.end());
         }
     }
+    // u-he .h2p text (export_state's, or a preset file) gets the length header back where the synth has one
+    if (std::string h2p; what == "own" && own.empty() && !xmlText && UheStateText(data, h2p)) UheStateLike(probe, h2p, own);
     if (own.empty()) own = data;
     json r = {{"instance", e.id}, {"bytes", data.size()}, {"what", what}, {"note", "the synth took it; render or describe_patch to check what it made of it"}};
     if (!path.empty()) r["file"] = path.u8string();
@@ -3395,8 +3420,9 @@ json McpHub::Tools()
                          })J",
                          json::array({"kind"}), true));
     tools.push_back(tool("dump_state", "Show the synth's state",
-                         "The synth's own state decoded as JSON or XML text (JUCE synths' XML, Surge XT's patch XML), or the part at "
-                         "path (a JSON Pointer such as /settings/lfos, or an XML element such as a_filter1_cutoff, with what it holds). "
+                         "The synth's own state decoded as JSON or XML text (JUCE synths' XML, Surge XT's patch XML) or a u-he patch's "
+                         ".h2p text, or the part at path (a JSON Pointer such as /settings/lfos, an XML element such as "
+                         "a_filter1_cutoff with what it holds, a u-he section such as VCF0, @Meta, or # for the header lines). "
                          "Strings over 200 characters (base64 waveforms, audio) show shortened unless full_strings. A state that is "
                          "neither (or raw: true) shows as bytes, a window at offset. For finding where a synth keeps something; "
                          "export_state gives all of it.",
@@ -3411,8 +3437,8 @@ json McpHub::Tools()
                          })J",
                          json::array(), true));
     tools.push_back(tool("set_state_values", "Change values in the synth's state",
-                         "Sets values at paths of the synth's own state as dump_state shows them (JSON Pointers, or XML "
-                         "element@attribute), for anything no profile covers. Only values that are there change. Chameleon reloads "
+                         "Sets values at paths of the synth's own state as dump_state shows them (JSON Pointers, XML "
+                         "element@attribute, or for u-he SECTION/key, #pgm and @Author), for anything no profile covers. Only values that are there change. Chameleon reloads "
                          "the synth and checks it kept each value; otherwise the state goes back as it was.",
                          R"J({
                              "values": {"type": "object", "description": "path -> value, e.g. {\"/settings/osc_1_level\": 0.5}"}
@@ -3420,7 +3446,7 @@ json McpHub::Tools()
                          json::array({"values"}), false));
     tools.push_back(tool("export_state", "Get the synth's whole state",
                          "The synth's whole state, to read or edit with your own tools: JSON and XML as text (JUCE synths and Surge "
-                         "XT give their XML without the binary wrapping), other states as their bytes. Written to a file in "
+                         "XT give their XML without the binary wrapping, u-he synths their .h2p text), other states as their bytes. Written to a file in "
                          "Chameleon's exchange folder, or with inline: true returned in the reply (text, or base64 for binary), for "
                          "clients that cannot read that folder. own: the synth's own state (default); plugin: the state as the "
                          "plugin format stores it.",
@@ -3434,12 +3460,12 @@ json McpHub::Tools()
                          "Loads a whole state into the synth: from a file in the exchange folder (export_state's, edited, or one you "
                          "wrote there), or given in the call as text (JSON or XML, as export_state returns it) or base64, for clients "
                          "that cannot write files there. XML gets the wrapping the synth expects back (the JUCE block header; for "
-                         "Surge XT its header and the wavetables of the current state). If the synth refuses it, its state goes back "
+                         "Surge XT its header and the wavetables of the current state), u-he .h2p text its length header. If the synth refuses it, its state goes back "
                          "as it was. Take a snapshot first to compare. To change a few values, set_state_values or edit_collection "
                          "send far less.",
                          R"J({
                              "file": {"type": "string", "description": "a name in the exchange folder, or a full path inside it"},
-                             "text": {"type": "string", "description": "instead of file: the state as text (JSON or XML)"},
+                             "text": {"type": "string", "description": "instead of file: the state as text (JSON, XML or u-he .h2p)"},
                              "base64": {"type": "string", "description": "instead of file: the state's bytes"},
                              "what": {"type": "string", "enum": ["own", "plugin"]},
                              "force": {"type": "boolean", "description": "load a state that does not look like this synth's"}

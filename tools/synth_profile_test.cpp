@@ -1,12 +1,14 @@
 // synth_profile_test: the built-in profiles parse, and describe / edit work on state shaped like
-// Vital's (JSON), Odin 2's (a JUCE XML block) and Surge XT's ("sub3", XML, wavetables). Exit code 0
-// when all pass.
+// Vital's (JSON), Odin 2's (a JUCE XML block), Surge XT's ("sub3", XML, wavetables) and u-he's (.h2p
+// text). Exit code 0 when all pass.
 
 #include "synth_profile.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -28,10 +30,28 @@ std::vector<uint8_t> Bytes(const std::string& s) { return std::vector<uint8_t>(s
 
 int Run();
 
-int main()
+/// Each file a synth's own state: it decodes, and encodes back to the same bytes.
+int RoundTrip(int argc, char** argv)
+{
+    int failed = 0;
+    for (int i = 1; i < argc; ++i)
+    {
+        std::ifstream in(argv[i], std::ios::binary);
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string error;
+        auto doc = scc::DecodePatch("", bytes, error);
+        const bool same = doc && doc->Encode() == bytes;
+        std::printf("%s %s: %s, %zu bytes\n", same ? "same" : "FAIL", argv[i], doc ? doc->Container().c_str() : error.c_str(), bytes.size());
+        failed += same ? 0 : 1;
+    }
+    return failed ? 1 : 0;
+}
+
+int main(int argc, char** argv)
 {
     try
     {
+        if (argc > 1) return RoundTrip(argc, argv); // synth-profile-test state files...: decode and encode real states
         return Run();
     }
     catch (const std::exception& e)
@@ -47,7 +67,7 @@ int Run()
     using nlohmann::json;
     std::vector<std::string> problems;
     const auto profiles = LoadProfiles("", &problems);
-    Expect("built-in profiles", profiles.size() == 4 && problems.empty());
+    Expect("built-in profiles", profiles.size() == 7 && problems.empty());
 
     host::PluginDesc vital;
     vital.format = host::Format::Vst3;
@@ -261,6 +281,155 @@ int Run()
     vclear.clear = true;
     Expect("vaporizer2 clear", EditCollection(*vpp, *vagain, vclear, index, error) && DescribePatch(*vpp, *vagain)["collections"]["modulations"]["free"] == 16, error);
 
+    // u-he (TyrellN6 here): the .h2p text, with a length header in VST3 and without in CLAP, then
+    // NULs; the packed data after "// Section for ugly..." is kept as it is and not read
+    const std::string h2p = "#pgm=initialize.h2p\n#AM=TyrellN6\n#Vers=30000\n#Endian=little\n#nm=4\n#ms=none\n#ms=ModWhl\n#ms=LFO1\n#ms=LFO2\n"
+                            "#nv=1\n#mv=Gate\n#cm=main\nCcOp=100.00\n#Chrs1=1\n"
+                            "#cm=PCore\nMMT1=none:assigned\nMMS1=0\nMMD1=0.00\nMMVS1=0\nMMVD1=0.00\nMMT2=none:assigned\nMMS2=0\nMMD2=0.00\nMMVS2=0\nMMVD2=0.00\n"
+                            "#cm=LFO1\nSync=2\nRate=0.00\n#cm=Tyrell\nSync=0.00\nCutoff=150.00\nRes=0.00\n\n\n\n"
+                            "// Section for ugly compressed binary Data\n// DON'T TOUCH THIS\n\n$$$$12\n?abc:Cutoff=1\n";
+    const std::string uclap = h2p + std::string(2, '\0');
+    std::string uvst3;
+    for (int i = 0; i < 4; ++i) uvst3 += static_cast<char>(uint32_t(uclap.size()) >> (8 * i));
+    uvst3 += uclap;
+    host::PluginDesc tyrell;
+    tyrell.format = host::Format::Clap;
+    tyrell.id = "com.u-he.TyrellN6";
+    const SynthProfile* up = MatchProfile(profiles, tyrell);
+    Expect("tyrelln6 matched", up && up->id == "tyrelln6" && up->j.value("container", "") == "u-he");
+    if (!up) return 1;
+    for (const std::string* form : std::vector<const std::string*>{&uclap, &uvst3})
+    {
+        auto u = DecodePatch("u-he", Bytes(*form), error);
+        Expect("u-he decodes", u && u->Container() == "u-he", error);
+        if (!u) return 1;
+        Expect("u-he round trip", u->Encode() == Bytes(*form));
+        Expect("u-he auto decode", DecodePatch("", Bytes(*form), error) && DecodePatch("", Bytes(*form), error)->Container() == "u-he");
+        Expect("u-he not xml", !DecodePatch("juce-xml", Bytes(*form), error) && !DecodePatch("json", Bytes(*form), error));
+        json uv;
+        Expect("u-he header", u->Get("#pgm", uv) && uv == "initialize.h2p" && u->Get("#Vers", uv) && uv == 30000);
+        Expect("u-he section key", u->Get("Tyrell/Cutoff", uv) && uv == 150.0 && u->Get("PCore/MMT1", uv) && uv == "none:assigned" &&
+                                       u->Get("LFO1/Sync", uv) && uv == 2 && u->Get("Tyrell/Sync", uv) && uv == 0.0 && u->Get("main/#Chrs1", uv) && uv == 1);
+        Expect("u-he absent", !u->Get("Tyrell/Nope", uv) && !u->Get("Nope/Cutoff", uv) && !u->Get("#nope", uv) && !u->Get("Cutoff", uv));
+        Expect("u-he packed data not read", !u->Get("Tyrell/?abc:Cutoff", uv) && u->Dump("", 100000).find("$$$$") == std::string::npos &&
+                                                u->Dump("", 100000).find("packed data") != std::string::npos,
+               u->Dump("", 100000));
+        Expect("u-he no meta", u->Get("@Author", uv) && uv == "" && !u->Get("@Not a key", uv));
+        Expect("u-he sources list", u->List("#ms") == std::vector<std::string>{"none", "ModWhl", "LFO1", "LFO2"});
+        Expect("u-he dump section", u->Dump("Tyrell", 1000) == "#cm=Tyrell\nSync=0.00\nCutoff=150.00\nRes=0.00\n\n\n\n", u->Dump("Tyrell", 1000));
+        std::string h2pText;
+        std::vector<uint8_t> back;
+        Expect("u-he text", UheStateText(Bytes(*form), h2pText) && h2pText == h2p && UheStateLike(Bytes(*form), h2pText, back) && back == Bytes(*form));
+
+        d = DescribePatch(*up, *u);
+        Expect("u-he describe", d["fields"]["name"] == "initialize.h2p" && d["fields"]["author"] == "" && d["synth_version"] == 30000 &&
+                                    d["collections"]["matrix"]["free"] == 2,
+               d.dump());
+        ItemEdit ue;
+        ue.collection = "matrix";
+        ue.set = {{"source", "LFO1"}, {"target", "Tyrell:Cutoff"}, {"depth", 40}};
+        Expect("u-he add route", EditCollection(*up, *u, ue, index, error) && index == 0, error);
+        ItemEdit ubad;
+        ubad.collection = "matrix";
+        ubad.set = {{"source", "LFO1"}, {"target", "Foo:Bar"}};
+        Expect("u-he unknown target", !EditCollection(*up, *u, ubad, index, error));
+        ubad.set = {{"source", "LFO9"}, {"target", "Tyrell:Res"}};
+        Expect("u-he unknown source", !EditCollection(*up, *u, ubad, index, error));
+        Expect("u-he number formats", u->Set("Tyrell/Res", 55.1) && u->Set("LFO1/Sync", 3) && !u->Set("Tyrell/Res", "a\nb") && u->Set("#pgm", "My Bass"));
+        // the browser fields: a meta block after #pgm, with u-he's escapes
+        Expect("u-he add meta", u->Set("@Author", "me") && u->Set("@Description", "line 1\nit's \"x\""));
+        const auto uenc = u->Encode();
+        std::string utext;
+        Expect("u-he encoded text", UheStateText(uenc, utext), "");
+        Expect("u-he edits in place",
+               utext.find("#pgm=My Bass\n/*@Meta\n\nAuthor:\n'me'\n\nDescription:\n'line 1\\r\\nit\\'s \\\"x\\\"'\n\n*/\n\n#AM=TyrellN6\n") == 0 &&
+                   utext.find("MMT1=Tyrell:Cutoff\nMMS1=2\nMMD1=40.00\n") != std::string::npos && utext.find("Res=55.10\n") != std::string::npos &&
+                   utext.find("#cm=LFO1\nSync=3\n") != std::string::npos && utext.find("$$$$12\n?abc:Cutoff=1\n") != std::string::npos,
+               utext);
+        if (form == &uvst3)
+            Expect("u-he length header", uenc.size() > 4 && (uint32_t(uenc[0]) | uint32_t(uenc[1]) << 8 | uint32_t(uenc[2]) << 16 | uint32_t(uenc[3]) << 24) == uenc.size() - 4);
+        else
+            Expect("u-he no length header", uenc[0] == '#' && uenc.size() == utext.size() + 2 && uenc.back() == 0);
+        auto uagain = DecodePatch("u-he", uenc, error);
+        Expect("u-he meta read back", uagain && uagain->Get("@Description", uv) && uv == "line 1\nit's \"x\"" && uagain->Get("@Author", uv) && uv == "me");
+        Expect("u-he route read back", uagain && ReadItem(*up, *uagain, "matrix", 0)["target"] == "Tyrell:Cutoff" &&
+                                           ReadItem(*up, *uagain, "matrix", 0)["source"] == "LFO1" && ItemMatches(*up, *uagain, ue, 0));
+        Expect("u-he meta replaced", uagain && uagain->Set("@Author", "you") && uagain->Set("@Categories", "Bass:Synth") && uagain->Get("@Author", uv) &&
+                                         uv == "you" && uagain->Get("@Categories", uv) && uv == "Bass:Synth" && uagain->Get("@Description", uv) &&
+                                         uv == "line 1\nit's \"x\"");
+        ItemEdit uclear;
+        uclear.collection = "matrix";
+        uclear.index = 0;
+        uclear.clear = true;
+        Expect("u-he clear", uagain && EditCollection(*up, *uagain, uclear, index, error) && DescribePatch(*up, *uagain)["collections"]["matrix"]["free"] == 2,
+               error);
+    }
+    // a meta block that is there: values with u-he's escapes, a field added before its end
+    {
+        const std::string withMeta = "#pgm=Abc.h2p\n/*@Meta\n\nAuthor:\n'Viktor'\n\nDescription:\n'Nasty\\r\\nbass. It\\'s'\n\n*/\n\n#AM=TyrellN6\n#cm=main\nCcOp=100.00\n";
+        auto m = DecodePatch("u-he", Bytes(withMeta + std::string(2, '\0')), error);
+        json mv;
+        Expect("u-he meta", m && m->Get("@Author", mv) && mv == "Viktor" && m->Get("@Description", mv) && mv == "Nasty\nbass. It's", error);
+        Expect("u-he meta add", m && m->Set("@Usage", "MW = vibrato") && m->Get("@Usage", mv) && mv == "MW = vibrato" &&
+                                    m->Dump("@Meta", 1000).find("'Nasty\\r\\nbass. It\\'s'\n\nUsage:\n'MW = vibrato'\n\n*/") != std::string::npos,
+               m ? m->Dump("@Meta", 1000) : "");
+        Expect("u-he not a patch", !DecodePatch("u-he", Bytes("#AM=x\nno sections"), error) && !DecodePatch("u-he", Bytes("hello"), error));
+    }
+    // Podolski's arpeggiator steps and Zebralette 3's matrix rows: same decoder, their own profiles
+    {
+        host::PluginDesc pod;
+        pod.format = host::Format::Vst3;
+        pod.id = "D39D5B69D6AF42FA12345678506F646F";
+        host::PluginDesc zeb;
+        zeb.format = host::Format::Clap;
+        zeb.id = "com.u-he.Zebralette3";
+        const SynthProfile* pp = MatchProfile(profiles, pod);
+        const SynthProfile* zp = MatchProfile(profiles, zeb);
+        Expect("u-he profiles matched", pp && pp->id == "podolski" && zp && zp->id == "zebralette3");
+        if (!pp || !zp) return 1;
+        std::string vcc = "#pgm=initialize.h2p\n#AM=Podolski\n#Vers=10203\n#ms=none\n#ms=ArpModulator\n#cm=VCC\nMode=3\nArLL=16\n";
+        for (int n = 1; n <= 16; ++n)
+        {
+            const std::string k = std::to_string(n);
+            vcc += "Agte" + k + "=2\nAtrp" + k + "=0\nAvoc" + k + "=1\nAmul" + k + "=1\nAmod" + k + "=0\nAMDpt" + k + "=0.00\n";
+        }
+        auto pd = DecodePatch("u-he", Bytes(vcc), error);
+        Expect("podolski decodes", pd != nullptr, error);
+        if (!pd) return 1;
+        Expect("podolski steps", DescribePatch(*pp, *pd)["collections"]["arp_steps"]["items"].size() == 16 &&
+                                     ReadItem(*pp, *pd, "arp_steps", 0)["note"] == "next" && ReadItem(*pp, *pd, "arp_steps", 0)["gate"] == 2);
+        ItemEdit step;
+        step.collection = "arp_steps";
+        step.index = 1;
+        step.set = {{"note", "last"}, {"transpose", 7}, {"gate", "legato"}, {"length", 2}};
+        Expect("podolski step edit", EditCollection(*pp, *pd, step, index, error) && index == 1, error);
+        step.set = {{"transpose", 13}};
+        Expect("podolski step range", !EditCollection(*pp, *pd, step, index, error));
+        const auto penc = pd->Encode();
+        const std::string ptext(penc.begin(), penc.end());
+        Expect("podolski step text", ptext.find("Agte2=5\nAtrp2=7\nAvoc2=1\nAmul2=2\nAmod2=3\n") != std::string::npos, ptext.substr(0, 600));
+
+        std::string mm = "#pgm=initialize.h2p\n#AM=Zebralette3\n#Vers=1\n#ms=none\n#ms=ModWhl\n#ms=LFO 1\n";
+        for (int n = 1; n <= 6; ++n)
+            mm += "#cm=MM" + std::to_string(n) +
+                  "\nActive=1\nSource=0\nVia=0\nDest1=none:assigned\nDepth1=0.00\nCurve1=2\nDest2=none:assigned\nDepth2=0.00\nCurve2=2\n";
+        mm += "#cm=OSC1\nPitch=0.00\n";
+        auto zd = DecodePatch("u-he", Bytes(mm), error);
+        Expect("zebralette decodes", zd != nullptr, error);
+        if (!zd) return 1;
+        Expect("zebralette all free", DescribePatch(*zp, *zd)["collections"]["matrix"]["free"] == 6);
+        ItemEdit row;
+        row.collection = "matrix";
+        row.set = {{"source", "LFO 1"}, {"target_1", "OSC1:Pitch"}, {"depth_1", 24}, {"target_2", "MM1:Depth1"}, {"depth_2", -10.5}};
+        Expect("zebralette add row", EditCollection(*zp, *zd, row, index, error) && index == 0, error);
+        const auto zenc = zd->Encode();
+        const std::string ztext(zenc.begin(), zenc.end());
+        Expect("zebralette row text",
+               ztext.find("#cm=MM1\nActive=1\nSource=2\nVia=0\nDest1=OSC1:Pitch\nDepth1=24.00\nCurve1=2\nDest2=MM1:Depth1\nDepth2=-10.50\n") != std::string::npos,
+               ztext.substr(0, 500));
+        Expect("zebralette free after", DescribePatch(*zp, *DecodePatch("u-he", zenc, error))["collections"]["matrix"]["free"] == 5);
+    }
+
     // Surge XT: a 32-byte header (the XML's size, then six wavetable sizes), the patch XML, the
     // wavetables; routes are <modrouting> inside their destination parameter
     host::PluginDesc surge;
@@ -377,12 +546,19 @@ int Run()
     obxf.id = "org.surge-synth-team.OB-Xf";
     const SynthProfile* mo = MatchProfile(merged, obxf);
     const SynthProfile* ms = MatchProfile(merged, surge);
-    Expect("server profile adds a synth", merged.size() == 5 && mo && mo->source == "sample.cloud");
+    Expect("server profile adds a synth", merged.size() == 8 && mo && mo->source == "sample.cloud");
     Expect("server profile replaces the built-in", ms && ms->title == "Surge XT (server)" && ms->source == "sample.cloud");
     // an older Chameleon skips what needs a newer one; the disk cache never replaces a fresh answer
     skipped.clear();
     Expect("older chameleon skips", RememberServerProfiles(served, "0.1.12", false, &skipped) == 1 && skipped.size() == 4, json(skipped).dump());
     Expect("cache keeps the fresh answer", MatchProfile(LoadProfiles(""), surge)->title == "Surge XT (server)");
+    // a u-he profile needs the Chameleon that has the decoder
+    json uheServed = {{"profiles", json::array({{{"schema", 1}, {"id", "diva"}, {"container", "u-he"}, {"requires", {{"chameleon", "0.1.16"}}},
+                                                  {"match", {{"clap", {"com.u-he.Diva"}}}}}})}};
+    skipped.clear();
+    Expect("u-he profile skipped by 0.1.15", RememberServerProfiles(uheServed, "0.1.15", true, &skipped) == 0 && skipped.size() == 1, json(skipped).dump());
+    skipped.clear();
+    Expect("u-he profile taken by 0.1.16", RememberServerProfiles(uheServed, "0.1.16", true, &skipped) == 1 && skipped.empty(), json(skipped).dump());
 
     if (g_failed) return 1;
     std::printf("synth_profile: all passed\n");

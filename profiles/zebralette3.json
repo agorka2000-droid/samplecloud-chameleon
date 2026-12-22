@@ -1,0 +1,231 @@
+{
+  "schema": 1,
+  "id": "zebralette3",
+  "title": "Zebralette 3",
+  "match": {
+    "clap": [
+      "com.u-he.Zebralette3"
+    ],
+    "vst3": [
+      "D39D5B69D6AF42FA123456785A334C45"
+    ]
+  },
+  "container": "u-he",
+  "requires": {
+    "chameleon": "0.1.16"
+  },
+  "version": {
+    "path": "#Vers"
+  },
+  "fields": {
+    "name": {
+      "path": "#pgm",
+      "writable": false,
+      "description": "the preset file the synth loaded (Name.h2p); the synth writes it itself and keeps no other value"
+    },
+    "author": {
+      "path": "@Author",
+      "writable": true
+    },
+    "category": {
+      "path": "@Categories",
+      "writable": true,
+      "description": "u-he categories, comma-separated: Bass:Synth, Pads:Evolving"
+    },
+    "tags": {
+      "path": "@Character",
+      "writable": true,
+      "description": "u-he Character tags, comma-separated: Bright, Phat, Synthetic"
+    },
+    "features": {
+      "path": "@Features",
+      "writable": true,
+      "description": "u-he Features tags, comma-separated: Poly, Mono, Glide"
+    },
+    "comment": {
+      "path": "@Description",
+      "writable": true
+    },
+    "usage": {
+      "path": "@Usage",
+      "writable": true,
+      "description": "what the controllers do: MW = vibrato, AT = filter"
+    },
+    "bank": {
+      "path": "@Bank",
+      "writable": true
+    }
+  },
+  "collections": {
+    "matrix": {
+      "title": "Modulation matrix",
+      "description": "6 rows (sections MM1-MM6): a source, scaled by a via source, to two targets 'Module:Parameter', each with its own depth and curve. Source, via and the depths are also parameters (Source, Via Source, Depth #1/#2); the targets and curves are only in the patch. A row is free when it has no source, no via and both targets are none:assigned.",
+      "count": 6,
+      "item": "MM{n}",
+      "empty": {
+        "source": 0,
+        "via": 0,
+        "target_1": "none:assigned",
+        "depth_1": 0,
+        "target_2": "none:assigned",
+        "depth_2": 0
+      },
+      "fields": {
+        "source": {
+          "path": "Source",
+          "values": "sources"
+        },
+        "via": {
+          "path": "Via",
+          "values": "sources"
+        },
+        "target_1": {
+          "path": "Dest1",
+          "values": "targets"
+        },
+        "depth_1": {
+          "path": "Depth1",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "curve_1": {
+          "path": "Curve1",
+          "type": "number"
+        },
+        "target_2": {
+          "path": "Dest2",
+          "values": "targets"
+        },
+        "depth_2": {
+          "path": "Depth2",
+          "type": "number",
+          "min": -100,
+          "max": 100
+        },
+        "curve_2": {
+          "path": "Curve2",
+          "type": "number"
+        },
+        "active": {
+          "path": "Active",
+          "type": "number",
+          "values": [
+            0,
+            1
+          ]
+        }
+      }
+    }
+  },
+  "vocabularies": {
+    "sources": {
+      "list_of": "#ms"
+    },
+    "targets": {
+      "values": [
+        "none:assigned",
+        "VCC:Porta",
+        "VCC:FTun",
+        "Env1:Attack",
+        "Env1:Decay",
+        "Env1:Sustain",
+        "Env1:Release",
+        "Env1:Vel",
+        "LFO1:Phse",
+        "LFO1:Dly",
+        "LFO1:DMD1",
+        "LFO1:Rate",
+        "LFO1:FMD1",
+        "LFO2:Phse",
+        "LFO2:Dly",
+        "LFO2:DMD1",
+        "LFO2:Rate",
+        "LFO2:FMD1",
+        "MSEG1:Attack",
+        "MSEG1:Loop",
+        "MSEG1:Release",
+        "MSEG1:Vel",
+        "MSEG1:CMorph",
+        "MSEG1:MrphDpt",
+        "OSC1:Pitch",
+        "OSC1:PiMDpt",
+        "OSC1:Pos",
+        "OSC1:PosDpt",
+        "OSC1:Vol",
+        "OSC1:VolDpt",
+        "OSC1:Pan",
+        "OSC1:PanDpt",
+        "OSC1:Width",
+        "OSC1:WidDpt",
+        "OSC1:Detune",
+        "OSC1:SpecDis",
+        "OSC1:SpecDpt",
+        "OSC1:SpecNos",
+        "OSC1:RepSeed",
+        "OSC1:SpecMrf",
+        "OSC1:Cluster",
+        "Osc1FX1:Value",
+        "Osc1FX1:Depth",
+        "Osc1FX1:Morph",
+        "Osc1FX1:Center",
+        "Osc1FX2:Value",
+        "Osc1FX2:Depth",
+        "Osc1FX2:Morph",
+        "Osc1FX2:Center",
+        "Mix1:Vol",
+        "Mix1:Pan",
+        "Delay:Width",
+        "Delay:Mix",
+        "Delay:FeedBck",
+        "Delay:HP",
+        "Delay:LP",
+        "Delay:Diffuse",
+        "Delay:TimeScl",
+        "Delay:Wow",
+        "Delay:Pan",
+        "Reverb:Pre",
+        "Reverb:Damp",
+        "Reverb:Decay",
+        "Reverb:Size",
+        "Reverb:Tone",
+        "Reverb:Width",
+        "Reverb:Mix",
+        "Reverb:Pan",
+        "main:CcOp",
+        "MM1:Depth1",
+        "MM1:Depth2",
+        "MM2:Depth1",
+        "MM2:Depth2",
+        "MM3:Depth1",
+        "MM3:Depth2",
+        "MM4:Depth1",
+        "MM4:Depth2",
+        "MM5:Depth1",
+        "MM5:Depth2",
+        "MM6:Depth1",
+        "MM6:Depth2"
+      ]
+    }
+  },
+  "bypass": {
+    "effects": {
+      "main/#Delay": 0,
+      "main/#Reverb": 0
+    },
+    "delay": {
+      "main/#Delay": 0
+    },
+    "reverb": {
+      "main/#Reverb": 0
+    }
+  },
+  "hints": [
+    "Paths: SECTION/key for a value of a section (VCF0/Cut), #pgm for the preset file name (read only: the synth writes it), @Author, @Categories, @Character, @Features, @Description, @Usage and @Bank for the preset browser's fields. dump_state shows the patch text; dump_state with path VCF0 shows one section, with path @Meta the browser fields.",
+    "The browser fields are empty on the init patch; set_state_values adds them. Categories, Character and Features are comma-separated u-he tags (Bass:Synth, Bright, Poly).",
+    "Modulation sources are numbered in the patch's #ms list (sources vocabulary): 0 is none.",
+    "Zebralette 3's matrix: 6 rows, each a source to two targets. target OSC1:Pitch is the oscillator's pitch, OSC1:Pos the wavetable position, OSC1:Vol its volume, Osc1FX1:Value the first spectral/wave effect, Reverb:Mix, Delay:Mix; MMk:Depth1 modulates another row's depth.",
+    "Curves are the synth's codes (2 on the init patch, linear); the knobs' own Src/Dpt pairs (PiMSrc, PosSrc, VolSrc...) are parameters.",
+    "The synth drops a target it does not know (back to none:assigned); edit_collection checks the target against the targets vocabulary first."
+  ]
+}

@@ -23,6 +23,9 @@ EmbeddedFile ProfileVital();
 EmbeddedFile ProfileOdin2();
 EmbeddedFile ProfileSurgeXt();
 EmbeddedFile ProfileVaporizer2();
+EmbeddedFile ProfilePodolski();
+EmbeddedFile ProfileTyrellN6();
+EmbeddedFile ProfileZebralette3();
 } // namespace embedded
 
 } // namespace scc
