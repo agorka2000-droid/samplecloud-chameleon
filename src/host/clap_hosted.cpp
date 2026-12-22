@@ -344,6 +344,7 @@ public:
             p.def = info.default_value;
             if (info.flags & CLAP_PARAM_IS_STEPPED) p.steps = uint32_t(std::max(0.0, std::round(info.max_value - info.min_value)));
             if (p.steps == 1 && HasMiddleValue(info)) p.steps = 0;
+            p.whole = p.steps > 0;
             out.push_back(std::move(p));
         }
         return out;

@@ -170,7 +170,7 @@ private:
         bool mapped = false;
         uint32_t id = 0; ///< the synth's parameter
         double min = 0.0, max = 1.0;
-        uint32_t steps = 0;
+        uint32_t steps = 0; ///< values from the host are rounded to these; 0: passed on as they are
     };
     static double ToSlot(const Slot& s, double plain);
     static double FromSlot(const Slot& s, double normalized);

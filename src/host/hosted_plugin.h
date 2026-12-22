@@ -52,6 +52,7 @@ struct ParamInfo
     std::string name;
     double min = 0.0, max = 1.0, def = 0.0;
     uint32_t steps = 0; ///< 0: continuous; else how many steps lie between min and max
+    bool whole = false; ///< takes only its step values (CLAP stepped): what the host sends is rounded to them
 };
 
 /// A parameter value for the plugin at a frame of the block.

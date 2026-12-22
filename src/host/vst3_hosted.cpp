@@ -408,6 +408,7 @@ public:
             p.id = info.id;
             p.name = Utf8(info.title);
             p.def = info.defaultNormalizedValue;
+            // the choices it lists; a VST3 synth rounds the normalized values it gets itself (not whole)
             p.steps = uint32_t(std::max<int32>(info.stepCount, 0));
             out.push_back(std::move(p));
         }

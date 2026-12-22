@@ -671,7 +671,7 @@ void ChameleonPlugin::MapParams(const std::vector<int64_t>* saved)
     m_params = m_hosted ? m_hosted->Params() : std::vector<host::ParamInfo>{};
     m_paramIndex.clear();
     for (size_t i = 0; i < m_params.size(); ++i) m_paramIndex.emplace(m_params[i].id, i);
-    auto slotFor = [](const host::ParamInfo& p) { return Slot{true, p.id, p.min, p.max, p.steps}; };
+    auto slotFor = [](const host::ParamInfo& p) { return Slot{true, p.id, p.min, p.max, p.whole ? p.steps : 0}; };
     std::array<Slot, kSlots> next{};
     if (saved)
     {
@@ -719,7 +719,7 @@ void ChameleonPlugin::AssignTouched(uint32_t id)
     const host::ParamInfo& p = m_params[found->second];
     {
         std::lock_guard<std::mutex> lock(m_audioMutex);
-        *free = Slot{true, p.id, p.min, p.max, p.steps};
+        *free = Slot{true, p.id, p.min, p.max, p.whole ? p.steps : 0};
     }
     Rescan(CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES);
     // tell the host about the touch that assigned it (EmitEdits): in the next process or flush

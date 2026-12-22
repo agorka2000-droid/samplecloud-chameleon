@@ -76,7 +76,7 @@ json SynthJson(const host::PluginDesc& d)
 double Snap(const host::ParamInfo& p, double v)
 {
     v = std::clamp(v, std::min(p.min, p.max), std::max(p.min, p.max));
-    if (p.steps > 0 && p.max > p.min) v = p.min + std::round((v - p.min) / (p.max - p.min) * p.steps) * (p.max - p.min) / p.steps;
+    if (p.whole && p.steps > 0 && p.max > p.min) v = p.min + std::round((v - p.min) / (p.max - p.min) * p.steps) * (p.max - p.min) / p.steps;
     return v;
 }
 
