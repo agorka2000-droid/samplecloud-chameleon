@@ -196,7 +196,23 @@ std::pair<std::string, std::string> PresetSlugAndCategory(const sc::Asset& a)
     if (const auto pl = p->find("plugin"); pl != p->end() && pl->is_object()) slug = JsonString(*pl, "slug");
     return {slug, JsonString(*p, "category")};
 }
+
+std::string Trimmed(std::string s)
+{
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!s.empty() && blank(s.back())) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && blank(s[i])) ++i;
+    return s.substr(i);
+}
 } // namespace
+
+std::string PresetAuthor(const sc::Asset& a)
+{
+    if (const auto p = a.raw.find("preset"); p != a.raw.end() && p->is_object())
+        if (std::string own = Trimmed(JsonString(*p, "author")); !own.empty()) return own;
+    return Trimmed(a.author);
+}
 
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j)
 {
@@ -466,6 +482,16 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         q.kind = "preset";
         q.extra.push_back({"plugin", plugins});
         if (!filters.category.empty()) q.extra.push_back({"preset_category", filters.category});
+        // the author and the tags narrow the counts too: they are filters of the whole list
+        std::vector<std::pair<std::string, std::string>> narrow;
+        if (!filters.author.empty()) narrow.push_back({"preset_author", filters.author});
+        if (!filters.tags.empty())
+        {
+            std::string tags;
+            for (const auto& t : filters.tags) tags += (tags.empty() ? "" : ",") + t;
+            narrow.push_back({"tag", tags});
+        }
+        q.extra.insert(q.extra.end(), narrow.begin(), narrow.end());
         q.sort = filters.q.empty() ? "title" : "";
         q.limit = 60;
         q.cursor = cursor;
@@ -483,6 +509,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 sc::AssetQuery one = q;
                 one.extra = {{"plugin", p}};
                 if (!filters.category.empty()) one.extra.push_back({"preset_category", filters.category});
+                one.extra.insert(one.extra.end(), narrow.begin(), narrow.end());
                 one.includeFacets = true;
                 auto r = m_client->SearchAssets(one);
                 if (!r)
@@ -532,6 +559,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         {
             sc::AssetQuery c = q;
             c.extra = {{"plugin", plugins}};
+            c.extra.insert(c.extra.end(), narrow.begin(), narrow.end());
             c.includeFacets = true;
             c.limit = 1;
             c.cursor.clear();
@@ -1157,11 +1185,16 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
     {
         if (a.kind != "preset") continue;
         const auto [slug, category] = PresetSlugAndCategory(a);
-        std::string text = a.title + " " + a.author + " " + category;
+        std::string text = a.title + " " + PresetAuthor(a) + " " + category;
         for (const auto& t : a.tags) text += " " + t;
         text = LowerAscii(text);
         if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; })) continue;
         if (!plugins.count(slug)) continue;
+        if (!filters.author.empty() && LowerAscii(PresetAuthor(a)) != LowerAscii(filters.author)) continue;
+        if (!std::all_of(filters.tags.begin(), filters.tags.end(), [&](const std::string& t) {
+                return std::any_of(a.tags.begin(), a.tags.end(), [&](const std::string& x) { return LowerAscii(x) == LowerAscii(t); });
+            }))
+            continue;
         // as the server's facets, the counts leave the category filter out
         ++pluginCounts[slug];
         if (!category.empty()) ++categoryCounts[category];

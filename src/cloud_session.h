@@ -60,6 +60,9 @@ struct PluginProduct
 
 /// Parses GET /v1/plugin-products (data[]) and the singular-key form older servers stored.
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j);
+/// A preset's author as the browser shows it and the author filter matches it: the synth's author
+/// field (preset.author), else the asset's author.
+std::string PresetAuthor(const samplecloud::Asset& a);
 
 /// A render the server wants made for each uploaded preset (upload-config "renders"): its name, and a
 /// phrase at root, or "category": the chosen category's phrase and root. RendersToMake fills in the
@@ -175,10 +178,13 @@ public:
         std::string q;
         std::vector<std::string> plugins; ///< product slugs (the installed ones); empty = no search
         std::string category;             ///< preset category ("Leads"); empty = any
+        std::string author;               ///< the presets by this author (PresetAuthor); empty = any
+        std::vector<std::string> tags;    ///< presets with all of these tags
         bool heartedOnly = false;         ///< only the presets the user hearted (favorites)
         bool operator==(const SearchFilters& o) const
         {
-            return q == o.q && plugins == o.plugins && category == o.category && heartedOnly == o.heartedOnly;
+            return q == o.q && plugins == o.plugins && category == o.category && author == o.author && tags == o.tags &&
+                   heartedOnly == o.heartedOnly;
         }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
     };

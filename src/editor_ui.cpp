@@ -119,6 +119,7 @@ struct PresetMeta
 PresetMeta MetaOf(const samplecloud::Asset& a)
 {
     PresetMeta m;
+    m.author = PresetAuthor(a);
     const auto p = a.raw.find("preset");
     if (p == a.raw.end() || !p->is_object()) return m;
     auto str = [](const nlohmann::json& j, const char* k) {
@@ -131,9 +132,65 @@ PresetMeta MetaOf(const samplecloud::Asset& a)
         m.productName = str(*pl, "name");
     }
     m.category = str(*p, "category");
-    m.author = str(*p, "author");
-    if (m.author.empty()) m.author = a.author;
     return m;
+}
+
+/// The width of a chip (Chip) with this text.
+float ChipWidth(const std::string& text, bool cross)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float line = ImGui::GetTextLineHeight();
+    return ImGui::CalcTextSize(text.c_str()).x + st.FramePadding.x * 2 + (cross ? line * 0.6f + st.ItemInnerSpacing.x : 0.0f);
+}
+
+/// Before a chip of width w in a run of chips: on the line of the last item if it fits there.
+void ChipFlow(bool first, float w)
+{
+    if (first) return;
+    const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (ImGui::GetItemRectMax().x + gap + w <= right) ImGui::SameLine(0, gap);
+}
+
+/// A pill with text: a filter in use (on: in the accent, with a cross that says a click removes
+/// it) or a tag that one can filter by. True when clicked.
+bool Chip(const char* id, const std::string& text, bool cross, bool on)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float line = ImGui::GetTextLineHeight();
+    const float h = line + st.FramePadding.y;
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(ChipWidth(text, cross), h));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const uint32_t fill = on ? (hovered ? Th().accentFillHover : Th().accentFill) : (hovered ? Th().headerHover : Th().header);
+    dl->AddRectFilled(a, b, Col(fill), h * 0.5f);
+    dl->AddText(ImVec2(a.x + st.FramePadding.x, a.y + (h - line) * 0.5f), Col(on ? Th().accentText : Th().text), text.c_str());
+    if (cross)
+    {
+        const float r = line * 0.2f;
+        const ImVec2 c(b.x - st.FramePadding.x - line * 0.3f, (a.y + b.y) * 0.5f);
+        const ImU32 col = Col(hovered ? Th().text : on ? Th().accentText : Th().textDim);
+        const float thick = std::max(1.0f, line / 11.0f);
+        dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, thick);
+        dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), col, thick);
+    }
+    return clicked;
+}
+
+bool HasTag(const std::vector<std::string>& tags, const std::string& t)
+{
+    return std::any_of(tags.begin(), tags.end(), [&](const std::string& x) { return Lower(x) == Lower(t); });
+}
+
+/// Puts t into tags, or takes it out if it is there.
+void ToggleTag(std::vector<std::string>& tags, const std::string& t)
+{
+    const auto it = std::find_if(tags.begin(), tags.end(), [&](const std::string& x) { return Lower(x) == Lower(t); });
+    if (it != tags.end())
+        tags.erase(it);
+    else
+        tags.push_back(t);
 }
 
 const char* FormatLabel(host::Format f) { return f == host::Format::Clap ? "CLAP" : "VST3"; }
@@ -253,10 +310,22 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
     if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
+    if (const char* row = std::getenv("SCC_EDITOR_ROW_MENU")) m_devRowMenu = std::atoi(row); // the n-th result's menu, open
     if (std::getenv("SCC_EDITOR_UPLOAD_DONE")) m_devUploadDone = true; // screenshots of the done page without an upload
     if (const char* stage = std::getenv("SCC_EDITOR_UPLOAD_STAGE")) m_devUploadStage = stage, m_devUploadDone = true;
     if (const char* q = std::getenv("SCC_EDITOR_QUERY")) snprintf(m_query, sizeof m_query, "%s", q), m_queryDirty = true;
     if (const char* load = std::getenv("SCC_EDITOR_LOAD")) m_devLoad = Lower(load);       // a synth's name, loaded once found
+    // filters in use (screenshots): an author, a category, tags (comma-separated)
+    if (const char* author = std::getenv("SCC_EDITOR_AUTHOR")) m_author = author;
+    if (const char* category = std::getenv("SCC_EDITOR_CATEGORY")) m_category = category;
+    if (const char* tags = std::getenv("SCC_EDITOR_TAGS"))
+        for (std::string t, all = tags; !all.empty();)
+        {
+            const size_t comma = all.find(',');
+            t = all.substr(0, comma);
+            all = comma == std::string::npos ? std::string() : all.substr(comma + 1);
+            if (!t.empty()) m_tags.push_back(t);
+        }
     m_devOpenMenu = std::getenv("SCC_EDITOR_MENU") != nullptr;                             // the synth menu, open
 }
 
@@ -542,6 +611,8 @@ void EditorUi::UpdateSearch(const CloudSession::View& v)
     CloudSession::SearchFilters f;
     f.q = m_query;
     f.category = m_category;
+    f.author = m_author;
+    f.tags = m_tags;
     f.heartedOnly = m_heartedOnly;
     for (const auto& p : m_installed)
         if (m_productFilter.empty() || p.product.slug == m_productFilter) f.plugins.push_back(p.product.slug);
@@ -1148,8 +1219,54 @@ void EditorUi::DrawNothingInstalled(const CloudSession::View& v)
     }
 }
 
-void EditorUi::DrawSidebar(const CloudSession::View& v, float)
+void EditorUi::DrawFilterChips(float)
 {
+    if (m_author.empty() && m_category.empty() && m_tags.empty()) return;
+    ImGui::PushFont(m_fontLabel);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("FILTERS");
+    ImGui::PopFont();
+    if (int(!m_author.empty()) + int(!m_category.empty()) + int(m_tags.size()) > 1)
+    {
+        const char* clear = "Clear all";
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(clear).x - ImGui::GetStyle().FramePadding.x * 2);
+        if (ImGui::SmallButton(clear))
+        {
+            m_author.clear();
+            m_category.clear();
+            m_tags.clear();
+            return;
+        }
+    }
+    const float maxW = ImGui::GetContentRegionAvail().x;
+    bool first = true;
+    // one chip: its text cut to the sidebar's width; true when clicked (to take it off)
+    auto chip = [&](const char* id, const std::string& text, const char* tip) {
+        const std::string shown = Ellipsize(text, maxW - ChipWidth(std::string(), true));
+        ChipFlow(first, ChipWidth(shown, true));
+        first = false;
+        const bool clicked = Chip(id, shown, true, true);
+        if (TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s\nClick to take this filter off.", tip);
+        return clicked;
+    };
+    if (!m_author.empty() && chip("##f-author", "by " + m_author, ("Presets by " + m_author).c_str())) m_author.clear();
+    if (!m_category.empty() && chip("##f-category", m_category, ("The category " + m_category).c_str())) m_category.clear();
+    for (size_t i = 0; i < m_tags.size(); ++i)
+    {
+        const std::string id = "##f-tag" + std::to_string(i);
+        if (chip(id.c_str(), "#" + m_tags[i], ("Presets tagged " + m_tags[i]).c_str()))
+        {
+            m_tags.erase(m_tags.begin() + std::ptrdiff_t(i));
+            break;
+        }
+    }
+    ImGui::Spacing();
+    ImGui::Spacing();
+}
+
+void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
+{
+    DrawFilterChips(width);
     ImGui::PushFont(m_fontLabel);
     ImGui::TextDisabled("SYNTHS");
     ImGui::PopFont();
@@ -1365,9 +1482,32 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         ImGui::TableSetColumnIndex(0);
         const bool selected = !current.empty() && a.id == current;
         if (ImGui::Selectable((a.title + "##" + a.id).c_str(), selected, ImGuiSelectableFlags_SpanAllColumns) && !v.installing) GetPreset(a);
+        if (m_devRowMenu >= 0 && size_t(m_devRowMenu) == size_t(&a - v.results.data()))
+        {
+            ImGui::OpenPopup(ImGui::GetItemID());
+            m_devRowMenu = -1;
+        }
         if (ImGui::BeginPopupContextItem())
         {
-            if (ImGui::Selectable("Open on sample.cloud")) Later([url = CloudSession::AssetPageUrl(a.id)] { platform::OpenUrl(url.c_str()); });
+            if (ImGui::MenuItem("Open on sample.cloud")) Later([url = CloudSession::AssetPageUrl(a.id)] { platform::OpenUrl(url.c_str()); });
+            if (!m.author.empty() || !m.category.empty() || !a.tags.empty()) ImGui::Separator();
+            // a filter in use has its check mark here: choosing it again takes it off
+            if (!m.author.empty())
+            {
+                const bool on = Lower(m_author) == Lower(m.author);
+                if (ImGui::MenuItem(("Filter by author: " + m.author).c_str(), nullptr, on)) m_author = on ? std::string() : m.author;
+            }
+            if (!m.category.empty())
+            {
+                const bool on = Lower(m_category) == Lower(m.category);
+                if (ImGui::MenuItem(("Filter by category: " + m.category).c_str(), nullptr, on)) m_category = on ? std::string() : m.category;
+            }
+            if (!a.tags.empty() && ImGui::BeginMenu("Filter by tag"))
+            {
+                for (const auto& t : a.tags)
+                    if (ImGui::MenuItem(t.c_str(), nullptr, HasTag(m_tags, t))) ToggleTag(m_tags, t);
+                ImGui::EndMenu();
+            }
             ImGui::EndPopup();
         }
         if (ImGui::IsItemHovered()) hoveredAsset = &a;
@@ -1406,6 +1546,41 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         ImGui::SetCursorPos(back);
         ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x - MarksWidth() - 12.0f * m_scale);
     }
+    // the shown preset's tags along the bottom of the strip, as chips that filter by them; the text
+    // above stops short of them
+    float textBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+    if (shown && !shown->tags.empty())
+    {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float chipH = ImGui::GetTextLineHeight() + st.FramePadding.y;
+        const float right = ImGui::GetWindowContentRegionMax().x; // the marks are on the top line
+        const ImVec2 back = ImGui::GetCursorPos();
+        ImGui::SetCursorPosY(ImGui::GetWindowSize().y - st.WindowPadding.y - chipH);
+        textBottom = ImGui::GetCursorScreenPos().y - st.ItemSpacing.y * 0.5f;
+        const float gap = st.ItemSpacing.x * 0.5f;
+        float x = ImGui::GetCursorPosX();
+        for (size_t i = 0; i < shown->tags.size(); ++i)
+        {
+            const std::string& t = shown->tags[i];
+            const bool on = HasTag(m_tags, t);
+            const float w = ChipWidth(t, on);
+            if (x + w > right)
+            {
+                ImGui::SetCursorPosX(x);
+                ImGui::TextDisabled("+%d", int(shown->tags.size() - i));
+                break;
+            }
+            ImGui::SetCursorPosX(x);
+            if (Chip(("##tag" + std::to_string(i)).c_str(), t, on, on)) ToggleTag(m_tags, t);
+            if (TipHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip(on ? "Click to take the filter by %s off" : "Show only the presets tagged %s", t.c_str());
+            ImGui::SameLine(0, 0);
+            x = ImGui::GetCursorPosX() + gap;
+        }
+        ImGui::NewLine();
+        ImGui::SetCursorPos(back);
+    }
+    ImGui::PushClipRect(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x, textBottom), true);
     if (!shown && marks)
         ImGui::TextDisabled("%s is loaded. Like it, dislike it or keep it with a heart.", m_plugin.Preset().title.c_str());
     else if (!shown)
@@ -1426,6 +1601,7 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             ImGui::TextWrapped("%s", text.c_str());
         }
     }
+    ImGui::PopClipRect();
     if (marks) ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::PopStyleColor();

@@ -150,6 +150,7 @@ private:
     float m_meterActive = 0.0f; ///< 0: silence (the plain light title), 1: sound (dark letters, filled)
     float m_devMeter = -1.0f;   ///< SCC_EDITOR_METER: a fixed linear peak for screenshots
     int m_devSelect = -1;       ///< SCC_EDITOR_SELECT: this result shows as the loaded preset
+    int m_devRowMenu = -1;      ///< SCC_EDITOR_ROW_MENU: this result's right-click menu opens once
     bool m_devUploadDone = false; ///< SCC_EDITOR_UPLOAD_DONE: the Upload page shows a made-up finished upload
     std::string m_devUploadStage; ///< SCC_EDITOR_UPLOAD_STAGE: ... or a made-up upload at this stage
     const void* m_appliedTheme = nullptr;
@@ -179,6 +180,11 @@ private:
     bool TipHovered(int hoveredFlags = 0) const;
     bool m_devOpenMenu = false;     ///< SCC_EDITOR_MENU: the synth menu opens on the first frame
     std::string m_category;      ///< empty = any
+    std::string m_author;        ///< the presets by this author (PresetAuthor); empty = any
+    std::vector<std::string> m_tags; ///< presets with all of these tags
+    /// The filters in use as chips at the top of the sidebar (author, category, tags); a click
+    /// takes one off.
+    void DrawFilterChips(float width);
     CloudSession::SearchFilters m_searched;
     bool m_searchedOnce = false;
     std::chrono::steady_clock::time_point m_queryChanged{};

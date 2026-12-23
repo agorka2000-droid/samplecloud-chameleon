@@ -37,6 +37,12 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   name. With a server that predates the endpoint, Chameleon uses a built-in list (Surge XT, Odin 2).
   It also searches one synth at a time there, because such a server does not take a list in
   `plugin=`.
+- **Filters.** A preset's right-click menu filters the list by its author or its category, and by
+  any of its tags; a second click on a checked item takes that filter off. The strip under the list
+  shows the preset's tags as chips, and a click on one filters by it. The filters in use show as
+  chips at the top of the sidebar, where a click takes one off. They go to the server with the
+  search (`preset_author`, `preset_category`, `tag`, all of them at once), so the counts per synth
+  and per category count only what passes them. A server from before `preset_author` ignores it.
 - **Likes, dislikes and hearts.** Only the loaded preset can be rated: the strip under the list
   shows a like, a dislike and a heart for it while it is about that preset, so a vote comes from
   someone who heard the sound. They are the site's ratings and favorites (`PUT /v1/me/ratings/asset/{id}`
