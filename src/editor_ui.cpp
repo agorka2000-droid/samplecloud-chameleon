@@ -1037,6 +1037,12 @@ void EditorUi::DrawPluginMenu()
 {
     if (!ImGui::IsPopupOpen("##pluginMenu")) m_synthQuery[0] = 0;
     if (!ImGui::BeginPopup("##pluginMenu")) return;
+    // the loaded preset's page; first, as the list of synths may be long
+    if (const auto& preset = m_plugin.Preset(); m_plugin.Hosted() && !preset.assetId.empty())
+    {
+        if (ImGui::Selectable("Open this preset on sample.cloud")) Later([url = CloudSession::AssetPageUrl(preset.assetId)] { platform::OpenUrl(url.c_str()); });
+        ImGui::Separator();
+    }
     const auto plugins = PluginRegistry::Instance().Plugins(true);
     std::string prefer = GetSettings().preferFormat;
     if (prefer != "vst3") prefer = "clap";
