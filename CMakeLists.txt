@@ -392,6 +392,15 @@ if(SCC_BUILD_TESTS AND WIN32)
         set_tests_properties(chameleon_survives_${where} PROPERTIES ENVIRONMENT "SCC_CRASHY=${where};SCC_NO_CRASH_DUMPS=1"
             PASS_REGULAR_EXPRESSION "rendered 3.0 s: peak -200.0 dBFS")
     endforeach()
+    # a synth that plays only with a whole transport: in Chameleon under a DAW that gives all of it,
+    # or no seconds, or no beats; and in the offline renders (previews, MCP)
+    foreach(gives tbsmp tbmp tsmp)
+        add_test(NAME transport_${gives} COMMAND scc-test-host ${SCC_CLAP} --plugin clap cloud.sample.test.crashy ${SCC_CRASHY}
+            --transport ${gives} --seconds 1 --out "${SCC_OUT}/chameleon_transport_${gives}.wav")
+        set_tests_properties(transport_${gives} PROPERTIES ENVIRONMENT "SCC_CRASHY=needs-transport")
+    endforeach()
+    add_test(NAME transport_render COMMAND scc-render clap ${SCC_CRASHY} --phrase arp-chord --out "${SCC_OUT}/crashy_transport.wav")
+    set_tests_properties(transport_render PROPERTIES ENVIRONMENT "SCC_CRASHY=needs-transport" PASS_REGULAR_EXPRESSION "\"silent\": ?false")
     # a synth that sends a gesture for every parameter by itself: no slots for them beyond the first 128
     add_test(NAME slots_only_for_touches COMMAND scc-test-host ${SCC_CLAP} --plugin clap cloud.sample.test.crashy ${SCC_CRASHY}
         --serve 4 --save "${SCC_OUT}/chameleon_touch.state")

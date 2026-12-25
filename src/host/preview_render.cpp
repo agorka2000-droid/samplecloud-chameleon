@@ -130,11 +130,7 @@ PhraseResult RenderNotes(HostedPlugin& plugin, const std::vector<Note>& notes, i
             b.out[1] = br.data();
             b.events = ev.data();
             b.eventCount = uint32_t(ev.size());
-            b.transport.valid = true;
-            b.transport.playing = true;
-            b.transport.tempo = 120.0;
-            b.transport.samplePos = transportPos;
-            b.transport.songPosBeats = transportPos / double(rate) * 2.0;
+            b.transport = PlayingAt(transportPos, rate);
             plugin.Process(b);
             if (keep)
             {

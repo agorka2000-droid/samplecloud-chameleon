@@ -345,11 +345,7 @@ int main(int argc, char** argv)
         b.out[1] = br.data();
         b.events = ev.data();
         b.eventCount = uint32_t(ev.size());
-        b.transport.valid = true;
-        b.transport.playing = true;
-        b.transport.tempo = 120.0;
-        b.transport.samplePos = pos;
-        b.transport.songPosBeats = pos / double(rate) * 2.0;
+        b.transport = PlayingAt(pos, rate);
         plugin->Process(b);
         std::copy(bl.begin(), bl.begin() + n, L.begin() + pos);
         std::copy(br.begin(), br.begin() + n, R.begin() + pos);

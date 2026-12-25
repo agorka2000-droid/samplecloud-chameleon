@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -133,8 +134,32 @@ struct Transport
     int32_t timeSigNum = 4, timeSigDenom = 4;
     bool looping = false;
     double loopStartBeats = 0.0, loopEndBeats = 0.0;
+    double loopStartSeconds = 0.0, loopEndSeconds = 0.0;
+    int32_t barNumber = 0; ///< the bar at barStartBeats, the first is 0
     int64_t samplePos = 0;
+    double songPosSeconds = 0.0; ///< the same place as songPosBeats and samplePos
+
+    double BeatsPerBar() const { return timeSigNum > 0 && timeSigDenom > 0 ? timeSigNum * 4.0 / timeSigDenom : 4.0; }
+    /// The bar from songPosBeats, for a host that does not say (one time signature all along).
+    void FindBar()
+    {
+        barNumber = int32_t(std::floor(songPosBeats / BeatsPerBar() + 1e-9));
+        barStartBeats = barNumber * BeatsPerBar();
+    }
 };
+
+/// The transport of an offline render: playing from the start at one tempo, 4/4.
+inline Transport PlayingAt(int64_t samplePos, double sampleRate, double tempo = 120.0)
+{
+    Transport t;
+    t.valid = t.playing = true;
+    t.tempo = tempo;
+    t.samplePos = samplePos;
+    t.songPosSeconds = double(samplePos) / sampleRate;
+    t.songPosBeats = t.songPosSeconds * tempo / 60.0;
+    t.FindBar();
+    return t;
+}
 
 struct ProcessBlock
 {

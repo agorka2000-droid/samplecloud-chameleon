@@ -324,18 +324,23 @@ namespace
 {
 uint8_t Channel(int16_t ch) { return uint8_t(ch >= 0 && ch < 16 ? ch : 0); }
 
-void ReadTransport(const clap_event_transport* t, host::Transport& out)
+/// The DAW's transport. samplePos: where the last block left off. A synth gets the place in beats,
+/// seconds and samples whatever the DAW gave: a timeline it left out follows from the other one.
+void ReadTransport(const clap_event_transport* t, double sampleRate, int64_t samplePos, host::Transport& out)
 {
     out.valid = true;
     out.playing = (t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
     out.recording = (t->flags & CLAP_TRANSPORT_IS_RECORDING) != 0;
-    if (t->flags & CLAP_TRANSPORT_HAS_TEMPO) out.tempo = t->tempo;
-    if (t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE)
+    if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && t->tempo > 0.0) out.tempo = t->tempo;
+    const bool hasBeats = (t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0;
+    const bool hasSeconds = (t->flags & CLAP_TRANSPORT_HAS_SECONDS_TIMELINE) != 0;
+    if (hasBeats)
     {
         out.songPosBeats = double(t->song_pos_beats) / double(CLAP_BEATTIME_FACTOR);
         out.barStartBeats = double(t->bar_start) / double(CLAP_BEATTIME_FACTOR);
         out.loopStartBeats = double(t->loop_start_beats) / double(CLAP_BEATTIME_FACTOR);
         out.loopEndBeats = double(t->loop_end_beats) / double(CLAP_BEATTIME_FACTOR);
+        out.barNumber = t->bar_number;
     }
     if (t->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE)
     {
@@ -343,6 +348,31 @@ void ReadTransport(const clap_event_transport* t, host::Transport& out)
         out.timeSigDenom = t->tsig_denom;
     }
     out.looping = (t->flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE) != 0;
+
+    const double secondsPerBeat = 60.0 / out.tempo;
+    if (hasSeconds)
+    {
+        out.songPosSeconds = double(t->song_pos_seconds) / double(CLAP_SECTIME_FACTOR);
+        out.loopStartSeconds = double(t->loop_start_seconds) / double(CLAP_SECTIME_FACTOR);
+        out.loopEndSeconds = double(t->loop_end_seconds) / double(CLAP_SECTIME_FACTOR);
+    }
+    else
+        out.songPosSeconds = hasBeats ? out.songPosBeats * secondsPerBeat : double(samplePos) / sampleRate;
+    if (!hasBeats)
+    {
+        out.songPosBeats = out.songPosSeconds / secondsPerBeat;
+        out.loopStartBeats = out.loopStartSeconds / secondsPerBeat;
+        out.loopEndBeats = out.loopEndSeconds / secondsPerBeat;
+        out.FindBar();
+    }
+    else if (out.barNumber == 0) // the VST3 wrapper gives the bar's start and no number
+        out.barNumber = int32_t(std::floor(out.barStartBeats / out.BeatsPerBar() + 0.5));
+    if (out.loopEndSeconds <= out.loopStartSeconds) // the VST3 wrapper gives the loop in beats only
+    {
+        out.loopStartSeconds = out.loopStartBeats * secondsPerBeat;
+        out.loopEndSeconds = out.loopEndBeats * secondsPerBeat;
+    }
+    out.samplePos = int64_t(std::llround(out.songPosSeconds * sampleRate));
 }
 } // namespace
 
@@ -451,12 +481,11 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
 
     if (pr->transport)
     {
-        ReadTransport(pr->transport, block.transport);
-        if (pr->transport->flags & CLAP_TRANSPORT_HAS_SECONDS_TIMELINE)
-            m_samplePos = int64_t(double(pr->transport->song_pos_seconds) / double(CLAP_SECTIME_FACTOR) * m_sampleRate);
+        ReadTransport(pr->transport, m_sampleRate, m_samplePos, block.transport);
+        m_samplePos = block.transport.samplePos;
     }
     block.transport.samplePos = m_samplePos;
-    m_samplePos += frames;
+    if (!block.transport.valid || block.transport.playing) m_samplePos += frames;
 
     m_live->Process(block);
     MeasurePeaks(block.out, out[1] ? 2 : 1, frames);

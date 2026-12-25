@@ -81,6 +81,9 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   and the synth's stereo output is Chameleon's output. The synth is swapped on the main thread
   under a mutex that the audio thread only try-locks: a swap costs one silent block, never a wait.
   Chameleon reports the synth's latency (and asks for a restart when it changes).
+- **Transport.** The synth gets the DAW's place in beats, seconds and samples with the tempo, the bar
+  and the time signature; a timeline the DAW leaves out follows from the other. Some arpeggiators
+  stay silent without one of them (Mono/Fury without seconds). Offline renders play at 120 BPM.
 - **Parameters and automation.** A DAW reads a plugin's parameter list once (VST3 fixes it when the
   plugin loads), but the synth inside Chameleon changes. So Chameleon always shows 256 parameters,
   "slots", and maps each one to a parameter of the hosted synth:

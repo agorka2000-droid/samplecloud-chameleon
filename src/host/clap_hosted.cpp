@@ -662,17 +662,24 @@ private:
     void FillTransport(const Transport& t)
     {
         auto beats = [](double b) { return clap_beattime(std::llround(b * double(CLAP_BEATTIME_FACTOR))); };
+        auto seconds = [](double s) { return clap_sectime(std::llround(s * double(CLAP_SECTIME_FACTOR))); };
         m_transport = {};
         m_transport.header = {sizeof(clap_event_transport), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
-        m_transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+        // some arpeggiators and sequencers run only with the seconds timeline too (Mono/Fury)
+        m_transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE |
+                            CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
         if (t.playing) m_transport.flags |= CLAP_TRANSPORT_IS_PLAYING;
         if (t.recording) m_transport.flags |= CLAP_TRANSPORT_IS_RECORDING;
         if (t.looping) m_transport.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
         m_transport.song_pos_beats = beats(t.songPosBeats);
+        m_transport.song_pos_seconds = seconds(t.songPosSeconds);
         m_transport.tempo = t.tempo;
         m_transport.bar_start = beats(t.barStartBeats);
+        m_transport.bar_number = t.barNumber;
         m_transport.loop_start_beats = beats(t.loopStartBeats);
         m_transport.loop_end_beats = beats(t.loopEndBeats);
+        m_transport.loop_start_seconds = seconds(t.loopStartSeconds);
+        m_transport.loop_end_seconds = seconds(t.loopEndSeconds);
         m_transport.tsig_num = uint16_t(t.timeSigNum);
         m_transport.tsig_denom = uint16_t(t.timeSigDenom);
         m_transportValid = true;

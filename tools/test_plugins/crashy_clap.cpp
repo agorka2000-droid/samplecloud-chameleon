@@ -2,6 +2,7 @@
 // SCC_CRASHY says: create, init, activate, process, state, or throw-<one of these>. Unset: it works.
 // touch-all: it sends a gesture for each of its 300 parameters after two seconds of sound, as some
 // synths do for a preset they load; touch-one: for the last one only, as a knob turned in its editor.
+// needs-transport: silent unless the transport plays with every timeline, all at one place and moving.
 
 #include <clap/clap.h>
 
@@ -39,6 +40,7 @@ struct Crashy
     int blocks = 0;
     uint64_t frames = 0;
     bool touched = false;
+    double lastSeconds = -1.0;
 };
 
 Crashy* Self(const clap_plugin* p) { return static_cast<Crashy*>(p->plugin_data); }
@@ -89,6 +91,19 @@ bool StateLoad(const clap_plugin*, const clap_istream* in)
     return true;
 }
 const clap_plugin_state kState = {StateSave, StateLoad};
+
+bool GoodTransport(Crashy& s, const clap_event_transport* t)
+{
+    constexpr uint32_t kAll = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE |
+                              CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING;
+    if (!t || (t->flags & kAll) != kAll) return false;
+    const double beats = double(t->song_pos_beats) / double(CLAP_BEATTIME_FACTOR);
+    const double seconds = double(t->song_pos_seconds) / double(CLAP_SECTIME_FACTOR);
+    const bool moved = seconds > s.lastSeconds || seconds == 0.0;
+    s.lastSeconds = seconds;
+    const double bar = double(t->bar_start) / double(CLAP_BEATTIME_FACTOR);
+    return moved && std::fabs(beats - seconds * t->tempo / 60.0) < 0.001 && beats >= bar - 0.001 && beats < bar + 4.001;
+}
 
 constexpr uint32_t kParamCount = 300;
 const clap_plugin_params kParams = {
@@ -183,9 +198,10 @@ const clap_plugin* Create(const clap_host* host)
         }
         if (pr->audio_outputs_count < 1) return CLAP_PROCESS_CONTINUE;
         float** out = pr->audio_outputs[0].data32;
+        const float gain = Mode() == "needs-transport" && !GoodTransport(*s, pr->transport) ? 0.0f : 0.25f;
         for (uint32_t i = 0; i < pr->frames_count; ++i)
         {
-            const float v = 0.25f * float(std::sin(s->phase));
+            const float v = gain * float(std::sin(s->phase));
             s->phase += 2.0 * 3.14159265358979 * 220.0 / s->rate;
             if (s->phase > 2.0 * 3.14159265358979) s->phase -= 2.0 * 3.14159265358979;
             for (uint32_t c = 0; c < pr->audio_outputs[0].channel_count; ++c) out[c][i] = v;

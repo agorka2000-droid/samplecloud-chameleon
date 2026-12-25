@@ -4,6 +4,8 @@
 // apply, or a state saved before), plays a chord and writes a WAV, and can save the state again.
 // --gui shows the editor for a while (SCC_EDITOR_SCREENSHOT=file.bmp saves a frame of it).
 // --gui-audio processes audio meanwhile, as a DAW with its transport running or not does.
+// --transport <letters> plays at 120 BPM as a DAW that gives only: t tempo, b beats, s seconds,
+// m time signature, with --out; p: playing.
 // --params lists Chameleon's parameters (the slots mapped to the synth's); --set-param sends one
 // slot a value with the first notes and reads it back after the render, through the synth.
 // --serve keeps the instance running (audio blocks in real time, the main thread pumped) for a
@@ -329,7 +331,7 @@ int main(int argc, char** argv)
                              "[--out wav] [--seconds s] [--gui s] [--rate hz] [--block n]\n");
         return 2;
     }
-    std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot, serveWav;
+    std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot, serveWav, transport;
     bool listParams = false, guiAudio = false;
     int setSlot = -1;
     double setValue = 0.0;
@@ -353,6 +355,7 @@ int main(int argc, char** argv)
         else if (a == "--seconds") seconds = std::atof(next().c_str());
         else if (a == "--gui") guiSeconds = std::atof(next().c_str());
         else if (a == "--gui-scale") guiScale = std::atof(next().c_str()); // 2: a sharp picture for the web
+        else if (a == "--transport") transport = next();
         else if (a == "--gui-audio") guiAudio = true;
         else if (a == "--window-shot") windowShot = next();
         else if (a == "--rate") rate = std::atoi(next().c_str());
@@ -554,6 +557,20 @@ int main(int argc, char** argv)
                 for (int k : keys) events.notes.push_back(Note(CLAP_EVENT_NOTE_OFF, k, 0.0));
                 off = true;
             }
+            clap_event_transport tr{};
+            tr.header = {sizeof(tr), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
+            auto has = [&](char c, uint32_t flag) {
+                if (transport.find(c) == std::string::npos) return false;
+                tr.flags |= flag;
+                return true;
+            };
+            const double sec = double(pos) / rate;
+            has('p', CLAP_TRANSPORT_IS_PLAYING);
+            if (has('t', CLAP_TRANSPORT_HAS_TEMPO)) tr.tempo = 120.0;
+            if (has('b', CLAP_TRANSPORT_HAS_BEATS_TIMELINE)) tr.song_pos_beats = clap_beattime(sec * 2.0 * double(CLAP_BEATTIME_FACTOR));
+            if (has('s', CLAP_TRANSPORT_HAS_SECONDS_TIMELINE)) tr.song_pos_seconds = clap_sectime(sec * double(CLAP_SECTIME_FACTOR));
+            if (has('m', CLAP_TRANSPORT_HAS_TIME_SIGNATURE)) tr.tsig_num = tr.tsig_denom = 4;
+            pr.transport = transport.empty() ? nullptr : &tr;
             plugin->process(plugin, &pr);
             pr.steady_time += block;
             for (uint32_t i = 0; i < block && pos + i < total; ++i)
