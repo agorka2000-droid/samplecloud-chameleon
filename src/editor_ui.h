@@ -72,7 +72,7 @@ private:
     void DrawCategories(const CloudSession::View& v);
     void DrawTags(const CloudSession::View& v);
     /// A row of the sidebar's lists: the name and how many presets it has (-1: not shown).
-    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected, float width = 0.0f);
+    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected);
     std::string m_synthInView; ///< the picked synth the list was scrolled to
     bool m_rowHovered = false; ///< the mouse is over the last FilterRow
     void DrawResults(const CloudSession::View& v);

@@ -1292,23 +1292,16 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
         ImGui::SameLine();
         ImGui::TextDisabled("%lld", static_cast<long long>(all));
     }
-    // The synths in two columns, with a scroll of their own once they would take more than some of
-    // the height: the categories and the tags below stay in view.
+    // The synths scroll on their own once they would take more than some of the height: the
+    // categories and the tags below stay in view.
     const float rowH = ImGui::GetTextLineHeightWithSpacing();
-    const int rows = int(m_installed.size() + (bare ? 1 : 0) + 1) / 2;
-    const float listH = std::min(rowH * float(rows), std::max(rowH * 3.0f, ImGui::GetContentRegionAvail().y * 0.36f));
+    const int rows = int(m_installed.size()) + (bare ? 1 : 0);
+    const float listH = std::min(rowH * float(rows), std::max(rowH * 3.0f, ImGui::GetContentRegionAvail().y * 0.42f));
     ImGui::BeginChild("##synths", ImVec2(0, listH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-    const float synthGap = ImGui::GetStyle().ItemSpacing.x;
-    const float synthW = std::floor((ImGui::GetContentRegionAvail().x - synthGap) * 0.5f);
-    int cell = 0;
-    auto synthRow = [&](const std::string& id, const std::string& name, int64_t count, bool selected) {
-        if (cell++ % 2) ImGui::SameLine(synthW + synthGap);
-        return FilterRow(id.c_str(), name, count, selected, synthW);
-    };
     for (const auto& p : m_installed)
     {
         const auto it = v.pluginCounts.find(p.product.slug);
-        if (synthRow("p" + p.product.slug, p.product.name, it != v.pluginCounts.end() ? it->second : -1, m_productFilter == p.product.slug))
+        if (FilterRow(("p" + p.product.slug).c_str(), p.product.name, it != v.pluginCounts.end() ? it->second : -1, m_productFilter == p.product.slug))
         {
             m_productFilter = p.product.slug;
             m_hostedOnly = false;
@@ -1328,7 +1321,7 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
     // the loaded synth, which sample.cloud has no presets for
     if (bare)
     {
-        if (synthRow("hosted", bare->name, 0, m_hostedOnly))
+        if (FilterRow("hosted", bare->name, 0, m_hostedOnly))
         {
             m_productFilter.clear();
             m_hostedOnly = true;
@@ -1359,7 +1352,7 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
     // sidebar, or a few rows of it when the synths take it all (then the sidebar scrolls too).
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const float colW = std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f);
-    const float colH = std::max(ImGui::GetContentRegionAvail().y, ImGui::GetTextLineHeightWithSpacing() * 7.0f);
+    const float colH = std::max(ImGui::GetContentRegionAvail().y, ImGui::GetTextLineHeightWithSpacing() * 6.0f);
     ImGui::BeginChild("##categories", ImVec2(colW, colH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
     DrawCategories(v);
     ImGui::EndChild();
@@ -1369,21 +1362,21 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
     ImGui::EndChild();
 }
 
-bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected, float width)
+bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected)
 {
-    if (width <= 0.0f) width = ImGui::GetContentRegionAvail().x;
     // the name cut so that its count always shows
     const std::string n = count >= 0 ? std::to_string(count) : std::string();
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float room = width - (n.empty() ? 0.0f : ImGui::CalcTextSize(n.c_str()).x + gap);
+    const float room = ImGui::GetContentRegionAvail().x - (n.empty() ? 0.0f : ImGui::CalcTextSize(n.c_str()).x + gap);
     const std::string shown = Ellipsize(name, room);
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::Selectable((shown + "##" + id + name).c_str(), selected, 0, ImVec2(width, 0));
+    const bool clicked = ImGui::Selectable((shown + "##" + id + name).c_str(), selected);
     m_rowHovered = ImGui::IsItemHovered();
     if (shown != name && TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", name.c_str());
-    // drawn over the row, not laid out after it: the row is as wide as its column
     if (!n.empty())
-        ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + ImGui::CalcTextSize(shown.c_str()).x + gap, at.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), n.c_str());
+    {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", n.c_str());
+    }
     return clicked;
 }
 
