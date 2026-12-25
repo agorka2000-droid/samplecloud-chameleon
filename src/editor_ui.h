@@ -70,6 +70,9 @@ private:
     void DrawBrowser(const CloudSession::View& v);
     void DrawSidebar(const CloudSession::View& v, float width);
     void DrawSynths(const CloudSession::View& v, int64_t all, const host::PluginDesc* bare);
+    /// A framed list with its own scroll (then ImGui::EndChild).
+    void BeginList(const char* id, const ImVec2& size);
+    ImVec2 ListPadding() const;
     void DrawCategories(const CloudSession::View& v);
     void DrawTags(const CloudSession::View& v);
     /// The heading of the synths, which folds and unfolds the list; folded, it names the picked one.

@@ -414,8 +414,9 @@ void EditorUi::ApplyThemeColors()
     c[ImGuiCol_TableBorderLight] = ColV(Th().border);
     c[ImGuiCol_TableBorderStrong] = ColV(Th().border);
     c[ImGuiCol_PlotHistogram] = ColV(Th().accent);
-    c[ImGuiCol_ScrollbarBg] = ColV(Th().panel, 0.0f);
-    c[ImGuiCol_ScrollbarGrab] = ColV(Th().border);
+    // a track and a handle that stand apart: how long the list is and where in it one is
+    c[ImGuiCol_ScrollbarBg] = ColV(Th().panel2);
+    c[ImGuiCol_ScrollbarGrab] = ColV(Th().textDim, 0.55f);
     c[ImGuiCol_ScrollbarGrabHovered] = ColV(Th().textDim, 0.6f);
     c[ImGuiCol_ScrollbarGrabActive] = ColV(Th().textDim);
     c[ImGuiCol_NavCursor] = ColV(Th().accent);
@@ -1301,14 +1302,38 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
     // sidebar, or a few rows of it when the synths take it all (then the sidebar scrolls too).
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const float colW = std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f);
-    const float colH = std::max(ImGui::GetContentRegionAvail().y, ImGui::GetTextLineHeightWithSpacing() * 6.0f);
-    ImGui::BeginChild("##categories", ImVec2(colW, colH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const float rowH = ImGui::GetTextLineHeightWithSpacing(), top = ImGui::GetCursorPosY();
+    const float colH = std::max(ImGui::GetContentRegionAvail().y, rowH * 6.0f);
+    const float left = ImGui::GetCursorPosX();
+    ImGui::PushFont(m_fontLabel);
+    ImGui::TextDisabled("CATEGORIES");
+    ImGui::SameLine(left + colW + gap);
+    ImGui::TextDisabled("TAGS");
+    ImGui::PopFont();
+    const float listH = std::max(rowH * 3.0f, colH - (ImGui::GetCursorPosY() - top));
+    BeginList("##categories", ImVec2(colW, listH));
     DrawCategories(v);
     ImGui::EndChild();
     ImGui::SameLine(0.0f, gap);
-    ImGui::BeginChild("##tags", ImVec2(0, colH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    BeginList("##tags", ImVec2(0, listH));
     DrawTags(v);
     ImGui::EndChild();
+}
+
+void EditorUi::BeginList(const char* id, const ImVec2& size)
+{
+    // a sunken box with an edge: where the list ends, and whose scrollbar it is
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().bg));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ListPadding());
+    ImGui::BeginChild(id, size, ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+}
+
+ImVec2 EditorUi::ListPadding() const
+{
+    return ImVec2(8.0f * m_scale, 5.0f * m_scale);
 }
 
 void EditorUi::DrawSynthsHeading(const std::string& picked, int64_t count)
@@ -1361,8 +1386,8 @@ void EditorUi::DrawSynths(const CloudSession::View& v, int64_t all, const host::
     // categories and the tags below stay in view.
     const float rowH = ImGui::GetTextLineHeightWithSpacing();
     const int rows = int(m_installed.size()) + (bare ? 1 : 0);
-    const float listH = std::min(rowH * float(rows), std::max(rowH * 3.0f, ImGui::GetContentRegionAvail().y * 0.42f));
-    ImGui::BeginChild("##synths", ImVec2(0, listH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const float listH = std::min(rowH * float(rows) + ListPadding().y * 2.0f, std::max(rowH * 3.0f, ImGui::GetContentRegionAvail().y * 0.42f));
+    BeginList("##synths", ImVec2(0, listH));
     for (const auto& p : m_installed)
     {
         const auto it = v.pluginCounts.find(p.product.slug);
@@ -1433,9 +1458,6 @@ bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count,
 
 void EditorUi::DrawTags(const CloudSession::View& v)
 {
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("TAGS");
-    ImGui::PopFont();
     // the ones in use first, then the most used; a click adds one to the filter or takes it off
     std::vector<std::pair<std::string, int64_t>> tags(v.tagCounts.begin(), v.tagCounts.end());
     for (const auto& t : m_tags)
@@ -1454,9 +1476,6 @@ void EditorUi::DrawTags(const CloudSession::View& v)
 
 void EditorUi::DrawCategories(const CloudSession::View& v)
 {
-    ImGui::PushFont(m_fontLabel);
-    ImGui::TextDisabled("CATEGORIES");
-    ImGui::PopFont();
     if (ImGui::Selectable("Any##cat", m_category.empty())) m_category.clear();
     std::vector<std::pair<std::string, int64_t>> cats(v.categoryCounts.begin(), v.categoryCounts.end());
     std::sort(cats.begin(), cats.end(), [](const auto& a, const auto& b) { return Lower(a.first) < Lower(b.first); });
