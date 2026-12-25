@@ -53,6 +53,7 @@ bool PreviewJob::StartOne(std::string& error)
         return false;
     }
     std::string presetError;
+    plugin->NameNext("the preset being uploaded");
     if (!plugin->LoadPresetFile(m_presetPath, presetError))
     {
         plugin->Deactivate();

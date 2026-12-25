@@ -182,6 +182,11 @@ public:
     virtual bool LoadPresetFile(const std::string& utf8Path, std::string& error) = 0;
     /// How the last preset got in: "preset-load", "state" or "vstpreset" (diagnostics).
     const std::string& PresetRoute() const { return m_presetRoute; }
+    /// What the next state or preset is, for the title of a message box the plugin shows about it
+    /// (dialog_label.h). Used once; without it a preset goes by its file name.
+    void NameNext(std::string what) { m_nextName = std::move(what); }
+    /// What a message box of the plugin said during the last state or preset load; empty: none.
+    const std::string& LoadMessage() const { return m_loadMessage; }
 
     /// Main-thread work the plugin asked for (callbacks, timers). Call often (every ~16 ms).
     virtual void Idle() = 0;
@@ -228,6 +233,7 @@ public:
 protected:
     PluginDesc m_desc;
     std::string m_presetRoute;
+    std::string m_nextName, m_loadMessage;
 };
 
 /// Loads and instantiates a plugin (not active yet). nullptr and error on failure. The plugin is

@@ -615,6 +615,19 @@ int Run()
     skipped.clear();
     Expect("u-he profile taken by 0.1.16", RememberServerProfiles(uheServed, "0.1.16", true, &skipped) == 1 && skipped.empty(), json(skipped).dump());
 
+    // the type check before a JSON state goes to a synth
+    auto bytes = [](std::string s) { s.push_back(0); return std::vector<uint8_t>(s.begin(), s.end()); };
+    const auto now = bytes(R"({"name":"A","settings":{"osc_1_tune":0.1,"on":1.0,"modulations":[{"source":"lfo_1"}],"lfos":[{"points":[0.0,1.0]}]}})");
+    auto check = [&](const char* settings) { return CheckStateTypes(now, bytes(std::string(R"({"settings":)") + settings + "}")); };
+    Expect("types: the same", CheckStateTypes(now, now).empty());
+    Expect("types: null for a number", check(R"({"osc_1_tune":null})") == "invalid value at /settings/osc_1_tune: expected a number, got null", check(R"({"osc_1_tune":null})"));
+    Expect("types: text for a number", check(R"({"osc_1_tune":"1"})") == "invalid value at /settings/osc_1_tune: expected a number, got text");
+    Expect("types: number for a list", check(R"({"modulations":5})") == "invalid value at /settings/modulations: expected a list, got a number");
+    Expect("types: null in a list", check(R"({"lfos":[{"points":[0.5,null]}]})") == "invalid value at /settings/lfos/0/points/1: expected a number, got null", check(R"({"lfos":[{"points":[0.5,null]}]})"));
+    Expect("types: new keys, switches and empty lists pass", check(R"({"extra":"x","on":true,"modulations":[],"osc_1_tune":2})").empty());
+    Expect("types: broken JSON", !CheckStateTypes(now, bytes("{\"settings\":")).empty());
+    Expect("types: other states pass", CheckStateTypes({'V', 'C', '2'}, {'x'}).empty());
+
     if (g_failed) return 1;
     std::printf("synth_profile: all passed\n");
     return 0;

@@ -2648,4 +2648,66 @@ bool BypassValues(const SynthProfile& p, const std::string& group, std::vector<s
     return false;
 }
 
+// ------------------------------------------------------------------------------------- type check
+
+namespace
+{
+const char* TypeWord(const json& v)
+{
+    if (v.is_null()) return "null";
+    if (v.is_boolean()) return "true or false";
+    if (v.is_number()) return "a number";
+    if (v.is_string()) return "text";
+    return v.is_array() ? "a list" : "an object";
+}
+
+std::string PointerKey(const std::string& key)
+{
+    std::string out;
+    for (const char c : key)
+        if (c == '~') out += "~0";
+        else if (c == '/') out += "~1";
+        else out += c;
+    return out;
+}
+
+/// The first value of next whose type is not the one at the same place of now. List items have no
+/// fixed place or kind, so they are held against the first item, and only for nulls.
+std::string TypeProblem(const json& now, const json& next, const std::string& path, bool nullsOnly)
+{
+    if (now.is_null()) return {}; // nothing to go by
+    const bool same = std::string(TypeWord(now)) == TypeWord(next) || (now.is_boolean() && next.is_number()) || (now.is_number() && next.is_boolean());
+    if (!same && (!nullsOnly || next.is_null()))
+        return "invalid value at " + (path.empty() ? std::string("/") : path) + ": expected " + TypeWord(now) + ", got " + TypeWord(next);
+    if (!same) return {};
+    if (next.is_object())
+    {
+        for (auto it = next.begin(); it != next.end(); ++it)
+            if (const auto was = now.find(it.key()); was != now.end())
+                if (std::string e = TypeProblem(*was, it.value(), path + "/" + PointerKey(it.key()), nullsOnly); !e.empty()) return e;
+    }
+    else if (next.is_array() && !now.empty())
+        for (size_t i = 0; i < next.size(); ++i)
+            if (std::string e = TypeProblem(now[0], next[i], path + "/" + std::to_string(i), true); !e.empty()) return e;
+    return {};
+}
+
+json ParseState(const std::vector<uint8_t>& state)
+{
+    size_t n = state.size();
+    while (n > 0 && state[n - 1] == 0) --n; // Vital ends its text with a NUL
+    if (n == 0 || state[0] != '{') return json(json::value_t::discarded);
+    return json::parse(state.begin(), state.begin() + std::ptrdiff_t(n), nullptr, false);
+}
+} // namespace
+
+std::string CheckStateTypes(const std::vector<uint8_t>& now, const std::vector<uint8_t>& next)
+{
+    const json was = ParseState(now);
+    if (was.is_discarded()) return {};
+    const json is = ParseState(next);
+    if (is.is_discarded()) return "the state is not valid JSON";
+    return TypeProblem(was, is, {}, false);
+}
+
 } // namespace scc

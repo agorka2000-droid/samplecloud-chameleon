@@ -50,6 +50,8 @@ add_library(scc_host STATIC
     src/host/fxp.cpp
     src/host/fxp.h
     src/host/guarded_plugin.cpp
+    src/host/dialog_label.cpp
+    src/host/dialog_label.h
     src/host/hosted_plugin.cpp
     src/host/hosted_plugin.h
     src/host/juce_state.cpp

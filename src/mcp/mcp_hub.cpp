@@ -5,6 +5,7 @@
 #include "cloud_session.h"
 #include "host/sound_analysis.h"
 #include "listen.h"
+#include "patch_info.h"
 #include "phrase_book.h"
 #include "mcp_server.h"
 #include "plugin_info.h"
@@ -29,6 +30,16 @@
 
 namespace scc
 {
+namespace
+{
+/// The sound's name for the title of a synth's message box: the patch's own, else the preset's.
+std::string SoundName(const std::vector<uint8_t>& state, const std::string& presetTitle)
+{
+    std::string name = ReadPatchInfo(state).name;
+    if (name.empty()) name = presetTitle;
+    return name.empty() ? "an unnamed patch" : name;
+}
+} // namespace
 
 using nlohmann::json;
 
@@ -734,6 +745,7 @@ json McpHub::Snapshot(Entry& e, const json& args)
     }
     if (action == "restore")
     {
+        p.m_hosted->NameNext("snapshot " + name);
         if (!p.m_hosted->LoadState(it->second)) throw std::runtime_error(p.m_hosted->Desc().name + " did not take the snapshot back");
         e.touched.clear();
         p.m_hostedParamsChanged.fetch_or(1);
@@ -1203,10 +1215,16 @@ void McpHub::ImportState(Entry& e, const json& args, Reply reply)
     if (!path.empty()) r["file"] = path.u8string();
     if (what == "plugin")
     {
-        if (!p.m_hosted->LoadState(data) || !p.m_hosted->SaveOwnState(check))
+        if (const std::string wrong = CheckStateTypes(before, data); !wrong.empty() && !ArgFlag(args, "force"))
+            throw std::runtime_error(wrong + ". " + p.m_hosted->Desc().name + " did not get it; its state is unchanged");
+        p.m_hosted->NameNext((path.empty() ? SoundName(data, p.m_preset.title) : label) + " (from an AI assistant)");
+        const bool took = p.m_hosted->LoadState(data);
+        const std::string said = p.m_hosted->LoadMessage();
+        if (!took || !said.empty() || !p.m_hosted->SaveOwnState(check))
         {
             p.m_hosted->LoadState(before);
-            throw std::runtime_error(p.m_hosted->Desc().name + " did not take " + label + "; its state is back as it was");
+            throw std::runtime_error(p.m_hosted->Desc().name + " did not take " + label + (said.empty() ? "" : " (it showed the user: \"" + said + "\")") +
+                                     "; its state is back as it was");
         }
         e.touched.clear();
         p.m_hostedParamsChanged.fetch_or(1);
@@ -1227,7 +1245,7 @@ void McpHub::ImportState(Entry& e, const json& args, Reply reply)
         if (!last) return nullptr;
         e.plugin->m_hosted->LoadState(before);
         throw std::runtime_error(e.plugin->m_hosted->Desc().name + " did not take " + label + "; its state is back as it was");
-    });
+    }, path.empty() ? std::string() : label, !ArgFlag(args, "force"));
 }
 
 // ---------------------------------------------------------------------------- render
@@ -1871,6 +1889,7 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
         error = "a second instance of " + desc.name + " would not start";
         return false;
     }
+    r.plugin->NameNext(p.m_preset.title.empty() ? std::string("a sound rendered for an AI assistant") : p.m_preset.title + " (rendered for an AI assistant)");
     if (!r.plugin->LoadState(job.state))
     {
         error = "a second instance of " + desc.name + " did not take the state";
@@ -1892,9 +1911,17 @@ bool McpHub::StartRender(Entry& e, RenderJob& job, std::string& error)
                 error = "the state has nothing at " + (path.empty() ? std::string("/") : path);
                 return false;
             }
-        if (!r.plugin->LoadOwnState(doc->Encode()))
+        const std::vector<uint8_t> changed = doc->Encode();
+        if (error = CheckStateTypes(own, changed); !error.empty()) return false;
+        r.plugin->NameNext(SoundName(changed, p.m_preset.title) + " (rendered for an AI assistant)");
+        if (!r.plugin->LoadOwnState(changed))
         {
             error = "the render instance did not take the changed state";
+            return false;
+        }
+        if (!r.plugin->LoadMessage().empty())
+        {
+            error = desc.name + " showed the user an error about the render's changes: \"" + r.plugin->LoadMessage() + "\"";
             return false;
         }
     }
@@ -2241,9 +2268,22 @@ void McpHub::WithCloudData(Entry& e, Reply reply, std::function<void(Entry& e, R
     m_ops.push_back(std::move(op));
 }
 
-void McpHub::LoadAndCheck(Entry& e, const std::vector<uint8_t>& own, Reply reply, ReadBack check)
+void McpHub::LoadAndCheck(Entry& e, const std::vector<uint8_t>& own, Reply reply, ReadBack check, const std::string& what, bool checkTypes)
 {
-    if (!e.plugin->m_hosted->LoadOwnState(own)) throw std::runtime_error(e.plugin->m_hosted->Desc().name + " did not take the changed state");
+    auto& hosted = *e.plugin->m_hosted;
+    if (std::vector<uint8_t> now; checkTypes && hosted.SaveOwnState(now))
+        if (const std::string wrong = CheckStateTypes(now, own); !wrong.empty())
+            throw std::runtime_error(wrong + ". " + hosted.Desc().name + " did not get it; its state is unchanged");
+    std::vector<uint8_t> before;
+    hosted.SaveState(before);
+    hosted.NameNext((what.empty() ? SoundName(own, e.plugin->m_preset.title) : what) + " (from an AI assistant)");
+    if (!hosted.LoadOwnState(own)) throw std::runtime_error(hosted.Desc().name + " did not take the changed state");
+    // Vital takes a broken state with a message box and reports success: the assistant has to know
+    if (const std::string said = hosted.LoadMessage(); !said.empty())
+    {
+        const bool back = !before.empty() && hosted.LoadState(before);
+        throw std::runtime_error(hosted.Desc().name + " showed the user an error: \"" + said + "\"" + (back ? "; its state is back as it was" : ""));
+    }
     // true when replied
     auto attempt = [reply, check](Entry& e, bool last) {
         ChameleonPlugin& p = *e.plugin;
@@ -3468,7 +3508,7 @@ json McpHub::Tools()
                              "text": {"type": "string", "description": "instead of file: the state as text (JSON, XML or u-he .h2p)"},
                              "base64": {"type": "string", "description": "instead of file: the state's bytes"},
                              "what": {"type": "string", "enum": ["own", "plugin"]},
-                             "force": {"type": "boolean", "description": "load a state that does not look like this synth's"}
+                             "force": {"type": "boolean", "description": "load a state that does not look like this synth's, or whose values changed their types"}
                          })J",
                          json::array(), false));
     tools.push_back(tool("snapshot", "Synth snapshots",

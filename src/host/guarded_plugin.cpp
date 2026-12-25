@@ -3,12 +3,15 @@
 // one the plugin is dead to Chameleon: no more calls, silence, and it is never destroyed (its
 // destructor would run the broken code again). Windows only: elsewhere the calls go straight through.
 
+#include "dialog_label.h"
 #include "hosted_plugin.h"
 
 #include <atomic>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -76,6 +79,20 @@ std::string Guarded(F& f)
 
 class GuardedPlugin final : public HostedPlugin
 {
+    /// Names the synth and what it loads in the title of its message boxes, and keeps what they said.
+    struct Labeled
+    {
+        GuardedPlugin& p;
+        DialogLabel label;
+        Labeled(GuardedPlugin& plugin, const std::string& fallback)
+            : p(plugin), label(p.m_desc.name + ": " + (p.m_nextName.empty() ? fallback : p.m_nextName))
+        {
+            p.m_nextName.clear();
+            p.m_loadMessage.clear();
+        }
+        ~Labeled() { p.m_loadMessage = label.Message(); }
+    };
+
 public:
     explicit GuardedPlugin(std::unique_ptr<HostedPlugin> inner) : m_inner(std::move(inner))
     {
@@ -118,6 +135,7 @@ public:
     bool SaveState(std::vector<uint8_t>& out) override { return Call("saving its state", false, [&] { return m_inner->SaveState(out); }); }
     bool LoadState(const std::vector<uint8_t>& data) override
     {
+        const Labeled label(*this, "a saved sound");
         return Call("loading a state", false, [&] { return m_inner->LoadState(data); });
     }
     bool SaveOwnState(std::vector<uint8_t>& out) override
@@ -126,6 +144,7 @@ public:
     }
     bool LoadOwnState(const std::vector<uint8_t>& data) override
     {
+        const Labeled label(*this, "a saved sound");
         return Call("loading a state", false, [&] { return m_inner->LoadOwnState(data); });
     }
     bool SavePreset(std::vector<uint8_t>& out, std::string& extension) override
@@ -134,6 +153,7 @@ public:
     }
     bool LoadPresetFile(const std::string& utf8Path, std::string& error) override
     {
+        const Labeled label(*this, std::filesystem::u8path(utf8Path).filename().u8string());
         const bool ok = Call("loading a preset", false, [&] { return m_inner->LoadPresetFile(utf8Path, error); });
         if (m_crashed) error = CrashReport();
         else m_presetRoute = m_inner->PresetRoute();

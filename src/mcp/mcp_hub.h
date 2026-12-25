@@ -170,7 +170,8 @@ private:
     /// Loads own into the hosted synth, then replies with check's result. Some synths take a state
     /// only on their next audio block (Surge XT while audio runs), so while check returns null the
     /// state is read again on later ticks, for up to 2 s.
-    void LoadAndCheck(Entry& e, const std::vector<uint8_t>& own, Reply reply, ReadBack check);
+    /// what: names the sound in a message box the synth may show (empty: the patch's own name).
+    void LoadAndCheck(Entry& e, const std::vector<uint8_t>& own, Reply reply, ReadBack check, const std::string& what = {}, bool checkTypes = true);
     /// Runs work on a worker thread (it may block on the network) and replies with its result
     /// as tool content; a thrown error becomes the tool's error.
     void InBackground(uint32_t instance, Reply reply, std::function<nlohmann::json()> work, int timeoutMs = 60000);

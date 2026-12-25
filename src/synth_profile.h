@@ -168,6 +168,12 @@ bool IsElementCollection(const SynthProfile& profile, const std::string& collect
 /// one ReadItem returned: to check that a removed item stayed removed.
 bool ItemPresent(const SynthProfile& profile, const PatchDoc& doc, const std::string& collection, const nlohmann::json& item);
 
+/// Checks a JSON state (Vital) before the synth gets it, against the one it has now: a value may not
+/// change its type, and a number may not become null (what NaN turns into in JSON). Synths answer
+/// those with "the preset is corrupted" or worse. Empty when it is fine or the states are not JSON,
+/// else what is wrong and where: "invalid value at /settings/osc_1_tune: expected a number, got null".
+std::string CheckStateTypes(const std::vector<uint8_t>& now, const std::vector<uint8_t>& next);
+
 // ------------------------------------------------------------------------------------------ assets
 // An asset is a part of the state replaced whole, such as one of Vital's wavetables. The profile's
 // "assets" name its slots, how to summarize one, where its library files are, and a generator: a

@@ -830,13 +830,19 @@ bool ChameleonPlugin::ApplyPreset(const PresetInfo& preset, std::string& error)
         SetStatus("Cannot apply " + preset.title + ": " + error, true);
         return false;
     }
+    m_hosted->NameNext(preset.title);
     if (!m_hosted->LoadPresetFile(preset.path, error))
     {
+        if (!m_hosted->LoadMessage().empty()) error += " (" + m_hosted->LoadMessage() + ")";
         SetStatus("Cannot apply " + preset.title + ": " + error, true);
         return false;
     }
     m_preset = preset;
-    SetStatus(preset.title + " applied", false);
+    // a synth may say "corrupted" in a box of its own and still report success
+    if (const std::string& said = m_hosted->LoadMessage(); !said.empty())
+        SetStatus(m_hosted->Desc().name + " on " + preset.title + ": " + said, true);
+    else
+        SetStatus(preset.title + " applied", false);
     Rescan(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
     MarkDirty();
     return true;
@@ -1215,7 +1221,15 @@ bool ChameleonPlugin::StateLoad(const clap_istream* stream)
     m_missing = {};
     m_missingReason.clear();
     m_preset = s.preset;
-    if (!s.blob.empty() && !m_hosted->LoadState(s.blob)) SetStatus(desc.name + " did not take its saved state", true);
+    if (!s.blob.empty())
+    {
+        const std::string what = (s.preset.title.empty() ? std::string("the sound") : s.preset.title) + " (saved in the project)";
+        m_hosted->NameNext(what);
+        if (!m_hosted->LoadState(s.blob))
+            SetStatus(desc.name + " did not take its saved state", true);
+        else if (!m_hosted->LoadMessage().empty())
+            SetStatus(desc.name + " on " + what + ": " + m_hosted->LoadMessage(), true);
+    }
     MapParams(s.params.empty() ? nullptr : &s.params);
     if (!s.applyPresetFile.empty())
     {
