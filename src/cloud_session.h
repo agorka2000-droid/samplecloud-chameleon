@@ -12,6 +12,7 @@
 #include <samplecloud/samplecloud.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <map>
