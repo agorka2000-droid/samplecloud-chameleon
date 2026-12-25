@@ -90,7 +90,11 @@ class GuardedPlugin final : public HostedPlugin
             p.m_nextName.clear();
             p.m_loadMessage.clear();
         }
-        ~Labeled() { p.m_loadMessage = label.Message(); }
+        ~Labeled()
+        {
+            p.m_loadMessage = label.Message();
+            p.m_lastLoad = std::chrono::steady_clock::now();
+        }
     };
 
 public:

@@ -392,6 +392,10 @@ if(SCC_BUILD_TESTS AND WIN32)
         set_tests_properties(chameleon_survives_${where} PROPERTIES ENVIRONMENT "SCC_CRASHY=${where};SCC_NO_CRASH_DUMPS=1"
             PASS_REGULAR_EXPRESSION "rendered 3.0 s: peak -200.0 dBFS")
     endforeach()
+    # a synth that sends a gesture for every parameter by itself: no slots for them beyond the first 128
+    add_test(NAME slots_only_for_touches COMMAND scc-test-host ${SCC_CLAP} --plugin clap cloud.sample.test.crashy ${SCC_CRASHY}
+        --serve 4 --save "${SCC_OUT}/chameleon_touch.state")
+    set_tests_properties(slots_only_for_touches PROPERTIES ENVIRONMENT "SCC_CRASHY=touch-all" PASS_REGULAR_EXPRESSION " 128 slots mapped")
     if(SCC_SURGE_CLAP AND SCC_SURGE_DATA)
         # an upload's renders (preview, then a long note), each from a fresh instance
         add_executable(preview-job-test tools/preview_job_test.cpp src/preview_job.cpp)

@@ -21,6 +21,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -180,6 +181,8 @@ private:
     std::vector<int64_t> SlotMap() const;
     /// A synth parameter touched in its editor with no slot: it gets the first free one.
     void AssignTouched(uint32_t id);
+    /// Gives slots to the knobs touched in the synth's editor, not to the ones the synth reports itself.
+    void TakeTouched();
     void Rescan(clap_param_rescan_flags flags);
     /// Slot values from the host's events into m_paramChanges (audio thread or flush).
     void CollectParamChanges(const clap_input_events* in, uint32_t frames);
@@ -262,7 +265,9 @@ private:
     std::vector<host::ParamChange> m_paramChanges;     ///< audio thread
     std::vector<host::ParamEdit> m_editStore;          ///< audio thread
     host::SpscQueue<uint32_t, 256> m_touched;          ///< audio -> main: unmapped parameters touched
-    uint32_t m_lastTouched = UINT32_MAX;               ///< audio thread
+    std::atomic<uint32_t> m_lastTouched{UINT32_MAX};   ///< set by the audio thread; main: again none
+    std::chrono::steady_clock::time_point m_touchesSince{}; ///< main thread: when m_touches began to count
+    size_t m_touches = 0;
     /// A touched parameter that just got a slot, with the synth's value then (plain).
     struct Assigned
     {

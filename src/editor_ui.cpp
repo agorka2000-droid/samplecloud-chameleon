@@ -312,6 +312,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
     if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
+    if (const char* hover = std::getenv("SCC_EDITOR_HOVER")) m_devHover = std::atoi(hover); // the n-th result, as if under the mouse
     if (const char* row = std::getenv("SCC_EDITOR_ROW_MENU")) m_devRowMenu = std::atoi(row); // the n-th result's menu, open
     if (std::getenv("SCC_EDITOR_UPLOAD_DONE")) m_devUploadDone = true; // screenshots of the done page without an upload
     if (const char* stage = std::getenv("SCC_EDITOR_UPLOAD_STAGE")) m_devUploadStage = stage, m_devUploadDone = true;
@@ -505,6 +506,7 @@ void EditorUi::Frame()
     DrawTerms(v);
     UpdateSearch(v);
     AutoGet(v);
+    AutoApply();
     m_wantsOverlay = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::End();
 }
@@ -630,6 +632,28 @@ void EditorUi::UpdateSearch(const CloudSession::View& v)
     m_searchedOnce = true;
     m_catalogSeen = v.catalogVersion;
     m_plugin.Cloud().Search(f, false);
+}
+
+void EditorUi::AutoApply()
+{
+    // Development aid: SCC_EDITOR_APPLY=<preset file> applies it to the loaded synth once the
+    // editor has been open for a second, as a click on a preset does.
+    if (m_autoApplyDone) return;
+    const char* file = std::getenv("SCC_EDITOR_APPLY");
+    const auto now = std::chrono::steady_clock::now();
+    if (!file || !*file) m_autoApplyDone = true;
+    else if (m_autoApplyAt == std::chrono::steady_clock::time_point{}) m_autoApplyAt = now + std::chrono::seconds(1);
+    else if (now >= m_autoApplyAt)
+    {
+        m_autoApplyDone = true;
+        PresetInfo p;
+        p.path = file;
+        p.title = fs::u8path(p.path).stem().u8string();
+        Later([this, p] {
+            std::string error;
+            m_plugin.ApplyPreset(p, error);
+        });
+    }
 }
 
 void EditorUi::AutoGet(const CloudSession::View& v)
@@ -825,7 +849,7 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
             text = v.installMessage;
             color = Th().textDim;
         }
-        else if (m_plugin.StatusIsError())
+        else if (text.empty() && m_plugin.StatusIsError())
         {
             text = m_plugin.StatusText();
             color = Th().error;
@@ -841,7 +865,18 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         ImGui::AlignTextToFramePadding();
         const std::string shown = Ellipsize(text, avail);
         ImGui::TextColored(ColV(color), "%s", shown.c_str());
-        if (TipHovered())
+        const bool tip = TipHovered();
+        // An error stands after the preset's name, never in its place; the Presets page has it in
+        // the status line.
+        const bool statusLine = m_page == Page::Browser && m_plugin.CurrentView() == ChameleonPlugin::View::Browse;
+        if (!v.installing && m_plugin.StatusIsError() && text != m_plugin.StatusText() && !statusLine)
+            if (const float left = avail - ImGui::CalcTextSize(shown.c_str()).x - 12.0f * s; left >= 60.0f * s)
+            {
+                ImGui::SameLine(0, 12.0f * s);
+                ImGui::TextColored(ColV(Th().error), "%s", Ellipsize(m_plugin.StatusText(), left).c_str());
+                if (TipHovered()) ImGui::SetTooltip("%s", m_plugin.StatusText().c_str());
+            }
+        if (tip)
         {
             if (!m_plugin.StatusText().empty()) ImGui::SetTooltip("%s", m_plugin.StatusText().c_str());
             else if (shown != text) ImGui::SetTooltip("%s", text.c_str());
@@ -1437,7 +1472,7 @@ void EditorUi::DrawSynths(const CloudSession::View& v, int64_t all, const host::
     }
 }
 
-bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected)
+bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected, bool lit)
 {
     // the name cut so that its count always shows
     const std::string n = count >= 0 ? std::to_string(count) : std::string();
@@ -1452,7 +1487,12 @@ bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count,
     m_rowHovered = ImGui::IsItemHovered();
     if (shown != name && TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", name.c_str());
     ImGui::SameLine(left + inset);
-    ImGui::TextUnformatted(shown.c_str());
+    if (lit)
+    {
+        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled(lo, ImVec2(lo.x + 3.0f * m_scale, hi.y), ImGui::GetColorU32(ColV(Th().accent)));
+    }
+    ImGui::TextColored(ColV(lit ? Th().accentText : Th().text), "%s", shown.c_str());
     if (!n.empty())
     {
         ImGui::SameLine();
@@ -1479,7 +1519,7 @@ void EditorUi::DrawTags(const CloudSession::View& v)
     }
     std::string toggled;
     for (const auto& [name, n] : tags)
-        if (FilterRow("t", name, v.tagCountsPartial ? -1 : n, HasTag(m_tags, name))) toggled = name;
+        if (FilterRow("t", name, v.tagCountsPartial ? -1 : n, HasTag(m_tags, name), HasTag(m_hoveredTags, name))) toggled = name;
     if (!toggled.empty()) ToggleTag(m_tags, toggled);
 }
 
@@ -1534,6 +1574,7 @@ void EditorUi::DrawAccount(const CloudSession::View& v, const char* why)
 
 void EditorUi::DrawResults(const CloudSession::View& v)
 {
+    m_hoveredTags.clear();
     const host::PluginDesc* bare = HostedWithoutPresets();
     if (m_hostedOnly && bare)
     {
@@ -1649,7 +1690,7 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             }
             ImGui::EndPopup();
         }
-        if (ImGui::IsItemHovered()) hoveredAsset = &a;
+        if (ImGui::IsItemHovered() || (m_devHover >= 0 && size_t(m_devHover) == size_t(&a - v.results.data()))) hoveredAsset = &a;
         if (selected) currentAsset = &a;
         ImGui::TableSetColumnIndex(1);
         ImGui::TextDisabled("%s", m.productName.c_str());
@@ -1670,6 +1711,7 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     }
     ImGui::EndTable();
 
+    if (hoveredAsset) m_hoveredTags = hoveredAsset->tags; // the tag list shows them on the next frame
     const samplecloud::Asset* shown = hoveredAsset ? hoveredAsset : currentAsset;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel2));
     ImGui::BeginChild("##details", ImVec2(0, detailsH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);

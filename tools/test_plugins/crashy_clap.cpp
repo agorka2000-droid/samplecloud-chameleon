@@ -1,9 +1,12 @@
 // A CLAP instrument for the crash-guard tests: a quiet 220 Hz tone that crashes (or throws) where
 // SCC_CRASHY says: create, init, activate, process, state, or throw-<one of these>. Unset: it works.
+// touch-all: it sends a gesture for each of its 300 parameters after two seconds of sound, as some
+// synths do for a preset they load; touch-one: for the last one only, as a knob turned in its editor.
 
 #include <clap/clap.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -34,6 +37,8 @@ struct Crashy
     double rate = 48000.0;
     double phase = 0.0;
     int blocks = 0;
+    uint64_t frames = 0;
+    bool touched = false;
 };
 
 Crashy* Self(const clap_plugin* p) { return static_cast<Crashy*>(p->plugin_data); }
@@ -85,6 +90,65 @@ bool StateLoad(const clap_plugin*, const clap_istream* in)
 }
 const clap_plugin_state kState = {StateSave, StateLoad};
 
+constexpr uint32_t kParamCount = 300;
+const clap_plugin_params kParams = {
+    [](const clap_plugin*) -> uint32_t { return kParamCount; },
+    [](const clap_plugin*, uint32_t index, clap_param_info* info) {
+        if (index >= kParamCount) return false;
+        *info = {};
+        info->id = index;
+        info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+        info->max_value = 1.0;
+        std::snprintf(info->name, sizeof(info->name), "Knob %u", index + 1);
+        return true;
+    },
+    [](const clap_plugin*, clap_id id, double* value) {
+        *value = 0.0;
+        return id < kParamCount;
+    },
+    [](const clap_plugin*, clap_id, double value, char* out, uint32_t size) {
+        std::snprintf(out, size, "%.2f", value);
+        return true;
+    },
+    [](const clap_plugin*, clap_id, const char* text, double* value) {
+        *value = std::atof(text);
+        return true;
+    },
+    [](const clap_plugin*, const clap_input_events*, const clap_output_events*) {}};
+
+void Touch(const clap_output_events* out, clap_id id)
+{
+    for (const uint16_t type : {uint16_t(CLAP_EVENT_PARAM_GESTURE_BEGIN), uint16_t(CLAP_EVENT_PARAM_GESTURE_END)})
+    {
+        clap_event_param_gesture e{};
+        e.header = {sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, type, 0};
+        e.param_id = id;
+        out->try_push(out, &e.header);
+    }
+}
+
+// an editor with nothing in it: enough for Chameleon to have it open
+const clap_plugin_gui kGui = {
+    [](const clap_plugin*, const char*, bool floating) { return !floating; },
+    [](const clap_plugin*, const char**, bool*) { return false; },
+    [](const clap_plugin*, const char*, bool) { return true; },
+    [](const clap_plugin*) {},
+    [](const clap_plugin*, double) { return true; },
+    [](const clap_plugin*, uint32_t* w, uint32_t* h) {
+        *w = 400;
+        *h = 300;
+        return true;
+    },
+    [](const clap_plugin*) { return false; },
+    [](const clap_plugin*, clap_gui_resize_hints*) { return false; },
+    [](const clap_plugin*, uint32_t*, uint32_t*) { return false; },
+    [](const clap_plugin*, uint32_t, uint32_t) { return false; },
+    [](const clap_plugin*, const clap_window*) { return true; },
+    [](const clap_plugin*, const clap_window*) { return false; },
+    [](const clap_plugin*, const char*) {},
+    [](const clap_plugin*) { return true; },
+    [](const clap_plugin*) { return true; }};
+
 const clap_plugin* Create(const clap_host* host)
 {
     (void)host;
@@ -109,6 +173,14 @@ const clap_plugin* Create(const clap_host* host)
     self->plugin.process = [](const clap_plugin* p, const clap_process* pr) -> clap_process_status {
         Crashy* s = Self(p);
         if (++s->blocks == 20) Break("process"); // after a little sound
+        s->frames += pr->frames_count;
+        if (!s->touched && double(s->frames) > 2.0 * s->rate)
+        {
+            s->touched = true;
+            const std::string mode = Mode();
+            if (mode == "touch-one") Touch(pr->out_events, kParamCount - 1);
+            for (clap_id id = 0; mode == "touch-all" && id < kParamCount; ++id) Touch(pr->out_events, id);
+        }
         if (pr->audio_outputs_count < 1) return CLAP_PROCESS_CONTINUE;
         float** out = pr->audio_outputs[0].data32;
         for (uint32_t i = 0; i < pr->frames_count; ++i)
@@ -124,6 +196,8 @@ const clap_plugin* Create(const clap_host* host)
         if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &kAudioPorts;
         if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &kNotePorts;
         if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+        if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
+        if (!std::strcmp(id, CLAP_EXT_GUI)) return &kGui;
         return nullptr;
     };
     self->plugin.on_main_thread = [](const clap_plugin*) {};

@@ -6,6 +6,7 @@
 // Activate / Deactivate.
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -187,6 +188,8 @@ public:
     void NameNext(std::string what) { m_nextName = std::move(what); }
     /// What a message box of the plugin said during the last state or preset load; empty: none.
     const std::string& LoadMessage() const { return m_loadMessage; }
+    /// When the last state or preset load ended (long ago: none yet). Main thread.
+    std::chrono::steady_clock::time_point LastLoad() const { return m_lastLoad; }
 
     /// Main-thread work the plugin asked for (callbacks, timers). Call often (every ~16 ms).
     virtual void Idle() = 0;
@@ -234,6 +237,7 @@ protected:
     PluginDesc m_desc;
     std::string m_presetRoute;
     std::string m_nextName, m_loadMessage;
+    std::chrono::steady_clock::time_point m_lastLoad{};
 };
 
 /// Loads and instantiates a plugin (not active yet). nullptr and error on failure. The plugin is

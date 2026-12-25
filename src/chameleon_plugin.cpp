@@ -704,6 +704,31 @@ uint32_t ChameleonPlugin::MappedSlots() const
     return uint32_t(std::count_if(m_slots.begin(), m_slots.end(), [](const Slot& s) { return s.mapped; }));
 }
 
+void ChameleonPlugin::TakeTouched()
+{
+    std::vector<uint32_t> ids;
+    for (uint32_t id; m_touched.Pop(id);) ids.push_back(id);
+    if (ids.empty()) return;
+    // Some synths send a gesture for every parameter of a preset they load, which would take all
+    // the slots. The user's touch comes while the synth's editor is in view, not right after a
+    // load, and of a knob or two at a time.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m_touchesSince > std::chrono::milliseconds(500))
+    {
+        m_touchesSince = now;
+        m_touches = 0;
+    }
+    m_touches += ids.size();
+    const bool users = m_view == View::Plugin && m_hosted && m_hosted->EditorOpen() && m_touches <= 4 &&
+                       now - m_hosted->LastLoad() > std::chrono::seconds(1);
+    if (!users)
+    {
+        m_lastTouched = UINT32_MAX; // the user's own touch of the same knob counts later
+        return;
+    }
+    for (uint32_t id : ids) AssignTouched(id);
+}
+
 void ChameleonPlugin::AssignTouched(uint32_t id)
 {
     const auto found = m_paramIndex.find(id);
@@ -713,7 +738,10 @@ void ChameleonPlugin::AssignTouched(uint32_t id)
     const auto free = std::find_if(m_slots.begin(), m_slots.end(), [](const Slot& s) { return !s.mapped; });
     if (free == m_slots.end())
     {
-        SetStatus("All " + std::to_string(kSlots) + " automation slots are taken", true);
+        // nothing failed: the knob works, only the DAW does not see it
+        SetStatus(m_params[found->second].name + " cannot be automated: all " + std::to_string(kSlots) +
+                      " automation slots are taken. Load the synth again to free them.",
+                  false);
         return;
     }
     const host::ParamInfo& p = m_params[found->second];
@@ -1079,7 +1107,7 @@ void ChameleonPlugin::Idle()
         else
             Rescan(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
     }
-    for (uint32_t id; m_touched.Pop(id);) AssignTouched(id);
+    TakeTouched();
     // the synth's own edits outside process (its editor while the host is stopped): ask for a flush
     if (m_hosted && m_hosted->WantsFlush()) m_hostRequests.RequestParamFlush();
     if (!m_cloud) return;

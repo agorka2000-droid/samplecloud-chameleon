@@ -46,6 +46,7 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   other synths keep theirs. The SYNTHS heading folds that list (`synths_folded` in chameleon.ini). A server from before `preset_author` ignores it.
   Beside the categories the sidebar lists the tags of the presets found, the most used first (the
   `tag` facet; from an older server, the tags of the presets loaded so far, without counts).
+  The tags of the preset under the mouse light up there.
 - **Likes, dislikes and hearts.** Only the loaded preset can be rated: the strip under the list
   shows a like, a dislike and a heart for it while it is about that preset, so a vote comes from
   someone who heard the sound. They are the site's ratings and favorites (`PUT /v1/me/ratings/asset/{id}`
@@ -88,6 +89,9 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   - Touching a knob in the synth's editor that has no slot yet gives it the first free one, and
     the status line says which. The DAW hears that first touch too, so a DAW that learns
     parameters from edits (Live's Configure, "last touched" in others) picks the knob up at once.
+    Only the user's touch counts: the synth's editor is in view, no preset was loaded in the last
+    second, and a knob or two move at a time. Some synths send a gesture for every parameter of a
+    preset they load.
   - When the synth or a preset changes, only the slot names and values change: CLAP `rescan`
     with INFO and VALUES, VST3 `kParamTitlesChanged` through clap-wrapper.
   - Automation from the DAW goes to the synth at the sample it is set for, and the synth's editor

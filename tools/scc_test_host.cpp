@@ -3,6 +3,7 @@
 // It loads the Chameleon .clap, gives it a project state (a hosted plugin and a preset file to
 // apply, or a state saved before), plays a chord and writes a WAV, and can save the state again.
 // --gui shows the editor for a while (SCC_EDITOR_SCREENSHOT=file.bmp saves a frame of it).
+// --gui-audio processes audio meanwhile, as a DAW with its transport running or not does.
 // --params lists Chameleon's parameters (the slots mapped to the synth's); --set-param sends one
 // slot a value with the first notes and reads it back after the render, through the synth.
 // --serve keeps the instance running (audio blocks in real time, the main thread pumped) for a
@@ -11,7 +12,7 @@
 //
 //   scc-test-host <Chameleon.clap> [--plugin <clap|vst3> <id> <module path>] [--preset <file>]
 //                 [--load <state file>] [--save <state file>] [--out <wav>] [--seconds <s>]
-//                 [--gui <seconds>] [--gui-scale <factor>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
+//                 [--gui <seconds>] [--gui-audio] [--gui-scale <factor>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
 //                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>] [--serve-wav <wav>]
 //
 // Exit code 0 when the render is not silent (or with no --out), 1 when it is, 2 on errors.
@@ -329,7 +330,7 @@ int main(int argc, char** argv)
         return 2;
     }
     std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot, serveWav;
-    bool listParams = false;
+    bool listParams = false, guiAudio = false;
     int setSlot = -1;
     double setValue = 0.0;
     double seconds = 3.0, guiSeconds = 0.0, serveSeconds = 0.0, guiScale = 1.0;
@@ -352,6 +353,7 @@ int main(int argc, char** argv)
         else if (a == "--seconds") seconds = std::atof(next().c_str());
         else if (a == "--gui") guiSeconds = std::atof(next().c_str());
         else if (a == "--gui-scale") guiScale = std::atof(next().c_str()); // 2: a sharp picture for the web
+        else if (a == "--gui-audio") guiAudio = true;
         else if (a == "--window-shot") windowShot = next();
         else if (a == "--rate") rate = std::atoi(next().c_str());
         else if (a == "--block") block = uint32_t(std::atoi(next().c_str()));
@@ -603,6 +605,20 @@ int main(int argc, char** argv)
         win.win32 = hwnd;
         gui->set_parent(plugin, &win);
         gui->show(plugin);
+        std::vector<float> left(block), right(block);
+        float* chans[2] = {left.data(), right.data()};
+        clap_audio_buffer outBuf{};
+        outBuf.data32 = chans;
+        outBuf.channel_count = 2;
+        Events events;
+        clap_process pr{};
+        pr.frames_count = block;
+        pr.audio_outputs = &outBuf;
+        pr.audio_outputs_count = 1;
+        pr.in_events = &events.in;
+        pr.out_events = &kNoOutput;
+        if (guiAudio && plugin->activate(plugin, double(rate), 1, block)) plugin->start_processing(plugin);
+        else guiAudio = false;
         const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(guiSeconds);
         while (std::chrono::steady_clock::now() < until && IsWindow(hwnd))
         {
@@ -613,7 +629,17 @@ int main(int argc, char** argv)
                 gui->set_size(plugin, g_guiW, g_guiH);
                 std::printf("editor resized to %ux%u\n", g_guiW, g_guiH);
             }
+            for (int i = 0; guiAudio && i < 2; ++i)
+            {
+                plugin->process(plugin, &pr);
+                pr.steady_time += block;
+            }
             PumpFor(plugin, 0.02);
+        }
+        if (guiAudio)
+        {
+            plugin->stop_processing(plugin);
+            plugin->deactivate(plugin);
         }
         if (!windowShot.empty() && IsWindow(hwnd)) SaveWindowShot(hwnd, windowShot);
         gui->hide(plugin);
@@ -636,8 +662,9 @@ int main(int argc, char** argv)
             f.write(reinterpret_cast<const char*>(out.data.data()), std::streamsize(out.data.size()));
             scc::ChameleonState s;
             const bool parsed = scc::ParseChameleonState(out.data, s);
-            std::printf("state saved: %zu bytes, plugin %s %s, preset \"%s\", blob %zu bytes%s\n", out.data.size(), s.plugin.name.c_str(),
+            std::printf("state saved: %zu bytes, plugin %s %s, preset \"%s\", blob %zu bytes, %d slots mapped%s\n", out.data.size(), s.plugin.name.c_str(),
                         s.hasPlugin ? scc::host::FormatName(s.plugin.format) : "-", s.preset.title.c_str(), s.blob.size(),
+                        int(std::count_if(s.params.begin(), s.params.end(), [](int64_t id) { return id >= 0; })),
                         parsed ? "" : " (cannot parse!)");
         }
     }

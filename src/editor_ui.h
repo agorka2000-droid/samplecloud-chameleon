@@ -78,9 +78,11 @@ private:
     /// The heading of the synths, which folds and unfolds the list; folded, it names the picked one.
     void DrawSynthsHeading(const std::string& picked, int64_t count);
     /// A row of the sidebar's lists: the name and how many presets it has (-1: not shown).
-    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected);
+    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected, bool lit = false);
     bool m_synthsFolded = false; ///< Settings::synthsFolded
     std::string m_synthInView; ///< the picked synth the list was scrolled to
+    std::vector<std::string> m_hoveredTags; ///< of the preset under the mouse, lit in the tag list
+    int m_devHover = -1;
     bool m_rowHovered = false; ///< the mouse is over the last FilterRow
     void DrawResults(const CloudSession::View& v);
     /// The loaded synth, when sample.cloud has no presets for it; else null.
@@ -116,6 +118,7 @@ private:
     void UpdateInstalled(const CloudSession::View& v);
     void UpdateSearch(const CloudSession::View& v);
     void AutoGet(const CloudSession::View& v);
+    void AutoApply();
     void GetPreset(const samplecloud::Asset& a);
     void StepPreset(const CloudSession::View& v, int dir);
     void Later(std::function<void()> f) { m_actions.push_back(std::move(f)); }
@@ -204,6 +207,8 @@ private:
     std::chrono::steady_clock::time_point m_queryChanged{};
     bool m_queryDirty = false;
     bool m_autoGetDone = false;
+    std::chrono::steady_clock::time_point m_autoApplyAt{}; ///< unset until the first frame
+    bool m_autoApplyDone = false;
     RetryWait m_searchRetry, m_productsRetry, m_installRetry, m_uploadConfigRetry, m_uploadRetry;
 
     /// The upload form (Page::Upload).
