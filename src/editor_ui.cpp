@@ -1333,14 +1333,18 @@ void EditorUi::BeginList(const char* id, const ImVec2& size)
 
 ImVec2 EditorUi::ListPadding() const
 {
-    return ImVec2(8.0f * m_scale, 5.0f * m_scale);
+    // half a row's gap: the first row's highlight meets the edge (FilterRow)
+    return ImVec2(0.0f, std::floor(ImGui::GetStyle().ItemSpacing.y * 0.5f) + 1.0f);
 }
 
 void EditorUi::DrawSynthsHeading(const std::string& picked, int64_t count)
 {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float h = ImGui::GetTextLineHeight(), size = h * 0.42f;
-    if (ImGui::Selectable("##synths-heading"))
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
+    const bool clicked = ImGui::Selectable("##synths-heading");
+    ImGui::PopStyleVar();
+    if (clicked)
     {
         m_synthsFolded = !m_synthsFolded;
         m_synthInView.clear(); // unfolded again, the list shows the picked one
@@ -1372,15 +1376,10 @@ void EditorUi::DrawSynthsHeading(const std::string& picked, int64_t count)
 
 void EditorUi::DrawSynths(const CloudSession::View& v, int64_t all, const host::PluginDesc* bare)
 {
-    if (ImGui::Selectable("All installed##all", m_productFilter.empty() && !m_hostedOnly))
+    if (FilterRow("all", "All installed", v.pluginCountsKnown ? all : -1, m_productFilter.empty() && !m_hostedOnly))
     {
         m_productFilter.clear();
         m_hostedOnly = false;
-    }
-    if (v.pluginCountsKnown)
-    {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%lld", static_cast<long long>(all));
     }
     // The synths scroll on their own once they would take more than some of the height: the
     // categories and the tags below stay in view.
@@ -1443,11 +1442,17 @@ bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count,
     // the name cut so that its count always shows
     const std::string n = count >= 0 ? std::to_string(count) : std::string();
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float room = ImGui::GetContentRegionAvail().x - (n.empty() ? 0.0f : ImGui::CalcTextSize(n.c_str()).x + gap);
+    const float inset = 8.0f * m_scale; // of the text: the highlight runs from edge to edge
+    const float room = ImGui::GetContentRegionAvail().x - inset * 2.0f - (n.empty() ? 0.0f : ImGui::CalcTextSize(n.c_str()).x + gap);
     const std::string shown = Ellipsize(name, room);
-    const bool clicked = ImGui::Selectable((shown + "##" + id + name).c_str(), selected);
+    const float left = ImGui::GetCursorPosX();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
+    const bool clicked = ImGui::Selectable((std::string("##") + id + name).c_str(), selected);
+    ImGui::PopStyleVar();
     m_rowHovered = ImGui::IsItemHovered();
     if (shown != name && TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", name.c_str());
+    ImGui::SameLine(left + inset);
+    ImGui::TextUnformatted(shown.c_str());
     if (!n.empty())
     {
         ImGui::SameLine();
@@ -1467,7 +1472,11 @@ void EditorUi::DrawTags(const CloudSession::View& v)
         if (onA != onB) return onA;
         return a.second != b.second ? a.second > b.second : Lower(a.first) < Lower(b.first);
     });
-    if (tags.empty()) ImGui::TextDisabled("%s", v.searching ? "Loading..." : "None");
+    if (tags.empty())
+    {
+        ImGui::SetCursorPosX(8.0f * m_scale);
+        ImGui::TextDisabled("%s", v.searching ? "Loading..." : "None");
+    }
     std::string toggled;
     for (const auto& [name, n] : tags)
         if (FilterRow("t", name, v.tagCountsPartial ? -1 : n, HasTag(m_tags, name))) toggled = name;
@@ -1476,7 +1485,7 @@ void EditorUi::DrawTags(const CloudSession::View& v)
 
 void EditorUi::DrawCategories(const CloudSession::View& v)
 {
-    if (ImGui::Selectable("Any##cat", m_category.empty())) m_category.clear();
+    if (FilterRow("any", "Any", -1, m_category.empty())) m_category.clear();
     std::vector<std::pair<std::string, int64_t>> cats(v.categoryCounts.begin(), v.categoryCounts.end());
     std::sort(cats.begin(), cats.end(), [](const auto& a, const auto& b) { return Lower(a.first) < Lower(b.first); });
     for (const auto& [name, n] : cats)
