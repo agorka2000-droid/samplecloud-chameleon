@@ -1784,6 +1784,9 @@ void EditorUi::OpenUpload(bool fresh)
         cloud.LoadUploadConfig();
         return;
     }
+    if (m_upload.edited && !done) m_uploadBefore = std::make_unique<UploadForm>(m_upload);
+    m_upload.edited = false;
+    cloud.ClearUpload(); // a failed upload of the last sound must not be retried from this form
     m_upload.openedFor = key;
     // A fresh form for the current sound; the choices of the last upload stay.
     m_upload.titleFromSynth = d.titleFromSynth;
@@ -1818,6 +1821,7 @@ void EditorUi::RestoreUploadDraft()
     m_upload.licenseWanted = draft.license;
     m_upload.makePublic = draft.makePublic;
     m_upload.rights = false; // asked each time
+    m_upload.edited = draft.title != d.title || draft.description != d.description || !draft.tags.empty();
     m_upload.error.clear();
 }
 
@@ -1861,6 +1865,7 @@ void EditorUi::ApplyUploadFill(const UploadFormFill& fill)
         m_upload.authorFilled = true;
     }
     if (fill.makePublic) m_upload.makePublic = *fill.makePublic;
+    m_upload.edited = true;
 }
 
 void EditorUi::SubmitUpload(const CloudSession::View& v)
@@ -1948,9 +1953,9 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
         ImGui::TextWrapped("Your sign-in is from before uploads existed. Sign in again and allow Chameleon to upload presets.");
         if (AccentButton("Sign in again")) m_plugin.Cloud().SignInForUploads();
     }
-    else if (v.uploadConfigLoading || v.account == A::Checking)
+    else if ((v.uploadConfigLoading && !v.uploadConfigLoaded) || v.account == A::Checking)
         ImGui::TextDisabled("Loading...");
-    else if (!v.uploadConfigError.empty())
+    else if (!v.uploadConfigError.empty() && !v.uploadConfigLoaded) // a failed refresh leaves the form in place
     {
         if (ErrorNotice("uploadConfig", "Could not open the upload form", v.uploadConfigError,
                         v.uploadConfigRetryable ? &m_uploadConfigRetry : nullptr))
@@ -1965,6 +1970,7 @@ void EditorUi::DrawUpload(const CloudSession::View& v)
         else if (v.uploadDone)
         {
             m_plugin.SetUploadDraft({}); // it went up: the next form starts afresh
+            m_upload.edited = false;
             DrawUploadDone(v);
         }
         else
@@ -2311,24 +2317,47 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     const float leftW = twoColumns ? std::floor((avail - gap) * 0.56f) : avail;
     const float rightW = twoColumns ? avail - gap - leftW : avail;
 
+    if (m_uploadBefore)
+    {
+        // the form started again (another sound or patch name) over something not uploaded
+        const std::string name = m_uploadBefore->title[0] ? m_uploadBefore->title : "untitled";
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", Ellipsize("Not uploaded yet: " + name, avail * 0.5f).c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Bring back what I typed"))
+        {
+            UploadForm back = *m_uploadBefore;
+            back.openedFor = m_upload.openedFor; // it is about the sound loaded now
+            back.titleFromSynth = false;
+            back.patchAuthor = m_upload.patchAuthor;
+            back.rights = false;
+            back.error.clear();
+            m_upload = std::move(back);
+            m_uploadBefore.reset();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Dismiss##before")) m_uploadBefore.reset();
+        ImGui::Spacing();
+    }
+
     beginCard("##sound", "The sound", leftW);
     label("TITLE", m_upload.titleFromSynth ? "the patch name in the synth" : nullptr);
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##title", "What it is called", m_upload.title,
+    m_upload.edited |= ImGui::InputTextWithHint("##title", "What it is called", m_upload.title,
                              size_t(std::min<int64_t>(int64_t(sizeof m_upload.title), c.titleChars + 1)));
     label("CATEGORY", "the preview plays a phrase for it");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##category", m_upload.category < 0 ? "Choose..." : c.categories[size_t(m_upload.category)].name.c_str()))
     {
         for (int i = 0; i < int(c.categories.size()); ++i)
-            if (ImGui::Selectable(c.categories[size_t(i)].name.c_str(), i == m_upload.category)) m_upload.category = i;
+            if (ImGui::Selectable(c.categories[size_t(i)].name.c_str(), i == m_upload.category)) m_upload.category = i, m_upload.edited = true;
         ImGui::EndCombo();
     }
     label("TAGS", "comma separated");
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##tags", "warm, analog, evolving", m_upload.tags, sizeof m_upload.tags);
+    m_upload.edited |= ImGui::InputTextWithHint("##tags", "warm, analog, evolving", m_upload.tags, sizeof m_upload.tags);
     label("DESCRIPTION", "optional");
-    WrappedTextField("##description", m_upload.description, size_t(std::min<int64_t>(int64_t(sizeof m_upload.description), c.descriptionChars + 1)),
+    m_upload.edited |= WrappedTextField("##description", m_upload.description, size_t(std::min<int64_t>(int64_t(sizeof m_upload.description), c.descriptionChars + 1)),
                      ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4.0f + st.FramePadding.y * 2), m_descriptionWrap);
     endCard();
 

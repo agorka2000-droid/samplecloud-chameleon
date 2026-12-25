@@ -254,6 +254,7 @@ CloudSession::CloudSession(std::function<void()> requestMainThread)
 
 CloudSession::~CloudSession()
 {
+    m_quitting = true;
     m_cancelSignIn = true;
     m_cancelInstall = true;
     m_installJobs.Stop();
@@ -374,6 +375,7 @@ void CloudSession::SignOut()
             v.account = Account::SignedOut;
             v.userName.clear();
             v.accountMessage.clear();
+            v.uploadConfigLoaded = false; // the credit and the limits are the account's
             ForgetMarks(v);
             m_markChanges.clear();
             m_heartedAssets.clear();
@@ -810,7 +812,7 @@ void CloudSession::RetryUpload()
         std::lock_guard<std::mutex> lock(m_mutex);
         last = m_lastUpload;
     }
-    if (last) UploadPreset(*last);
+    if (last) UploadPreset(*last); // with its key: sample.cloud answers a repeat with the first upload
 }
 
 void CloudSession::ClearUpload()
@@ -823,8 +825,16 @@ void CloudSession::ClearUpload()
     });
 }
 
-void CloudSession::RunUpload(const PresetUpload& u)
+bool CloudSession::Pause(std::chrono::milliseconds time)
 {
+    const auto until = std::chrono::steady_clock::now() + time;
+    while (!m_quitting && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return !m_quitting;
+}
+
+void CloudSession::RunUpload(PresetUpload& u)
+{
+    if (u.key.empty()) u.key = RandomKey();
     auto stage = [&](const char* s) { Update([&](View& v) { v.uploadStage = s; }); };
     auto fail = [&](std::string msg, bool retryable) {
         Update([&](View& v) {
@@ -844,12 +854,23 @@ void CloudSession::RunUpload(const PresetUpload& u)
         fail(Friendly(e), Retryable(e));
     };
 
+    // A deploy of sample.cloud answers 502 for some seconds: wait it out before asking the user.
+    auto call = [&](const char* method, const std::string& path, const nlohmann::json& body, const std::string& key) {
+        const auto patience = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+        for (;;)
+        {
+            auto r = m_client->Call(method, path, {}, body, sc::Client::Auth::Required, key);
+            if (r || !Retryable(r.error()) || r.error().status == 429 || std::chrono::steady_clock::now() >= patience) return r;
+            stage("sample.cloud is not answering, trying again...");
+            if (!Pause(std::chrono::seconds(3))) return r;
+        }
+    };
+
     // the first credit goes to the account (409: it was set meanwhile, on the site)
     if (!u.setAuthorName.empty())
     {
         stage("Saving your author name...");
-        int status = 0;
-        auto r = m_client->Call("PUT", "/v1/me/author-name", {}, {{"author_name", u.setAuthorName}}, sc::Client::Auth::Required, {}, &status);
+        auto r = call("PUT", "/v1/me/author-name", {{"author_name", u.setAuthorName}}, {});
         if (!r && r.error().status != 409) return failWith(r.error());
         Update([&](View& v) {
             if (v.uploadConfig.authorName.empty()) v.uploadConfig.authorName = u.setAuthorName;
@@ -857,8 +878,12 @@ void CloudSession::RunUpload(const PresetUpload& u)
     }
 
     stage("Uploading...");
-    auto created = m_client->Call("POST", "/v1/me/presets/uploads", {}, UploadRequestBody(u), sc::Client::Auth::Required, RandomKey());
-    if (!created) return failWith(created.error());
+    auto created = call("POST", "/v1/me/presets/uploads", UploadRequestBody(u), u.key);
+    if (!created)
+    {
+        if (!Retryable(created.error())) u.key.clear(); // a refusal is remembered under its key
+        return failWith(created.error());
+    }
     const std::string id = JsonString(*created, "id");
     if (id.empty()) return fail("sample.cloud gave an unexpected answer", true);
 
@@ -880,11 +905,12 @@ void CloudSession::RunUpload(const PresetUpload& u)
             rq.body.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             auto put = m_transport->Send(rq);
             if (!put) return fail("Cannot reach sample.cloud (" + put.error().message + ")", true);
-            if (!put->IsSuccess()) return fail("The upload was refused (HTTP " + std::to_string(put->status) + ")", put->status >= 500);
+            if (!put->IsSuccess() && put->status < 500) u.key.clear(); // the signed address ran out: the next try gets new ones
+            if (!put->IsSuccess()) return fail("The upload was refused (HTTP " + std::to_string(put->status) + ")", put->status == 403 || put->status >= 500);
         }
 
     stage("Checking the preset...");
-    auto done = m_client->Call("POST", "/v1/me/presets/uploads/" + id + "/complete", {}, nlohmann::json::object(), sc::Client::Auth::Required);
+    auto done = call("POST", "/v1/me/presets/uploads/" + id + "/complete", nlohmann::json::object(), {});
     if (!done) return failWith(done.error());
 
     // the worker checks the file and levels the preview: seconds, more when the queue is busy
@@ -892,7 +918,7 @@ void CloudSession::RunUpload(const PresetUpload& u)
     const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(3);
     while (std::chrono::steady_clock::now() < until)
     {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!Pause(std::chrono::seconds(1))) return;
         auto st = m_client->Call("GET", "/v1/me/presets/uploads/" + id, {}, nullptr, sc::Client::Auth::Required);
         if (!st)
         {

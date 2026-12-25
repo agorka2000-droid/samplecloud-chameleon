@@ -130,6 +130,7 @@ struct PresetUpload
         std::vector<uint8_t> wav;
     };
     std::vector<Render> renders;
+    std::string key; ///< the Idempotency-Key: the same on a retry, so that one upload makes one preset
 };
 
 /// Fields an assistant wrote into the upload form over MCP (fill_upload_form); unset ones keep what
@@ -326,7 +327,9 @@ private:
     void Update(const std::function<void(View&)>& f);
     void HandleSignedOutError(const samplecloud::Error& e);
     void RunGet(std::string assetId, std::string title, std::string productSlug, bool acceptTerms);
-    void RunUpload(const PresetUpload& upload);
+    void RunUpload(PresetUpload& upload);
+    /// Waits before a retry; false when the session is going away.
+    bool Pause(std::chrono::milliseconds time);
     void RequestMarks();
     void RunMarks();
     /// The user's hearts and votes from sample.cloud into the View; false with marksError set on failure.
@@ -357,6 +360,7 @@ private:
     bool m_marksWanted = false;                      ///< under m_mutex: load the marks
     std::map<std::string, samplecloud::Asset> m_heartedAssets; ///< under m_mutex: hearted presets fetched so far
 
+    std::atomic<bool> m_quitting{false};
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};
     std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b

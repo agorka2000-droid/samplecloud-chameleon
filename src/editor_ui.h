@@ -205,6 +205,7 @@ private:
         bool makePublic = false;
         bool rights = false;
         bool authorFilled = false; ///< author[] got the suggestion from the config
+        bool edited = false; ///< the user typed or chose something since it was opened
         std::string error;
         std::string openedFor; ///< the synth and patch the form was opened for: back on the page, the form stays
         // what the synth's own state says about the patch (patch_info.h), read when the form opens
@@ -214,6 +215,7 @@ private:
                                                 ///< the first that names one of ours picks it once they load
     };
     UploadForm m_upload;
+    std::unique_ptr<UploadForm> m_uploadBefore; ///< typed into and never uploaded when the form started again: offered back
     WrappedText m_descriptionWrap;
     uint64_t m_draftLoadsSeen = ~uint64_t(0); ///< ChameleonPlugin::UploadDraftLoads the form was restored for
 
