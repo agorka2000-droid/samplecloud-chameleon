@@ -227,6 +227,8 @@ public:
         int64_t total = -1;
         std::map<std::string, int64_t> pluginCounts;   ///< presets per product slug (without the category filter)
         std::map<std::string, int64_t> categoryCounts; ///< presets per category (without the category filter)
+        std::map<std::string, int64_t> tagCounts;      ///< presets per tag among those found (all filters)
+        bool tagCountsPartial = false; ///< an older server: only the tags of the presets loaded so far
         std::string searchError;
         bool searchRetryable = false;
         bool searchErrorMore = false; ///< the failed request was "show more", not a new search
@@ -332,6 +334,8 @@ private:
     /// Waits before a retry; false when the session is going away.
     bool Pause(std::chrono::milliseconds time);
     void RequestMarks();
+    /// v.tagCounts from v.results.
+    static void CountTags(View& v);
     void RunMarks();
     /// The user's hearts and votes from sample.cloud into the View; false with marksError set on failure.
     bool LoadMarks();

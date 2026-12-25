@@ -1169,7 +1169,7 @@ void EditorUi::DrawBrowser(const CloudSession::View& v)
     }
     else
     {
-        const float sideW = std::min(220.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.32f);
+        const float sideW = std::min(340.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.38f);
         ImGui::BeginChild("##side", ImVec2(sideW, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
         DrawSidebar(v, sideW);
         ImGui::EndChild();
@@ -1292,40 +1292,50 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
         ImGui::SameLine();
         ImGui::TextDisabled("%lld", static_cast<long long>(all));
     }
+    // The synths in two columns, with a scroll of their own once they would take more than some of
+    // the height: the categories and the tags below stay in view.
+    const float rowH = ImGui::GetTextLineHeightWithSpacing();
+    const int rows = int(m_installed.size() + (bare ? 1 : 0) + 1) / 2;
+    const float listH = std::min(rowH * float(rows), std::max(rowH * 3.0f, ImGui::GetContentRegionAvail().y * 0.36f));
+    ImGui::BeginChild("##synths", ImVec2(0, listH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const float synthGap = ImGui::GetStyle().ItemSpacing.x;
+    const float synthW = std::floor((ImGui::GetContentRegionAvail().x - synthGap) * 0.5f);
+    int cell = 0;
+    auto synthRow = [&](const std::string& id, const std::string& name, int64_t count, bool selected) {
+        if (cell++ % 2) ImGui::SameLine(synthW + synthGap);
+        return FilterRow(id.c_str(), name, count, selected, synthW);
+    };
     for (const auto& p : m_installed)
     {
-        std::snprintf(buf, sizeof buf, "%s##p%s", p.product.name.c_str(), p.product.slug.c_str());
-        if (ImGui::Selectable(buf, m_productFilter == p.product.slug))
+        const auto it = v.pluginCounts.find(p.product.slug);
+        if (synthRow("p" + p.product.slug, p.product.name, it != v.pluginCounts.end() ? it->second : -1, m_productFilter == p.product.slug))
         {
             m_productFilter = p.product.slug;
             m_hostedOnly = false;
         }
-        if (ImGui::IsItemHovered())
+        if (m_productFilter == p.product.slug && m_synthInView != m_productFilter)
+        {
+            m_synthInView = m_productFilter; // once, so that the list can be scrolled away from it
+            if (!ImGui::IsItemVisible()) ImGui::SetScrollHereY();
+        }
+        if (m_rowHovered)
         {
             std::string formats;
             for (const auto& d : p.plugins) formats += std::string(formats.empty() ? "" : ", ") + FormatLabel(d.format) + " " + d.version;
             ImGui::SetTooltip("%s by %s\nInstalled: %s", p.product.name.c_str(), p.product.vendor.c_str(), formats.c_str());
         }
-        const auto it = v.pluginCounts.find(p.product.slug);
-        if (it != v.pluginCounts.end())
-        {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%lld", static_cast<long long>(it->second));
-        }
     }
     // the loaded synth, which sample.cloud has no presets for
     if (bare)
     {
-        std::snprintf(buf, sizeof buf, "%s##hosted", bare->name.c_str());
-        if (ImGui::Selectable(buf, m_hostedOnly))
+        if (synthRow("hosted", bare->name, 0, m_hostedOnly))
         {
             m_productFilter.clear();
             m_hostedOnly = true;
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loaded now. sample.cloud has no presets for it yet.");
-        ImGui::SameLine();
-        ImGui::TextDisabled("0");
+        if (m_rowHovered) ImGui::SetTooltip("Loaded now. sample.cloud has no presets for it yet.");
     }
+    ImGui::EndChild();
 
     // the synth picked in the list, when another one (or none) is loaded
     for (const auto& p : m_installed)
@@ -1345,6 +1355,61 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
     }
 
     ImGui::Spacing();
+    // The categories and the tags side by side, each list with its own scroll: the rest of the
+    // sidebar, or a few rows of it when the synths take it all (then the sidebar scrolls too).
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float colW = std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f);
+    const float colH = std::max(ImGui::GetContentRegionAvail().y, ImGui::GetTextLineHeightWithSpacing() * 7.0f);
+    ImGui::BeginChild("##categories", ImVec2(colW, colH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    DrawCategories(v);
+    ImGui::EndChild();
+    ImGui::SameLine(0.0f, gap);
+    ImGui::BeginChild("##tags", ImVec2(0, colH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    DrawTags(v);
+    ImGui::EndChild();
+}
+
+bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected, float width)
+{
+    if (width <= 0.0f) width = ImGui::GetContentRegionAvail().x;
+    // the name cut so that its count always shows
+    const std::string n = count >= 0 ? std::to_string(count) : std::string();
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float room = width - (n.empty() ? 0.0f : ImGui::CalcTextSize(n.c_str()).x + gap);
+    const std::string shown = Ellipsize(name, room);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::Selectable((shown + "##" + id + name).c_str(), selected, 0, ImVec2(width, 0));
+    m_rowHovered = ImGui::IsItemHovered();
+    if (shown != name && TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", name.c_str());
+    // drawn over the row, not laid out after it: the row is as wide as its column
+    if (!n.empty())
+        ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + ImGui::CalcTextSize(shown.c_str()).x + gap, at.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), n.c_str());
+    return clicked;
+}
+
+void EditorUi::DrawTags(const CloudSession::View& v)
+{
+    ImGui::PushFont(m_fontLabel);
+    ImGui::TextDisabled("TAGS");
+    ImGui::PopFont();
+    // the ones in use first, then the most used; a click adds one to the filter or takes it off
+    std::vector<std::pair<std::string, int64_t>> tags(v.tagCounts.begin(), v.tagCounts.end());
+    for (const auto& t : m_tags)
+        if (std::none_of(tags.begin(), tags.end(), [&](const auto& x) { return Lower(x.first) == Lower(t); })) tags.push_back({t, v.searching ? -1 : 0});
+    std::sort(tags.begin(), tags.end(), [&](const auto& a, const auto& b) {
+        const bool onA = HasTag(m_tags, a.first), onB = HasTag(m_tags, b.first);
+        if (onA != onB) return onA;
+        return a.second != b.second ? a.second > b.second : Lower(a.first) < Lower(b.first);
+    });
+    if (tags.empty()) ImGui::TextDisabled("%s", v.searching ? "Loading..." : "None");
+    std::string toggled;
+    for (const auto& [name, n] : tags)
+        if (FilterRow("t", name, v.tagCountsPartial ? -1 : n, HasTag(m_tags, name))) toggled = name;
+    if (!toggled.empty()) ToggleTag(m_tags, toggled);
+}
+
+void EditorUi::DrawCategories(const CloudSession::View& v)
+{
     ImGui::PushFont(m_fontLabel);
     ImGui::TextDisabled("CATEGORIES");
     ImGui::PopFont();
@@ -1353,15 +1418,11 @@ void EditorUi::DrawSidebar(const CloudSession::View& v, float width)
     std::sort(cats.begin(), cats.end(), [](const auto& a, const auto& b) { return Lower(a.first) < Lower(b.first); });
     for (const auto& [name, n] : cats)
     {
-        std::snprintf(buf, sizeof buf, "%s##c%s", name.c_str(), name.c_str());
-        if (ImGui::Selectable(buf, Lower(m_category) == Lower(name))) m_category = name;
-        ImGui::SameLine();
-        ImGui::TextDisabled("%lld", static_cast<long long>(n));
+        if (FilterRow("c", name, n, Lower(m_category) == Lower(name))) m_category = name;
     }
     if (!m_category.empty() && v.categoryCounts.find(m_category) == v.categoryCounts.end() && !v.searching)
     {
-        std::snprintf(buf, sizeof buf, "%s##csel", m_category.c_str());
-        ImGui::Selectable(buf, true);
+        FilterRow("csel", m_category, -1, true);
     }
 }
 

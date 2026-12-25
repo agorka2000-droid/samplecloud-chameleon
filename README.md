@@ -43,6 +43,8 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   chips at the top of the sidebar, where a click takes one off. They go to the server with the
   search (`preset_author`, `preset_category`, `tag`, all of them at once), so the counts per synth
   and per category count only what passes them. A server from before `preset_author` ignores it.
+  Beside the categories the sidebar lists the tags of the presets found, the most used first (the
+  `tag` facet; from an older server, the tags of the presets loaded so far, without counts).
 - **Likes, dislikes and hearts.** Only the loaded preset can be rated: the strip under the list
   shows a like, a dislike and a heart for it while it is about that preset, so a vote comes from
   someone who heard the sound. They are the site's ratings and favorites (`PUT /v1/me/ratings/asset/{id}`

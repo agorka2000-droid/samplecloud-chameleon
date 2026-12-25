@@ -383,6 +383,14 @@ void CloudSession::SignOut()
     });
 }
 
+void CloudSession::CountTags(View& v)
+{
+    v.tagCounts.clear();
+    for (const auto& a : v.results)
+        for (const auto& t : a.tags) ++v.tagCounts[t];
+    v.tagCountsPartial = v.hasMore;
+}
+
 void CloudSession::LoadProducts()
 {
     Update([](View& v) {
@@ -474,6 +482,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 v.hasMore = false;
                 v.pluginCounts.clear();
                 v.categoryCounts.clear();
+                v.tagCounts.clear();
             });
             return;
         }
@@ -497,7 +506,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         q.sort = filters.q.empty() ? "title" : "";
         q.limit = 60;
         q.cursor = cursor;
-        q.includeFacets = !more && filters.category.empty();
+        q.includeFacets = !more; // the tags are of the presets found, the category included
         if (m_legacyServer && filters.plugins.size() > 1 && !more)
         {
             // A server from before the list filter (plugin=a,b): one search per synth, merged.
@@ -551,6 +560,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 v.total = total;
                 v.pluginCounts = std::move(pluginCounts);
                 if (filters.category.empty()) v.categoryCounts = std::move(categoryCounts);
+                CountTags(v);
             });
             return;
         }
@@ -591,6 +601,13 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             v.nextCursor = page->nextCursor;
             const sc::Page<sc::Asset>* withFacets = counts ? (*counts ? &**counts : nullptr) : (more ? nullptr : &*page);
             if (!more) v.total = page->total ? *page->total : -1;
+            if (const auto tags = page->facets.find("tag"); tags != page->facets.end())
+            {
+                v.tagCounts = tags->second;
+                v.tagCountsPartial = false;
+            }
+            else if (!more || v.tagCountsPartial)
+                CountTags(v);
             if (withFacets)
             {
                 auto facet = [&](const char* name) {
@@ -1235,6 +1252,7 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         v.results = std::move(items);
         v.pluginCounts = std::move(pluginCounts);
         v.categoryCounts = std::move(categoryCounts);
+        CountTags(v);
     });
 }
 

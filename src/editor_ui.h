@@ -69,6 +69,12 @@ private:
     void LoadSynth(const host::PluginDesc& d);
     void DrawBrowser(const CloudSession::View& v);
     void DrawSidebar(const CloudSession::View& v, float width);
+    void DrawCategories(const CloudSession::View& v);
+    void DrawTags(const CloudSession::View& v);
+    /// A row of the sidebar's lists: the name and how many presets it has (-1: not shown).
+    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected, float width = 0.0f);
+    std::string m_synthInView; ///< the picked synth the list was scrolled to
+    bool m_rowHovered = false; ///< the mouse is over the last FilterRow
     void DrawResults(const CloudSession::View& v);
     /// The loaded synth, when sample.cloud has no presets for it; else null.
     const host::PluginDesc* HostedWithoutPresets() const;
