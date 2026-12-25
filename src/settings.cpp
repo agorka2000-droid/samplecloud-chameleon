@@ -40,6 +40,7 @@ std::string SerializeSettings(const Settings& s)
     for (const auto& f : s.pluginFolders) out += "plugin_folder=" + f + "\n";
     if (!s.theme.empty()) out += "theme=" + s.theme + "\n";
     if (!s.preferFormat.empty()) out += "prefer_format=" + s.preferFormat + "\n";
+    if (s.synthsFolded) out += "synths_folded=1\n";
     out += std::string("mcp_enabled=") + (s.mcpEnabled ? "1" : "0") + "\n";
     out += "mcp_port=" + std::to_string(s.mcpPort) + "\n";
     if (!s.mcpToken.empty()) out += "mcp_token=" + s.mcpToken + "\n";
@@ -65,6 +66,8 @@ Settings ParseSettings(const std::string& text)
             s.theme = value;
         else if (key == "prefer_format")
             s.preferFormat = value;
+        else if (key == "synths_folded")
+            s.synthsFolded = value == "1";
         else if (key == "mcp_enabled")
             s.mcpEnabled = value == "1";
         else if (key == "mcp_port")

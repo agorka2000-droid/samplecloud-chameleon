@@ -178,14 +178,15 @@ public:
     struct SearchFilters
     {
         std::string q;
-        std::vector<std::string> plugins; ///< product slugs (the installed ones); empty = no search
+        std::vector<std::string> plugins; ///< product slugs (the installed ones, or the picked one); empty = no search
+        std::vector<std::string> installed; ///< what the counts per synth cover, whichever is picked; empty = plugins
         std::string category;             ///< preset category ("Leads"); empty = any
         std::string author;               ///< the presets by this author (PresetAuthor); empty = any
         std::vector<std::string> tags;    ///< presets with all of these tags
         bool heartedOnly = false;         ///< only the presets the user hearted (favorites)
         bool operator==(const SearchFilters& o) const
         {
-            return q == o.q && plugins == o.plugins && category == o.category && author == o.author && tags == o.tags &&
+            return q == o.q && plugins == o.plugins && installed == o.installed && category == o.category && author == o.author && tags == o.tags &&
                    heartedOnly == o.heartedOnly;
         }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
@@ -225,7 +226,8 @@ public:
         bool hasMore = false;
         std::string nextCursor;
         int64_t total = -1;
-        std::map<std::string, int64_t> pluginCounts;   ///< presets per product slug (without the category filter)
+        std::map<std::string, int64_t> pluginCounts;   ///< presets per product slug, of every installed synth (all filters but the synth)
+        bool pluginCountsKnown = false; ///< then a synth missing from pluginCounts has none
         std::map<std::string, int64_t> categoryCounts; ///< presets per category (without the category filter)
         std::map<std::string, int64_t> tagCounts;      ///< presets per tag among those found (all filters)
         bool tagCountsPartial = false; ///< an older server: only the tags of the presets loaded so far

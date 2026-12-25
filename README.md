@@ -42,7 +42,8 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   shows the preset's tags as chips, and a click on one filters by it. The filters in use show as
   chips at the top of the sidebar, where a click takes one off. They go to the server with the
   search (`preset_author`, `preset_category`, `tag`, all of them at once), so the counts per synth
-  and per category count only what passes them. A server from before `preset_author` ignores it.
+  and per category count only what passes them; each list's counts leave out its own pick, so the
+  other synths keep theirs. The SYNTHS heading folds that list (`synths_folded` in chameleon.ini). A server from before `preset_author` ignores it.
   Beside the categories the sidebar lists the tags of the presets found, the most used first (the
   `tag` facet; from an older server, the tags of the presets loaded so far, without counts).
 - **Likes, dislikes and hearts.** Only the loaded preset can be rated: the strip under the list

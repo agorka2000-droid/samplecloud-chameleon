@@ -454,6 +454,12 @@ void CloudSession::LoadProducts()
     });
 }
 
+static std::map<std::string, int64_t> FacetOf(const sc::Page<sc::Asset>& page, const char* name)
+{
+    const auto it = page.facets.find(name);
+    return it != page.facets.end() ? it->second : std::map<std::string, int64_t>{};
+}
+
 void CloudSession::Search(const SearchFilters& filters, bool more)
 {
     std::string cursor;
@@ -559,24 +565,18 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 v.nextCursor.clear();
                 v.total = total;
                 v.pluginCounts = std::move(pluginCounts);
+                v.pluginCountsKnown = true;
                 if (filters.category.empty()) v.categoryCounts = std::move(categoryCounts);
                 CountTags(v);
             });
             return;
         }
         auto page = m_client->SearchAssets(q);
-        // with a category open, the counts come from a second request without it
-        std::optional<sc::Result<sc::Page<sc::Asset>>> counts;
-        if (!more && !filters.category.empty() && page)
-        {
-            sc::AssetQuery c = q;
-            c.extra = {{"plugin", plugins}};
-            c.extra.insert(c.extra.end(), narrow.begin(), narrow.end());
-            c.includeFacets = true;
-            c.limit = 1;
-            c.cursor.clear();
-            counts = m_client->SearchAssets(c);
-        }
+        // The counts of a list leave out its own filter, so that they say what a click would find:
+        // with a category or a synth picked, that list's counts take a request of their own, sent
+        // once the presets are shown.
+        const bool synthPicked = !filters.installed.empty() && filters.installed != filters.plugins;
+        const bool ownCategories = filters.category.empty(), ownPlugins = !synthPicked;
         Update([&](View& v) {
             if (v.filters != filters) return;
             v.searching = false;
@@ -599,7 +599,6 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             for (auto& a : page->items) v.results.push_back(std::move(a));
             v.hasMore = page->hasMore && !page->nextCursor.empty();
             v.nextCursor = page->nextCursor;
-            const sc::Page<sc::Asset>* withFacets = counts ? (*counts ? &**counts : nullptr) : (more ? nullptr : &*page);
             if (!more) v.total = page->total ? *page->total : -1;
             if (const auto tags = page->facets.find("tag"); tags != page->facets.end())
             {
@@ -608,16 +607,47 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             }
             else if (!more || v.tagCountsPartial)
                 CountTags(v);
-            if (withFacets)
+            if (more) return;
+            if (ownPlugins)
             {
-                auto facet = [&](const char* name) {
-                    const auto it = withFacets->facets.find(name);
-                    return it != withFacets->facets.end() ? it->second : std::map<std::string, int64_t>{};
-                };
-                v.pluginCounts = facet("plugin");
-                v.categoryCounts = facet("preset_category");
+                v.pluginCounts = FacetOf(*page, "plugin");
+                v.pluginCountsKnown = true;
             }
+            if (ownCategories) v.categoryCounts = FacetOf(*page, "preset_category");
         });
+        if (more || !page) return;
+        auto countsOf = [&](const std::string& slugs, bool withCategory) -> std::optional<sc::Page<sc::Asset>> {
+            bool current = false;
+            Read([&](const View& v) { current = v.filters == filters; });
+            if (!current) return std::nullopt; // a newer search waits
+            sc::AssetQuery c = q;
+            c.extra = {{"plugin", slugs}};
+            if (withCategory && !filters.category.empty()) c.extra.push_back({"preset_category", filters.category});
+            c.extra.insert(c.extra.end(), narrow.begin(), narrow.end());
+            c.includeFacets = true;
+            c.limit = 1;
+            c.cursor.clear();
+            auto r = m_client->SearchAssets(c);
+            if (!r) return std::nullopt;
+            return std::move(*r);
+        };
+        if (!ownPlugins && !m_legacyServer)
+        {
+            std::string all;
+            for (const auto& p : filters.installed) all += (all.empty() ? "" : ",") + p;
+            const auto counts = countsOf(all, true);
+            Update([&](View& v) {
+                if (v.filters != filters) return;
+                // failed: not the counts of other filters
+                v.pluginCounts = FacetOf(counts ? *counts : *page, "plugin");
+                v.pluginCountsKnown = counts.has_value();
+            });
+        }
+        if (!ownCategories)
+            if (const auto counts = countsOf(plugins, false))
+                Update([&](View& v) {
+                    if (v.filters == filters) v.categoryCounts = FacetOf(*counts, "preset_category");
+                });
     });
 }
 
@@ -1222,6 +1252,8 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         for (std::string w; in >> w;) words.push_back(w);
     }
     const std::set<std::string> plugins(filters.plugins.begin(), filters.plugins.end());
+    const auto& counted = filters.installed.empty() ? filters.plugins : filters.installed;
+    const std::set<std::string> installed(counted.begin(), counted.end());
     std::vector<sc::Asset> items;
     std::map<std::string, int64_t> pluginCounts, categoryCounts;
     for (auto& a : assets)
@@ -1232,16 +1264,18 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         for (const auto& t : a.tags) text += " " + t;
         text = LowerAscii(text);
         if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; })) continue;
-        if (!plugins.count(slug)) continue;
+        if (!installed.count(slug)) continue;
         if (!filters.author.empty() && LowerAscii(PresetAuthor(a)) != LowerAscii(filters.author)) continue;
         if (!std::all_of(filters.tags.begin(), filters.tags.end(), [&](const std::string& t) {
                 return std::any_of(a.tags.begin(), a.tags.end(), [&](const std::string& x) { return LowerAscii(x) == LowerAscii(t); });
             }))
             continue;
-        // as the server's facets, the counts leave the category filter out
-        ++pluginCounts[slug];
-        if (!category.empty()) ++categoryCounts[category];
-        if (!filters.category.empty() && LowerAscii(category) != LowerAscii(filters.category)) continue;
+        // as in Search, the counts of a list leave out its own filter
+        const bool ofSynth = plugins.count(slug) > 0;
+        const bool ofCategory = filters.category.empty() || LowerAscii(category) == LowerAscii(filters.category);
+        if (ofCategory) ++pluginCounts[slug];
+        if (ofSynth && !category.empty()) ++categoryCounts[category];
+        if (!ofSynth || !ofCategory) continue;
         items.push_back(std::move(a));
     }
     std::stable_sort(items.begin(), items.end(), [](const sc::Asset& a, const sc::Asset& b) { return LowerAscii(a.title) < LowerAscii(b.title); });
@@ -1251,6 +1285,7 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         v.total = int64_t(items.size());
         v.results = std::move(items);
         v.pluginCounts = std::move(pluginCounts);
+        v.pluginCountsKnown = true;
         v.categoryCounts = std::move(categoryCounts);
         CountTags(v);
     });
