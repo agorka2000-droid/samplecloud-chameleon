@@ -414,8 +414,8 @@ void EditorUi::ApplyThemeColors()
     c[ImGuiCol_TableBorderLight] = ColV(Th().border);
     c[ImGuiCol_TableBorderStrong] = ColV(Th().border);
     c[ImGuiCol_PlotHistogram] = ColV(Th().accent);
-    // a track and a handle that stand apart: how long the list is and where in it one is
-    c[ImGuiCol_ScrollbarBg] = ColV(Th().panel2);
+    // no track: the frame of a list says how far its handle goes
+    c[ImGuiCol_ScrollbarBg] = ColV(Th().panel, 0.0f);
     c[ImGuiCol_ScrollbarGrab] = ColV(Th().textDim, 0.55f);
     c[ImGuiCol_ScrollbarGrabHovered] = ColV(Th().textDim, 0.6f);
     c[ImGuiCol_ScrollbarGrabActive] = ColV(Th().textDim);
