@@ -38,6 +38,52 @@ void TestNotePhrase()
     CHECK(host::PhraseNotes("note", 60)[0].note == 60);
 }
 
+void TestUpdate()
+{
+    const auto mine = ParseMyPresets({{"data", json::array({{{"id", "ast_1"}, {"title", "Night Ferry"}, {"description", nullptr}, {"status", "published"},
+                                                             {"plugin", {{"slug", "vital"}, {"name", "Vital"}}}, {"category", "Pads"}, {"license", "cc0-1.0"},
+                                                             {"tags", {"warm", "dark"}}, {"preset_format", "clap-preset"}, {"revision", 3}},
+                                                            {{"id", "ast_2"}, {"status", "private"}, {"preset_format", "vstpreset"}}, // an older server: no revision
+                                                            {{"title", "no id"}}, "x"})}});
+    CHECK(mine.size() == 2);
+    const MyPreset& p = mine.at("ast_1");
+    CHECK(p.title == "Night Ferry" && p.description.empty() && p.category == "Pads" && p.productSlug == "vital" && p.revision == 3 && p.IsPublic());
+    CHECK(p.tags.size() == 2 && p.tags[1] == "dark");
+    CHECK(ParseMyPresets(json::object()).empty());
+
+    UploadConfig c = ParseUploadConfig({{"updates", true}});
+    CHECK(c.updates && !ParseUploadConfig(json::object()).updates);
+    CHECK(CanUpdatePreset(c, p, "clap") && !CanUpdatePreset(c, p, "vst3"));
+    CHECK(!CanUpdatePreset(c, mine.at("ast_2"), "vst3"));
+    MyPreset down = p;
+    down.status = "rejected";
+    CHECK(!CanUpdatePreset(c, down, "clap"));
+    CHECK(!CanUpdatePreset(ParseUploadConfig(json::object()), p, "clap")); // the server would make a second preset
+
+    PresetUpload u;
+    u.title = "Night Ferry";
+    u.license = "cc0-1.0";
+    u.makePublic = true;
+    const json fresh = UploadRequestBody(u);
+    CHECK(!fresh.contains("asset_id") && !fresh.contains("base_revision"));
+    CHECK(fresh["metadata"]["license"] == "cc0-1.0" && fresh["metadata"]["public"] == true);
+    u.assetId = "ast_1";
+    u.baseRevision = 3;
+    const json update = UploadRequestBody(u);
+    CHECK(update["asset_id"] == "ast_1" && update["base_revision"] == 3);
+    CHECK(update["metadata"]["title"] == "Night Ferry" && !update["metadata"].contains("license") && !update["metadata"].contains("public"));
+
+    ChameleonState s;
+    s.hasPlugin = true;
+    s.plugin.id = "x";
+    s.preset = {"ast_1", "Night Ferry", "vital", "p.clap-preset", 3};
+    s.upload.openedFor = "k";
+    s.upload.updateId = "ast_1";
+    ChameleonState back;
+    CHECK(ParseChameleonState(SerializeChameleonState(s), back));
+    CHECK(back.preset.revision == 3 && back.upload == s.upload);
+}
+
 void TestConfig()
 {
     // an older server: no renders, only the preview
@@ -237,6 +283,7 @@ int main()
 {
     TestNotePhrase();
     TestConfig();
+    TestUpdate();
     TestBodyAndFiles();
     TestPhraseBook();
     TestFormHelpers();

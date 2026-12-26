@@ -74,6 +74,7 @@ UploadConfig ParseUploadConfig(const nlohmann::json& j)
     c.authorName = JsonString(j, "author_name");
     c.accountName = JsonString(j, "account_name");
     c.emailVerified = j.value("email_verified", false);
+    if (const auto u = j.find("updates"); u != j.end() && u->is_boolean()) c.updates = u->get<bool>();
     c.profileUrl = JsonString(j, "profile_url");
     c.accountUrl = JsonString(j, "account_url");
     if (const auto it = j.find("categories"); it != j.end() && it->is_array())
@@ -105,6 +106,38 @@ UploadConfig ParseUploadConfig(const nlohmann::json& j)
     }
     c.phrases = ParsePhraseBook(j);
     return c;
+}
+
+std::map<std::string, MyPreset> ParseMyPresets(const nlohmann::json& j)
+{
+    std::map<std::string, MyPreset> out;
+    const auto data = j.find("data");
+    if (data == j.end() || !data->is_array()) return out;
+    for (const auto& x : *data)
+    {
+        if (!x.is_object()) continue;
+        MyPreset p;
+        p.id = JsonString(x, "id");
+        if (p.id.empty()) continue;
+        p.title = JsonString(x, "title");
+        p.description = JsonString(x, "description");
+        p.category = JsonString(x, "category");
+        p.license = JsonString(x, "license");
+        p.status = JsonString(x, "status");
+        p.presetFormat = JsonString(x, "preset_format");
+        p.revision = JsonInt(x, "revision", 0);
+        if (const auto pl = x.find("plugin"); pl != x.end() && pl->is_object()) p.productSlug = JsonString(*pl, "slug");
+        if (const auto t = x.find("tags"); t != x.end() && t->is_array())
+            for (const auto& tag : *t)
+                if (tag.is_string()) p.tags.push_back(tag.get<std::string>());
+        out[p.id] = std::move(p);
+    }
+    return out;
+}
+
+bool CanUpdatePreset(const UploadConfig& c, const MyPreset& p, const std::string& pluginFormat)
+{
+    return c.updates && p.revision > 0 && p.status != "rejected" && p.presetFormat == (pluginFormat == "vst3" ? "vstpreset" : "clap-preset");
 }
 
 std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot)
@@ -147,6 +180,14 @@ nlohmann::json UploadRequestBody(const PresetUpload& u)
           {"root", u.root}}},
         {"rights", true},
     };
+    if (!u.assetId.empty())
+    {
+        // an update keeps the preset's license and whether it is public
+        body["asset_id"] = u.assetId;
+        body["base_revision"] = u.baseRevision;
+        body["metadata"].erase("license");
+        body["metadata"].erase("public");
+    }
     if (!u.previewWav.empty()) body["preview"] = {{"size_bytes", u.previewWav.size()}, {"sha256", Sha256(u.previewWav)}};
     nlohmann::json renders = nlohmann::json::array();
     for (const auto& r : u.renders)

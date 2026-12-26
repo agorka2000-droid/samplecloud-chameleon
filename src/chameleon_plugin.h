@@ -135,6 +135,8 @@ public:
     uint64_t UploadDraftLoads() const { return m_uploadDraftLoads; }
     /// The preview is being rendered (before CloudSession takes over).
     bool UploadPreparing() const;
+    /// The upload being prepared replaces the sound of a preset that is there.
+    bool UploadPreparingUpdate() const;
     /// Why the last StartUpload stopped before CloudSession took it (empty: it did not).
     const std::string& UploadPrepareError() const { return m_uploadPrepareError; }
     void CancelUpload();
@@ -290,6 +292,9 @@ private:
     int64_t m_pendingPreviewBytes = 0; ///< the upload-config's preview_bytes for m_pendingUpload
     std::unique_ptr<PresetUpload> m_pendingUpload;
     std::string m_uploadPrepareError;
+    /// Main thread: an upload that went through, or a preset deleted, may be about the sound loaded here.
+    void FollowPreset(bool deleted, const std::string& assetId, const std::string& title, int revision);
+    std::array<std::string, 4> m_uploadFrom; ///< synth id, then asset id, title and path of the preset, when the upload began
     std::unique_ptr<UploadFormFill> m_uploadFill;
     mutable std::mutex m_uploadDraftMutex;
     UploadDraft m_uploadDraft;

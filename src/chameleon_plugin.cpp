@@ -1008,8 +1008,28 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
     for (const auto& r : renders) specs.push_back({r.name, r.phrase, r.root, r.notes, r.tailMax});
     if (!m_previewJob->Start(d, path.u8string(), std::move(specs), rate, error)) return false;
     m_pendingUpload = std::make_unique<PresetUpload>(std::move(form));
+    m_uploadFrom = {d.id, m_preset.assetId, m_preset.title, m_preset.path};
     m_pendingPreviewBytes = previewBytes;
     return true;
+}
+
+void ChameleonPlugin::FollowPreset(bool deleted, const std::string& assetId, const std::string& title, int revision)
+{
+    if (deleted)
+    {
+        // the sound stays, only it is no preset of sample.cloud's any more
+        if (m_preset.assetId != assetId) return;
+        m_preset.assetId.clear();
+        m_preset.revision = 0;
+        return MarkDirty();
+    }
+    // The sound uploaded is that preset now, so the next upload can update it; unless another synth
+    // or preset was loaded while it went up.
+    if (!m_hosted || m_uploadFrom != std::array<std::string, 4>{m_hosted->Desc().id, m_preset.assetId, m_preset.title, m_preset.path}) return;
+    m_preset.assetId = assetId;
+    m_preset.revision = revision;
+    if (m_preset.title.empty()) m_preset.title = title;
+    MarkDirty();
 }
 
 ChameleonPlugin::UploadDefaults ChameleonPlugin::CurrentUploadDefaults()
@@ -1051,12 +1071,15 @@ void ChameleonPlugin::FillUploadForm(const UploadFormFill& fill)
     draft.license = fill.license;
     draft.author = fill.author;
     draft.makePublic = fill.makePublic.value_or(GetUploadDraft().makePublic);
+    draft.updateId = fill.updateId;
     SetUploadDraft(draft, true);
 }
 
 std::string ChameleonPlugin::UploadKey(const UploadDefaults& d) const
 {
-    return m_hosted ? m_hosted->Desc().id + '\n' + d.title + '\n' + d.description : std::string();
+    if (!m_hosted) return {};
+    // the preset too: two of the same name are two sounds, and the form may be about replacing one
+    return m_hosted->Desc().id + '\n' + d.title + '\n' + d.description + (m_preset.assetId.empty() ? "" : '\n' + m_preset.assetId);
 }
 
 UploadDraft ChameleonPlugin::GetUploadDraft() const
@@ -1083,6 +1106,8 @@ std::unique_ptr<UploadFormFill> ChameleonPlugin::TakeUploadFormFill() { return s
 // until Idle hands the upload to CloudSession, not just while the job runs: the editor would show
 // the form for the frames in between
 bool ChameleonPlugin::UploadPreparing() const { return (m_previewJob && m_previewJob->Running()) || m_pendingUpload; }
+
+bool ChameleonPlugin::UploadPreparingUpdate() const { return m_pendingUpload && !m_pendingUpload->assetId.empty(); }
 
 void ChameleonPlugin::CancelUpload()
 {
@@ -1140,6 +1165,7 @@ void ChameleonPlugin::Idle()
     // the synth's own edits outside process (its editor while the host is stopped): ask for a flush
     if (m_hosted && m_hosted->WantsFlush()) m_hostRequests.RequestParamFlush();
     if (!m_cloud) return;
+    while (auto news = m_cloud->TakePresetNews()) FollowPreset(news->deleted, news->assetId, news->title, news->revision);
     auto load = m_cloud->TakeLoad();
     if (!load) return;
 
@@ -1149,6 +1175,7 @@ void ChameleonPlugin::Idle()
     info.title = load->title;
     info.product = load->productSlug;
     info.path = load->path;
+    info.revision = load->revision;
     std::vector<PluginProduct> products;
     m_cloud->Read([&](const CloudSession::View& v) { products = v.products; });
     const auto product = std::find_if(products.begin(), products.end(), [&](const PluginProduct& p) { return p.slug == info.product; });

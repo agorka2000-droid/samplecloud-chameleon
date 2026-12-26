@@ -167,6 +167,9 @@ void ForgetMarks(CloudSession::View& v)
 {
     v.marksLoaded = false;
     v.hearted.clear();
+    v.mineLoaded = false;
+    v.mine.clear();
+    v.deleteError.clear();
     v.votes.clear();
     v.marksError.clear();
 }
@@ -263,6 +266,7 @@ CloudSession::~CloudSession()
     m_productJobs.Stop();
     m_searchJobs.Stop();
     m_markJobs.Stop();
+    m_deleteJobs.Stop();
 }
 
 std::string CloudSession::AssetPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }
@@ -734,6 +738,13 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
             fail("Could not download " + title + ": " + Friendly(installed->report.failures[0].error), Retryable(installed->report.failures[0].error));
         return;
     }
+    // the user's own preset: which revision this is, so that an update knows what it replaces
+    int revision = 0;
+    bool mine = false;
+    Read([&](const View& v) { mine = v.mine.count(assetId) > 0; });
+    if (mine)
+        if (auto a = m_client->GetAsset(assetId))
+            if (const auto r = a->raw.find("revision"); r != a->raw.end() && r->is_number_integer()) revision = r->get<int>();
     Update([&](View& v) {
         v.installing = false;
         v.installFailed = false;
@@ -741,7 +752,7 @@ void CloudSession::RunGet(std::string assetId, std::string title, std::string pr
     });
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_load = PresetFile{sc::PathToUtf8(file), assetId, title, productSlug};
+        m_load = PresetFile{sc::PathToUtf8(file), assetId, title, productSlug, revision};
     }
     if (m_requestMainThread) m_requestMainThread();
 }
@@ -800,6 +811,7 @@ void CloudSession::LoadUploadConfig()
         int status = 0;
         auto r = m_client->Call("GET", "/v1/me/presets/upload-config", {}, nullptr, sc::Client::Auth::Required, {}, &status);
         if (!r) HandleSignedOutError(r.error());
+        else LoadMine(); // the form offers to update the preset the sound came from
         Update([&](View& v) {
             v.uploadConfigLoading = false;
             if (r)
@@ -846,6 +858,7 @@ void CloudSession::UploadPreset(PresetUpload upload)
         m_view.uploadError.clear();
         m_view.uploadRetryable = false;
         m_view.uploadStage = "Starting the upload...";
+        m_view.uploadIsUpdate = !job->assetId.empty();
         m_view.uploadedAssetId.clear();
         m_view.uploadedPageUrl.clear();
     }
@@ -929,6 +942,12 @@ void CloudSession::RunUpload(PresetUpload& u)
     if (!created)
     {
         if (!Retryable(created.error())) u.key.clear(); // a refusal is remembered under its key
+        if (created.error().Is("revision_conflict"))
+        {
+            LoadMine(); // the form says so and the next try replaces what is there now
+            HandleSignedOutError(created.error());
+            return fail("The preset was changed on sample.cloud meanwhile. Update again to replace that version, or upload the sound as a new preset.", false);
+        }
         return failWith(created.error());
     }
     const std::string id = JsonString(*created, "id");
@@ -980,13 +999,19 @@ void CloudSession::RunUpload(PresetUpload& u)
         }
         if (s == "ready")
         {
+            const int revision = st->contains("revision") && (*st)["revision"].is_number_integer() ? (*st)["revision"].get<int>() : 1;
+            const std::string madeId = JsonString(*st, "asset_id");
+            LoadMine();
             Update([&](View& v) {
                 v.uploading = false;
                 v.uploadDone = true;
+                v.uploadedUpdate = !u.assetId.empty();
+                v.uploadedRevision = revision;
                 v.uploadStage.clear();
                 v.uploadedAssetId = JsonString(*st, "asset_id");
                 v.uploadedPageUrl = JsonString(*st, "page_url");
-                v.uploadedPublic = u.makePublic;
+                const auto own = v.mine.find(madeId);
+                v.uploadedPublic = u.assetId.empty() || own == v.mine.end() ? u.makePublic : own->second.IsPublic();
                 v.uploadedTitle = u.title;
                 v.uploadedSynth = u.pluginName;
                 v.uploadedCategory = u.category;
@@ -995,6 +1020,7 @@ void CloudSession::RunUpload(PresetUpload& u)
                 v.uploadConfig.usedBytes += int64_t(u.preset.size() + u.previewWav.size());
                 ++v.catalogVersion; // the counts and results shown are from before it
             });
+            AddNews({true, false, madeId, u.title, revision});
             // a synth's first preset puts it in the list of synths with presets
             LoadProducts();
             return;
@@ -1063,6 +1089,78 @@ void CloudSession::SetHeart(const std::string& assetId, bool on)
     m_markJobs.Post([this] { RunMarks(); });
 }
 
+// --- the user's own presets ----------------------------------------------------------------------
+
+void CloudSession::LoadMine()
+{
+    auto r = m_client->Call("GET", "/v1/me/presets", {}, nullptr, sc::Client::Auth::Required);
+    if (!r) return HandleSignedOutError(r.error());
+    auto mine = ParseMyPresets(*r);
+    Update([&](View& v) {
+        v.mine = std::move(mine);
+        v.mineLoaded = true;
+    });
+}
+
+void CloudSession::AddNews(PresetNews news)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_news.push_back(std::move(news));
+    }
+    if (m_requestMainThread) m_requestMainThread();
+}
+
+std::optional<CloudSession::PresetNews> CloudSession::TakePresetNews()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_news.empty()) return std::nullopt;
+    PresetNews n = std::move(m_news.front());
+    m_news.erase(m_news.begin());
+    return n;
+}
+
+void CloudSession::ClearDeleteError()
+{
+    Update([](View& v) { v.deleteError.clear(); });
+}
+
+void CloudSession::DeletePreset(const std::string& assetId)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_view.deletingId.empty() || !m_view.mine.count(assetId)) return; // one at a time, only the user's own
+        m_view.deletingId = assetId;
+        m_view.deleteError.clear();
+    }
+    m_deleteJobs.Post([this, assetId] {
+        auto r = m_client->Call("DELETE", "/v1/me/presets/" + assetId, {}, nullptr, sc::Client::Auth::Required);
+        // 404: deleted already, on the site or by a request whose answer was lost
+        if (!r && r.error().status != 404)
+        {
+            HandleSignedOutError(r.error());
+            const std::string why = r.error().status == 403 ? "Your sign-in does not allow it. Sign out and in again in Settings." : Friendly(r.error());
+            Update([&](View& v) {
+                v.deletingId.clear();
+                v.deleteError = why;
+                v.deleteRetryable = Retryable(r.error());
+            });
+            return;
+        }
+        Update([&](View& v) {
+            v.deletingId.clear();
+            v.mine.erase(assetId);
+            v.hearted.erase(assetId);
+            v.votes.erase(assetId);
+            m_heartedAssets.erase(assetId);
+            v.results.erase(std::remove_if(v.results.begin(), v.results.end(), [&](const sc::Asset& a) { return a.id == assetId; }), v.results.end());
+            ++v.deleted;
+            ++v.catalogVersion; // the counts are from before it
+        });
+        AddNews({false, true, assetId, {}, 0});
+    });
+}
+
 void CloudSession::ClearMarksError()
 {
     Update([](View& v) { v.marksError.clear(); });
@@ -1080,7 +1178,11 @@ void CloudSession::RunMarks()
             changes.swap(m_markChanges);
         });
         if (!load && changes.empty()) return;
-        if (load) LoadMarks();
+        if (load)
+        {
+            LoadMarks();
+            LoadMine();
+        }
         for (const auto& [id, c] : changes)
         {
             std::optional<sc::Error> failed;

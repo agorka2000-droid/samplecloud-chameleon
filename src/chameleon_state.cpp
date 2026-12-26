@@ -44,7 +44,10 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
                        {"version", s.plugin.version},
                        {"path", s.plugin.path}};
     if (!s.preset.Empty())
+    {
         j["preset"] = {{"asset_id", s.preset.assetId}, {"title", s.preset.title}, {"product", s.preset.product}, {"path", s.preset.path}};
+        if (s.preset.revision > 0) j["preset"]["revision"] = s.preset.revision;
+    }
     if (!s.applyPresetFile.empty()) j["apply_preset_file"] = s.applyPresetFile;
     if (!s.params.empty())
     {
@@ -56,7 +59,7 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
     if (!s.upload.Empty())
         j["upload_draft"] = {{"opened_for", s.upload.openedFor}, {"title", s.upload.title},     {"description", s.upload.description},
                               {"tags", s.upload.tags},           {"category", s.upload.category}, {"license", s.upload.license},
-                              {"author", s.upload.author},       {"public", s.upload.makePublic}};
+                              {"author", s.upload.author},       {"public", s.upload.makePublic},  {"update_id", s.upload.updateId}};
     const std::string text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     std::vector<uint8_t> out = {'S', 'C', 'C', 'H'};
@@ -97,6 +100,8 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
         out.preset.title = Str(*p, "title");
         out.preset.product = Str(*p, "product");
         out.preset.path = Str(*p, "path");
+        const auto rev = p->find("revision");
+        if (rev != p->end() && rev->is_number_integer()) out.preset.revision = rev->get<int>();
     }
     out.applyPresetFile = Str(j, "apply_preset_file");
     if (const auto p = j.find("params"); p != j.end() && p->is_array())
@@ -113,6 +118,7 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
         out.upload.category = Str(*p, "category");
         out.upload.license = Str(*p, "license");
         out.upload.author = Str(*p, "author");
+        out.upload.updateId = Str(*p, "update_id");
         const auto pub = p->find("public");
         out.upload.makePublic = pub != p->end() && pub->is_boolean() && pub->get<bool>();
     }

@@ -127,7 +127,12 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   synth's comment as the description; and a note when the synth names another author. The author credit
   is asked once and saved to the account; after that it is shown read-only, with a button to the
   account page where it changes. sample.cloud checks the file, levels the preview and makes the
-  preset (SampleCloud `docs/user-presets.md`). Uploads need the `presets:write` scope: Chameleon
+  preset (SampleCloud `docs/user-presets.md`). When the sound came from a preset the user uploaded
+  (loaded from sample.cloud, or uploaded from here), the form starts as an update of it, with
+  **Update** and **Upload as new** at the top: an update sends `asset_id` and `base_revision`, and the
+  page, likes, license and visibility stay. It is offered only when the upload-config says `updates`,
+  the format matches and the synth does not name another patch by now. A preset of the user's own is
+  deleted from its right-click menu on the Presets page. Uploads need the `presets:write` scope: Chameleon
   asks for it when it signs in (and signs in without it on a server that does not offer it), and a
   sign-in from before asks the user to sign in again.
 - **Account.** Chameleon signs in with SampleCloud Player's OAuth client and uses the same credential
@@ -175,8 +180,8 @@ One server serves every Chameleon instance in the DAW; tools take an optional `i
 | `search_cloud_presets` | the preset search of the Presets page: for the hosted synth by default, or the installed ones, all, or one by slug or name; `query`, `category`, paged with `cursor`; ids, synth, category, author, tags, license, page, and counts per category |
 | `load_cloud_preset` | gets a preset by id as a click on the Presets page does (into the user's library, downloaded, applied), loading its synth first when another is hosted; needs the user signed in, and terms they have not accepted wait for them in the window |
 | `list_my_cloud_presets` | the user's own uploads to sample.cloud (published and private) with their category and tags, and the categories a preset may have |
-| `set_cloud_preset_tags` | sets the category and the tags (`tags` replaces them, `add_tags` / `remove_tags` change them) of one of the user's uploads; needs the upload sign-in (presets:write) |
-| `upload_preset` | uploads the current sound as the Upload page does: the preset file, a preview with the category's phrase and the other renders sample.cloud asks for; public unless `public: false`. `title`, `description` and `category` default to what the synth says about the patch; `rights: true` (the user confirmed it is theirs to share) is required, and `author` for a user with no credit yet. Waits up to ~100 s for sample.cloud's check; `status: true` tells how the last upload ended |
+| `set_cloud_preset_tags` | sets the title, the description, the category and the tags (`tags` replaces them, `add_tags` / `remove_tags` change them) of one of the user's uploads; needs the upload sign-in (presets:write) |
+| `upload_preset` | uploads the current sound as the Upload page does: the preset file, a preview with the category's phrase and the other renders sample.cloud asks for; public unless `public: false`. `title`, `description` and `category` default to what the synth says about the patch; `rights: true` (the user confirmed it is theirs to share) is required, and `author` for a user with no credit yet. Waits up to ~100 s for sample.cloud's check; `status: true` tells how the last upload ended. With `id` the sound replaces the one of that preset of the user's: page, likes, license and visibility stay, and so do title, description, category and tags unless given; refused if the preset changed on sample.cloud since it was loaded, unless `overwrite: true` |
 | `fill_upload_form` | writes the same fields (`title`, `category`, `tags`, `description`, `license`, `public`, `author`) into the Upload page of Chameleon's window and opens it, checked against sample.cloud's categories and licenses; the user confirms the rights and clicks Upload. The form starts with empty tags for each sound, and is saved with the project |
 | `list_parameters` | the synth's parameters with values and display text, filtered by `query`, `changed_only`, paged |
 | `set_parameters` | set by id or name, as a value (CLAP: the parameter's range, VST3: 0..1) or a text the synth parses; returns what the synth now has |

@@ -82,6 +82,7 @@ struct UploadConfig
     std::string authorName;  ///< the credit set in the account; empty: not set, the form asks once
     std::string accountName; ///< suggested for the first credit
     bool emailVerified = false;
+    bool updates = false; ///< the server takes a new sound for a preset of the user's (asset_id); an older one would make a second preset
     std::string profileUrl, accountUrl;
     struct Category
     {
@@ -109,6 +110,24 @@ struct UploadConfig
 /// Parses GET /v1/me/presets/upload-config (src/upload_plan.cpp).
 UploadConfig ParseUploadConfig(const nlohmann::json& j);
 
+/// A preset the user uploaded, as GET /v1/me/presets gives it: what they may update or delete.
+struct MyPreset
+{
+    std::string id, title, description, category, license, productSlug;
+    std::string status;       ///< "private", "published" or "rejected" (taken down by a moderator)
+    std::string presetFormat; ///< "vstpreset" or "clap-preset"
+    std::vector<std::string> tags;
+    int revision = 0; ///< 0: an older server, which cannot update it
+    bool IsPublic() const { return status == "published"; }
+};
+
+/// Parses the list of GET /v1/me/presets, by id (src/upload_plan.cpp).
+std::map<std::string, MyPreset> ParseMyPresets(const nlohmann::json& j);
+
+/// Whether the sound of a synth hosted in this format ("clap" or "vst3") may replace the preset's:
+/// the server knows how, the preset was not taken down and its file is of the same format.
+bool CanUpdatePreset(const UploadConfig& c, const MyPreset& p, const std::string& pluginFormat);
+
 /// One preset for UploadPreset: the file, its preview and what the user filled in.
 struct PresetUpload
 {
@@ -122,6 +141,8 @@ struct PresetUpload
     std::string phrase; ///< what the preview played
     int root = 48;
     bool makePublic = false;
+    std::string assetId;  ///< the user's preset this sound replaces; empty: a new preset
+    int baseRevision = 0; ///< the revision of it the user saw: refused if sample.cloud is past it
     std::string setAuthorName; ///< non-empty: the first credit, saved to the account before the upload
     /// The other renders the server asked for (upload-config "renders"), each a WAV like the preview.
     struct Render
@@ -142,6 +163,7 @@ struct UploadFormFill
     std::string category, license, author; ///< empty: not given (category and license as sample.cloud names them)
     std::optional<std::vector<std::string>> tags;
     std::optional<bool> makePublic;
+    std::string updateId; ///< the user's preset the sound is to replace; empty: a new preset
 };
 
 /// The renders to make for an upload in the category whose preview plays categoryPhrase at
@@ -199,6 +221,16 @@ public:
         std::string assetId;
         std::string title;
         std::string productSlug;
+        int revision = 0; ///< of a preset of the user's own; else 0
+    };
+
+    /// What happened to the user's presets that the instance holding their sound must know (TakePresetNews).
+    struct PresetNews
+    {
+        bool uploaded = false; ///< the sound uploaded from here is this preset now
+        bool deleted = false;  ///< the preset is gone
+        std::string assetId, title;
+        int revision = 0;
     };
 
     struct View
@@ -241,6 +273,14 @@ public:
         std::map<std::string, int> votes;  ///< asset id -> 1 like, -1 dislike
         std::string marksError;            ///< the last mark that did not go through, or the load that failed
 
+        // the presets the user uploaded (menu on the Presets page, Upload page)
+        bool mineLoaded = false;
+        std::map<std::string, MyPreset> mine; ///< by asset id
+        std::string deletingId;   ///< the one being deleted
+        std::string deleteError;  ///< why the last one was not
+        bool deleteRetryable = false;
+        uint64_t deleted = 0;     ///< how many were deleted: the dialog closes when it goes up
+
         // download
         bool installing = false;
         std::string installTitle;
@@ -258,6 +298,7 @@ public:
         bool uploadConfigRetryable = false;
         bool uploadNeedsSignIn = false; ///< the sign-in predates uploads (no presets:write): sign in again
         bool uploading = false;
+        bool uploadIsUpdate = false; ///< the one running replaces the sound of a preset that is there
         std::string uploadStage; ///< what the upload is doing now
         bool uploadDone = false;
         std::string uploadError;
@@ -265,6 +306,8 @@ public:
         std::string uploadedAssetId, uploadedPageUrl;
         std::string uploadedTitle, uploadedSynth, uploadedCategory; ///< what the done page shows
         bool uploadedPublic = false;
+        bool uploadedUpdate = false;  ///< it replaced the sound of a preset that was there
+        int uploadedRevision = 1;
         bool uploadedPreview = false; ///< it went with a preview
 
         bool termsNeeded = false;
@@ -310,6 +353,12 @@ public:
     void RetryUpload();
     void ClearUpload();
 
+    /// Deletes one of the user's own presets from sample.cloud; the View says how it goes.
+    void DeletePreset(const std::string& assetId);
+    void ClearDeleteError();
+    /// Main thread: an upload that went through or a preset deleted since the last call.
+    std::optional<PresetNews> TakePresetNews();
+
     /// Likes (1), dislikes (-1) or clears (0) the user's vote on a preset; the View shows it at once.
     void SetVote(const std::string& assetId, int vote);
     /// Hearts a preset (adds it to the user's favorites) or takes the heart off.
@@ -341,6 +390,9 @@ private:
     void RunMarks();
     /// The user's hearts and votes from sample.cloud into the View; false with marksError set on failure.
     bool LoadMarks();
+    /// The user's uploaded presets into the View; what is there stays when it fails.
+    void LoadMine();
+    void AddNews(PresetNews news);
     void SearchHearted(const SearchFilters& filters);
 
     std::shared_ptr<samplecloud::Client> m_client;
@@ -349,6 +401,7 @@ private:
     std::mutex m_mutex;
     View m_view;
     std::optional<PresetFile> m_load;
+    std::vector<PresetNews> m_news; ///< under m_mutex
     struct GetRequest
     {
         std::string assetId, title, productSlug;
@@ -373,7 +426,7 @@ private:
     std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs;
+    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs, m_deleteJobs;
 };
 
 } // namespace scc

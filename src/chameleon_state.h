@@ -4,7 +4,7 @@
 //
 // Layout: "SCCH", u32 version, u32 JSON size, JSON (UTF-8), u32 blob size, blob; integers little
 // endian. JSON: {"plugin": {format, id, name, vendor, version, path}, "preset": {asset_id, title,
-// product, path}, "params": [the hosted parameter id of each slot, or -1]}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
+// product, path, revision}, "params": [the hosted parameter id of each slot, or -1]}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
 // plugin is loaded instead of a blob.
 
 #include "host/hosted_plugin.h"
@@ -22,6 +22,7 @@ struct PresetInfo
     std::string title;
     std::string product; ///< plugin product slug
     std::string path;    ///< the file it was applied from (UTF-8)
+    int revision = 0;    ///< the asset's revision this sound is from, where known: a preset of the user's own; else 0
     bool Empty() const { return title.empty() && path.empty(); }
 };
 
@@ -35,11 +36,12 @@ struct UploadDraft
     std::string license;                  ///< a license slug; empty: the first
     std::string author;
     bool makePublic = false;
+    std::string updateId; ///< the user's preset on sample.cloud the sound is to replace; empty: a new preset
     bool Empty() const { return openedFor.empty(); }
     bool operator==(const UploadDraft& o) const
     {
         return openedFor == o.openedFor && title == o.title && description == o.description && tags == o.tags &&
-               category == o.category && license == o.license && author == o.author && makePublic == o.makePublic;
+               category == o.category && license == o.license && author == o.author && makePublic == o.makePublic && updateId == o.updateId;
     }
     bool operator!=(const UploadDraft& o) const { return !(*this == o); }
 };

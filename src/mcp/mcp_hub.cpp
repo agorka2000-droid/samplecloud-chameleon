@@ -503,6 +503,7 @@ json McpHub::GetStatus()
                 json form = {{"title", d.title},     {"category", d.category}, {"tags", CleanTags(tags, 100)}, {"description", d.description},
                              {"license", d.license}, {"public", d.makePublic}};
                 if (!d.author.empty()) form["author"] = d.author;
+                if (!d.updateId.empty()) form["updates"] = d.updateId; // the preset the sound replaces
                 form["for_current_sound"] = d.openedFor == e->plugin->UploadKey(e->plugin->CurrentUploadDefaults());
                 i["upload_form"] = form;
             }
@@ -2345,6 +2346,8 @@ json MyPresetJson(const json& p)
     j["tags"] = p.contains("tags") && p["tags"].is_array() ? p["tags"] : json::array();
     if (const std::string d = JStr(p, "description"); !d.empty()) j["description"] = d.size() > 300 ? d.substr(0, 300) + "..." : d;
     j["page"] = JStr(p, "page_url");
+    if (const auto r = p.find("revision"); r != p.end() && r->is_number_integer()) j["revision"] = *r;
+    if (const std::string u = JStr(p, "updated_at"); !u.empty()) j["updated"] = u;
     return j;
 }
 
@@ -2403,10 +2406,17 @@ void McpHub::SetCloudPresetTags(Entry& e, const json& args, Reply reply)
     const std::string category = ArgString(args, "category");
     const bool replace = args.contains("tags") && !args["tags"].is_null();
     const std::vector<std::string> tags = StringList(args, "tags"), add = StringList(args, "add_tags"), remove = StringList(args, "remove_tags");
-    if (category.empty() && !replace && add.empty() && remove.empty()) throw std::runtime_error("give category, tags, add_tags or remove_tags");
+    std::optional<std::string> title, description;
+    if (args.contains("title") && !args["title"].is_null()) title = ArgString(args, "title");
+    if (args.contains("description") && !args["description"].is_null()) description = ArgString(args, "description");
+    if (title && title->find_first_not_of(' ') == std::string::npos) throw std::runtime_error("the title is empty");
+    if (category.empty() && !replace && add.empty() && remove.empty() && !title && !description)
+        throw std::runtime_error("give title, description, category, tags, add_tags or remove_tags");
     auto client = SignedInClient(e.plugin->Cloud());
-    InBackground(e.id, reply, [client, assetId, category, replace, tags, add, remove]() -> json {
+    InBackground(e.id, reply, [client, assetId, category, replace, tags, add, remove, title, description]() -> json {
         json body = json::object();
+        if (title) body["title"] = *title;
+        if (description) body["description"] = *description;
         if (!category.empty()) body["category"] = category;
         if (replace || !add.empty() || !remove.empty())
         {
@@ -2461,8 +2471,14 @@ void McpHub::SetCloudPresetTags(Entry& e, const json& args, Reply reply)
                                          "\"Sign in again\"");
             throw std::runtime_error("sample.cloud did not take the change: " + CloudSession::Describe(err));
         }
-        return json{{"id", assetId}, {"category", JStr(*r, "category")}, {"tags", r->contains("tags") ? (*r)["tags"] : json::array()},
+        json out = {{"id", assetId}, {"category", JStr(*r, "category")}, {"tags", r->contains("tags") ? (*r)["tags"] : json::array()},
                     {"page", JStr(*r, "page_url")}};
+        // a server from before it took these drops them without a word
+        if ((title && !r->contains("title")) || (description && !r->contains("description")))
+            out["note"] = "sample.cloud did not change the title or the description: its server is older than this Chameleon";
+        if (r->contains("title")) out["title"] = JStr(*r, "title");
+        if (r->contains("description")) out["description"] = JStr(*r, "description");
+        return out;
     });
 }
 
@@ -2476,7 +2492,8 @@ json McpHub::UploadStatus(Entry& e)
         else if (v.uploadDone)
             out = {{"status", "done"},       {"id", v.uploadedAssetId},       {"page", v.uploadedPageUrl},
                    {"title", v.uploadedTitle}, {"synth", v.uploadedSynth},    {"category", v.uploadedCategory},
-                   {"public", v.uploadedPublic}, {"with_preview", v.uploadedPreview}};
+                   {"public", v.uploadedPublic}, {"with_preview", v.uploadedPreview},
+                   {"updated", v.uploadedUpdate}, {"revision", v.uploadedRevision}};
         else if (!v.uploadError.empty()) out = {{"status", "failed"}, {"error", v.uploadError}};
     });
     if (out["status"] == "none" && !p.m_uploadPrepareError.empty()) out = {{"status", "failed"}, {"error", p.m_uploadPrepareError}};
@@ -2517,7 +2534,7 @@ struct FormArgs
 void CheckFormArgTypes(const json& args)
 {
     (void)StringList(args, "tags");
-    for (const char* key : {"title", "description", "category", "license", "author"}) (void)ArgString(args, key);
+    for (const char* key : {"id", "title", "description", "category", "license", "author"}) (void)ArgString(args, key);
     if (Given(args, "public") && !args["public"].is_boolean()) throw std::runtime_error("\"public\" must be true or false");
 }
 
@@ -2550,6 +2567,31 @@ FormArgs ReadFormArgs(const json& args, const UploadConfig& c)
     if (Given(args, "public")) f.makePublic = args["public"].get<bool>();
     f.author = Trim(ArgString(args, "author"));
     return f;
+}
+
+/// The user's preset "id" names for an update, as sample.cloud has it now (WithUploadConfig loaded
+/// them). Throws where it cannot be updated from the synth hosted here.
+MyPreset PresetToUpdate(ChameleonPlugin& p, const host::PluginDesc& synth, const UploadConfig& c, const json& args)
+{
+    const std::string id = ArgString(args, "id");
+    if (Given(args, "license") || Given(args, "public"))
+        throw std::runtime_error("an update keeps the preset's license and whether it is public: leave out license and public");
+    if (!c.updates) throw std::runtime_error("sample.cloud cannot update a preset's sound yet (its server is older than this Chameleon)");
+    std::optional<MyPreset> mine;
+    p.Cloud().Read([&](const CloudSession::View& v) {
+        if (const auto it = v.mine.find(id); it != v.mine.end()) mine = it->second;
+    });
+    if (!mine) throw std::runtime_error(id + " is not one of the user's uploaded presets: only those can be updated (list_my_cloud_presets)");
+    if (mine->status == "rejected") throw std::runtime_error("\"" + mine->title + "\" was taken down by a moderator and cannot be updated");
+    if (!CanUpdatePreset(c, *mine, host::FormatName(synth.format)))
+        throw std::runtime_error("\"" + mine->title + "\" is a " + mine->presetFormat + " file and the synth is loaded as " +
+                                 (synth.format == host::Format::Clap ? "CLAP" : "VST3") + ": load_synth its other format first, or upload a new preset");
+    const PresetInfo& loaded = p.Preset();
+    if (loaded.assetId == id && loaded.revision > 0 && loaded.revision < mine->revision && !ArgFlag(args, "overwrite"))
+        throw std::runtime_error("\"" + mine->title + "\" was changed on sample.cloud since it was loaded here (revision " +
+                                 std::to_string(mine->revision) + " there, " + std::to_string(loaded.revision) +
+                                 " here): ask the user, then overwrite: true replaces that version, or leave out id for a new preset");
+    return *mine;
 }
 
 /// Throws while an upload of the instance is being prepared or sent.
@@ -2620,19 +2662,27 @@ void McpHub::UploadPreset(Entry& e, const json& args, Reply reply)
         const FormArgs f = ReadFormArgs(args, c);
         const auto d = p.CurrentUploadDefaults();
         PresetUpload u;
-        u.title = f.title ? *f.title : Trim(d.title);
+        std::optional<MyPreset> mine;
+        if (Given(args, "id")) mine = PresetToUpdate(p, p.m_hosted->Desc(), c, args);
+        u.title = f.title ? *f.title : mine ? mine->title : Trim(d.title);
         if (u.title.empty()) throw std::runtime_error("give title: the synth names no patch");
         if (int64_t(u.title.size()) > c.titleChars) throw std::runtime_error("the patch's name is longer than " + std::to_string(c.titleChars) + " characters: give title");
-        u.description = f.description ? *f.description : d.description;
+        u.description = f.description ? *f.description : mine ? mine->description : d.description;
         if (int64_t(u.description.size()) > c.descriptionChars)
             throw std::runtime_error("the patch's comment is longer than " + std::to_string(c.descriptionChars) + " characters: give description");
-        const int cat = f.category >= 0 ? f.category : CategoryFromHints(c, d.categoryHints);
+        const int cat = f.category >= 0 ? f.category : CategoryFromHints(c, mine ? std::vector<std::string>{mine->category} : d.categoryHints);
         if (cat < 0) throw std::runtime_error("give category: one of " + Names(c.categories, &UploadConfig::Category::name));
         u.category = c.categories[size_t(cat)].name;
         const size_t lic = f.license >= 0 ? size_t(f.license) : 0;
         u.license = c.licenses[lic].slug;
         u.makePublic = f.makePublic.value_or(true);
-        u.tags = f.tags.value_or(std::vector<std::string>{});
+        u.tags = f.tags.value_or(mine ? mine->tags : std::vector<std::string>{});
+        if (mine)
+        {
+            u.assetId = mine->id;
+            u.baseRevision = mine->revision;
+            u.makePublic = mine->IsPublic();
+        }
         std::string author = c.authorName;
         if (author.empty())
         {
@@ -2641,7 +2691,8 @@ void McpHub::UploadPreset(Entry& e, const json& args, Reply reply)
                                          "(it is saved to their account) and give it as author");
             author = u.setAuthorName = f.author;
         }
-        json credited = {{"author", author}, {"license", c.licenses[lic].title.empty() ? u.license : c.licenses[lic].title}, {"tags", u.tags}};
+        json credited = {{"author", author}, {"tags", u.tags}};
+        credited["license"] = mine ? mine->license : c.licenses[lic].title.empty() ? u.license : c.licenses[lic].title;
         if (!d.patchAuthor.empty() && Lower(d.patchAuthor) != Lower(author))
             credited["note"] = "the synth names " + d.patchAuthor + " as the patch's author";
 
@@ -2695,23 +2746,35 @@ void McpHub::FillUploadForm(Entry& e, const json& args, Reply reply)
         UploadFormFill fill;
         fill.title = f.title;
         fill.description = f.description;
+        std::optional<MyPreset> mine;
+        if (Given(args, "id"))
+        {
+            // what the assistant left out is as the preset has it
+            mine = PresetToUpdate(p, p.m_hosted->Desc(), c, args);
+            fill.updateId = mine->id;
+            if (!f.title) fill.title = mine->title;
+            if (!f.description) fill.description = mine->description;
+            fill.category = mine->category;
+        }
         if (f.category >= 0) fill.category = c.categories[size_t(f.category)].name;
         if (f.license >= 0) fill.license = c.licenses[size_t(f.license)].slug;
         fill.tags = f.tags;
-        fill.makePublic = f.makePublic.value_or(true);
+        if (mine && !f.tags) fill.tags = mine->tags;
+        fill.makePublic = mine ? mine->IsPublic() : f.makePublic.value_or(true);
         if (c.authorName.empty()) fill.author = f.author;
         p.FillUploadForm(fill);
 
         // what the form shows now: the fields given, the rest as the window fills them in
-        const int cat = f.category >= 0 ? f.category : CategoryFromHints(c, d.categoryHints);
+        const int cat = f.category >= 0 ? f.category : CategoryFromHints(c, mine ? std::vector<std::string>{mine->category} : d.categoryHints);
         const size_t lic = f.license >= 0 ? size_t(f.license) : 0;
-        json out = {{"title", f.title ? *f.title : Trim(d.title)},
+        json out = {{"title", fill.title ? *fill.title : Trim(d.title)},
                     {"category", cat >= 0 ? json(c.categories[size_t(cat)].name) : json(nullptr)},
-                    {"tags", f.tags.value_or(std::vector<std::string>{})},
-                    {"description", f.description ? *f.description : d.description},
-                    {"license", c.licenses[lic].title.empty() ? c.licenses[lic].slug : c.licenses[lic].title},
+                    {"tags", fill.tags.value_or(std::vector<std::string>{})},
+                    {"description", fill.description ? *fill.description : d.description},
+                    {"license", mine ? mine->license : c.licenses[lic].title.empty() ? c.licenses[lic].slug : c.licenses[lic].title},
                     {"public", *fill.makePublic},
                     {"editor_open", p.m_editor != nullptr}};
+        if (mine) out["updates"] = mine->id;
         out["next"] = std::string(p.m_editor ? "Chameleon's window shows the Upload page with these fields" : "the Upload page shows these fields when the user opens Chameleon's window") +
                        "; get_status reads them back. The user uploads them there, or upload_preset with the same fields once they "
                        "confirmed the rights in the chat";
@@ -3081,13 +3144,16 @@ const char* McpHub::Instructions()
            "(inline: true / text, without files).\n"
            "To start from an existing sound: search_cloud_presets finds presets on sample.cloud for the hosted synth (or any other), "
            "and load_cloud_preset loads one.\n"
-           "The user's own uploads to sample.cloud: list_my_cloud_presets lists them, and set_cloud_preset_tags sets the category "
-           "and tags of one (load_cloud_preset and render let you hear it first). upload_preset uploads the current sound when "
-           "the user asks for it: public unless they want it private, and only once they confirmed it is theirs to share. "
+           "The user's own uploads to sample.cloud: list_my_cloud_presets lists them, and set_cloud_preset_tags sets the title, "
+           "description, category and tags of one (load_cloud_preset and render let you hear it first). upload_preset uploads the "
+           "current sound when the user asks for it: public unless they want it private, and only once they confirmed it is theirs "
+           "to share. To improve a preset that is there, do not upload a copy: upload_preset with its id puts the new sound in "
+           "its place, on the same page. For a published preset everyone gets the new sound at once, so ask the user before that. "
+           "Deleting a preset is the user's own step: right-click it on the Presets page. "
            "fill_upload_form writes the same fields into Chameleon's Upload page instead, for the user to check and upload: "
            "tags go in their own field there, not as hashtags in the description. get_status shows that form as it stands "
            "(upload_form, with what the user typed there) and how the last upload went (upload).\n"
-           "Everything Chameleon's window does is in these tools: never ask the user for control of the window, and do not look "
+           "Everything else Chameleon's window does is in these tools: never ask the user for control of the window, and do not look "
            "at it to check your work - read it back with get_status, describe_patch or render. The user's word in the chat is "
            "enough for upload_preset's rights. Only signing in to sample.cloud and accepting a preset's terms need the user in "
            "the window: the errors say when.";
@@ -3162,13 +3228,15 @@ json McpHub::Tools()
                          R"J({"query": {"type": "string", "description": "words in the title or the synth's name"}})J",
                          json::array(), true));
     tools.back()["annotations"]["openWorldHint"] = true;
-    tools.push_back(tool("set_cloud_preset_tags", "Set the category and tags of the user's preset",
-                         "Changes the category or the tags of one of the user's own uploaded presets on sample.cloud (others' presets "
-                         "cannot be changed). tags replaces all of them; add_tags and remove_tags change the ones it has. Tags are "
+    tools.push_back(tool("set_cloud_preset_tags", "Edit the user's preset: title, description, category, tags",
+                         "Changes the title, the description, the category or the tags of one of the user's own uploaded presets on "
+                         "sample.cloud (others' presets cannot be changed; upload_preset with id replaces the sound). tags replaces all of them; add_tags and remove_tags change the ones it has. Tags are "
                          "short lower-case words or phrases about the sound (\"warm\", \"evolving\", \"analog\", \"lo-fi\"), at most "
                          "10. The change shows on sample.cloud at once, for published presets to everyone.",
                          R"J({
                              "id": {"type": "string", "description": "a preset id from list_my_cloud_presets"},
+                             "title": {"type": "string"},
+                             "description": {"type": "string", "description": "in place of the old one; \"\" removes it"},
                              "category": {"type": "string", "description": "one of the categories list_my_cloud_presets gives, e.g. \"Pads\""},
                              "tags": {"type": "array", "items": {"type": "string"}, "description": "the new tags, in place of the old ones"},
                              "add_tags": {"type": "array", "items": {"type": "string"}},
@@ -3183,10 +3251,15 @@ json McpHub::Tools()
                          "the catalog and the user's profile at once (public: false keeps it private until they publish it). Upload "
                          "only when the user asked for it, and set rights only after they confirmed in the chat that they made this preset or may share "
                          "it under the license. title, description and category default to what the synth says about the patch "
-                         "(list_my_cloud_presets gives the categories); name it with set_preset_name first if it has no name. The "
+                         "(list_my_cloud_presets gives the categories); name it with set_preset_name first if it has no name. With id the "
+                         "sound replaces the one of that preset of the user's instead of making another: its page, likes, license and "
+                         "whether it is public stay, and title, description, category and tags stay too unless given. A published preset "
+                         "changes for everyone at once: ask the user before you replace it. The "
                          "reply has the preset's id and page; it waits up to about 100 s, and status: true tells how the last upload "
                          "ended.",
                          R"J({
+                             "id": {"type": "string", "description": "update this preset of the user's (list_my_cloud_presets) instead of making a new one; the synth must be the preset's, in the same format"},
+                             "overwrite": {"type": "boolean", "description": "with id: replace it even if it changed on sample.cloud since it was loaded; only once the user agreed"},
                              "title": {"type": "string", "description": "default: the patch's name"},
                              "description": {"type": "string", "description": "a sentence or two about the sound; default: the patch's comment"},
                              "category": {"type": "string", "description": "one of the categories list_my_cloud_presets gives, e.g. \"Pads\"; default: the synth's own category where it matches one"},
@@ -3205,8 +3278,11 @@ json McpHub::Tools()
                          "confirms the rights and clicks Upload. Use it when the user wants to check before uploading, and to give "
                          "tags their own field rather than hashtags in the description. Fields left out are what the form starts "
                          "with (the patch's name, comment and category); public defaults to true. Category and license are checked "
-                         "against sample.cloud's (list_my_cloud_presets gives the categories).",
+                         "against sample.cloud's (list_my_cloud_presets gives the categories). With id the form is set to update that "
+                         "preset of the user's, and starts from what the preset has.",
                          R"J({
+                             "id": {"type": "string", "description": "update this preset of the user's instead of making a new one"},
+                             "overwrite": {"type": "boolean", "description": "with id: even if it changed on sample.cloud since it was loaded"},
                              "title": {"type": "string"},
                              "description": {"type": "string", "description": "a sentence or two about the sound and how to play it"},
                              "category": {"type": "string", "description": "one of the categories list_my_cloud_presets gives, e.g. \"Bass\""},

@@ -105,6 +105,12 @@ private:
     void FormLabel(const char* label);
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
+    /// The user's preset the form may update: the one an assistant named, else the one loaded; null when there is none.
+    const MyPreset* UpdateCandidate(const CloudSession::View& v) const;
+    void DrawUploadTarget(const CloudSession::View& v); ///< Update "X" or Upload as new
+    void FillFromPreset(const MyPreset& p);
+    void FillFromSynth();
+    void DrawDeletePreset(const CloudSession::View& v); ///< the dialog of the row menu's Delete...
     void DrawUploadDone(const CloudSession::View& v);
     void RestoreUploadDraft(); ///< the form from the plugin's draft (a project's, or one left by another editor window)
     void SaveUploadDraft(const UploadConfig& c); ///< the form into the plugin's draft, saved with the project
@@ -169,6 +175,7 @@ private:
     int m_devSelect = -1;       ///< SCC_EDITOR_SELECT: this result shows as the loaded preset
     int m_devRowMenu = -1;      ///< SCC_EDITOR_ROW_MENU: this result's right-click menu opens once
     bool m_devUploadDone = false; ///< SCC_EDITOR_UPLOAD_DONE: the Upload page shows a made-up finished upload
+    int m_devDelete = -1; ///< SCC_EDITOR_DELETE=<n>: the n-th result's Delete dialog, open
     std::string m_devUploadStage; ///< SCC_EDITOR_UPLOAD_STAGE: ... or a made-up upload at this stage
     const void* m_appliedTheme = nullptr;
 
@@ -225,6 +232,9 @@ private:
         bool rights = false;
         bool authorFilled = false; ///< author[] got the suggestion from the config
         bool edited = false; ///< the user typed or chose something since it was opened
+        std::string updateId;       ///< the user's preset this sound replaces; empty: a new preset
+        bool updateGiven = false;   ///< an assistant named it (or a saved draft did): it need not be the one loaded
+        bool targetDecided = false; ///< Update or Upload as new was picked, by the form or by the user
         std::string error;
         std::string openedFor; ///< the synth and patch the form was opened for: back on the page, the form stays
         // what the synth's own state says about the patch (patch_info.h), read when the form opens
@@ -236,6 +246,13 @@ private:
     UploadForm m_upload;
     std::unique_ptr<UploadForm> m_uploadBefore; ///< typed into and never uploaded when the form started again: offered back
     WrappedText m_descriptionWrap;
+    struct DeleteAsk
+    {
+        std::string id, title, synth; ///< the synth: many presets share a title ("Init")
+        bool isPublic = false;
+        uint64_t deletedBefore = 0; ///< View::deleted when it was asked: the dialog closes when it goes up
+    };
+    std::optional<DeleteAsk> m_deleteAsk; ///< the row menu's Delete..., until answered
     uint64_t m_draftLoadsSeen = ~uint64_t(0); ///< ChameleonPlugin::UploadDraftLoads the form was restored for
 
     std::string m_settingsError;

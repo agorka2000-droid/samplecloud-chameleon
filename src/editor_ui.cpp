@@ -314,6 +314,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
     if (const char* hover = std::getenv("SCC_EDITOR_HOVER")) m_devHover = std::atoi(hover); // the n-th result, as if under the mouse
     if (const char* row = std::getenv("SCC_EDITOR_ROW_MENU")) m_devRowMenu = std::atoi(row); // the n-th result's menu, open
+    if (const char* del = std::getenv("SCC_EDITOR_DELETE")) m_devDelete = std::atoi(del);
     if (std::getenv("SCC_EDITOR_UPLOAD_DONE")) m_devUploadDone = true; // screenshots of the done page without an upload
     if (const char* stage = std::getenv("SCC_EDITOR_UPLOAD_STAGE")) m_devUploadStage = stage, m_devUploadDone = true;
     if (const char* q = std::getenv("SCC_EDITOR_QUERY")) snprintf(m_query, sizeof m_query, "%s", q), m_queryDirty = true;
@@ -504,6 +505,7 @@ void EditorUi::Frame()
             DrawBrowser(v);
     }
     DrawTerms(v);
+    DrawDeletePreset(v);
     UpdateSearch(v);
     AutoGet(v);
     AutoApply();
@@ -1667,6 +1669,11 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             ImGui::OpenPopup(ImGui::GetItemID());
             m_devRowMenu = -1;
         }
+        if (m_devDelete >= 0 && size_t(m_devDelete) == size_t(&a - v.results.data()) && v.mine.count(a.id))
+        {
+            m_deleteAsk = DeleteAsk{a.id, a.title, m.productName, v.mine.at(a.id).IsPublic(), v.deleted};
+            m_devDelete = -1;
+        }
         if (ImGui::BeginPopupContextItem())
         {
             if (ImGui::MenuItem("Open on sample.cloud")) Later([url = CloudSession::AssetPageUrl(a.id)] { platform::OpenUrl(url.c_str()); });
@@ -1687,6 +1694,12 @@ void EditorUi::DrawResults(const CloudSession::View& v)
                 for (const auto& t : a.tags)
                     if (ImGui::MenuItem(t.c_str(), nullptr, HasTag(m_tags, t))) ToggleTag(m_tags, t);
                 ImGui::EndMenu();
+            }
+            if (const auto own = v.mine.find(a.id); own != v.mine.end())
+            {
+                ImGui::Separator();
+                if (ImGui::MenuItem("Delete...", nullptr, false, v.deletingId.empty()))
+                    m_deleteAsk = DeleteAsk{a.id, a.title, m.productName, own->second.IsPublic(), v.deleted};
             }
             ImGui::EndPopup();
         }
@@ -1933,6 +1946,52 @@ void EditorUi::DrawTerms(const CloudSession::View& v)
     ImGui::EndPopup();
 }
 
+void EditorUi::DrawDeletePreset(const CloudSession::View& v)
+{
+    static const char* const kPopup = "Delete preset";
+    if (m_deleteAsk && !ImGui::IsPopupOpen(kPopup))
+    {
+        m_plugin.Cloud().ClearDeleteError();
+        ImGui::OpenPopup(kPopup);
+    }
+    ImGui::SetNextWindowSize(ImVec2(440.0f * m_scale, 0));
+    if (!ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!m_deleteAsk || v.deleted != m_deleteAsk->deletedBefore)
+    {
+        m_deleteAsk.reset();
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    const bool busy = !v.deletingId.empty();
+    const std::string synth = m_deleteAsk->synth.empty() ? std::string() : " (" + m_deleteAsk->synth + ")";
+    ImGui::TextWrapped("Delete \"%s\"%s from sample.cloud?", m_deleteAsk->title.c_str(), synth.c_str());
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+    ImGui::TextWrapped("%s", m_deleteAsk->isPublic ? "It leaves the catalog and your profile for everyone. You cannot undo this. Projects that use the sound keep it."
+                                                   : "You cannot undo this. Projects that use the sound keep it.");
+    ImGui::PopStyleColor();
+    if (!v.deleteError.empty())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().error));
+        ImGui::TextWrapped("Not deleted: %s", v.deleteError.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::Spacing();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button(busy ? "Deleting...###delete" : v.deleteError.empty() ? "Delete###delete" : "Try again###delete"))
+        m_plugin.Cloud().DeletePreset(m_deleteAsk->id);
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+    {
+        m_deleteAsk.reset();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SetItemDefaultFocus();
+    ImGui::EndDisabled();
+    ImGui::EndPopup();
+}
+
 // =====================================================================================
 // Upload
 // =====================================================================================
@@ -1974,7 +2033,41 @@ void EditorUi::OpenUpload(bool fresh)
     m_upload.tags[0] = 0;
     m_upload.licenseWanted.clear();
     m_upload.error.clear();
+    m_upload.updateId.clear();
+    m_upload.updateGiven = m_upload.targetDecided = false; // decided once the user's presets are known
     cloud.LoadUploadConfig();
+}
+
+const MyPreset* EditorUi::UpdateCandidate(const CloudSession::View& v) const
+{
+    const auto* hosted = m_plugin.Hosted();
+    if (!hosted || !v.mineLoaded) return nullptr;
+    const auto it = v.mine.find(m_upload.updateGiven ? m_upload.updateId : m_plugin.Preset().assetId);
+    if (it == v.mine.end() || !CanUpdatePreset(v.uploadConfig, it->second, host::FormatName(hosted->Desc().format))) return nullptr;
+    return &it->second;
+}
+
+void EditorUi::FillFromPreset(const MyPreset& p)
+{
+    std::snprintf(m_upload.title, sizeof m_upload.title, "%s", p.title.c_str());
+    std::snprintf(m_upload.description, sizeof m_upload.description, "%s", p.description.c_str());
+    std::string tags;
+    for (const auto& t : p.tags) tags += (tags.empty() ? "" : ", ") + t;
+    std::snprintf(m_upload.tags, sizeof m_upload.tags, "%s", tags.c_str());
+    m_upload.titleFromSynth = false;
+    m_upload.category = -1;
+    m_upload.categoryHints = {p.category};
+}
+
+void EditorUi::FillFromSynth()
+{
+    const auto d = m_plugin.CurrentUploadDefaults();
+    std::snprintf(m_upload.title, sizeof m_upload.title, "%s", d.title.c_str());
+    std::snprintf(m_upload.description, sizeof m_upload.description, "%s", d.description.c_str());
+    m_upload.tags[0] = 0;
+    m_upload.titleFromSynth = d.titleFromSynth;
+    m_upload.category = -1;
+    m_upload.categoryHints = d.categoryHints;
 }
 
 void EditorUi::RestoreUploadDraft()
@@ -1982,8 +2075,10 @@ void EditorUi::RestoreUploadDraft()
     const UploadDraft draft = m_plugin.GetUploadDraft();
     if (draft.Empty()) return;
     const auto d = m_plugin.CurrentUploadDefaults();
-    if (m_plugin.UploadKey(d) != draft.openedFor) return; // another sound now: its form starts afresh
-    m_upload.openedFor = draft.openedFor;
+    const std::string key = m_plugin.UploadKey(d);
+    // projects from before 0.1.23 have the key without the preset's id
+    if (key != draft.openedFor && key != draft.openedFor + '\n' + m_plugin.Preset().assetId) return; // another sound now: its form starts afresh
+    m_upload.openedFor = key;
     std::snprintf(m_upload.title, sizeof m_upload.title, "%s", draft.title.c_str());
     std::snprintf(m_upload.description, sizeof m_upload.description, "%s", draft.description.c_str());
     std::snprintf(m_upload.tags, sizeof m_upload.tags, "%s", draft.tags.c_str());
@@ -1996,13 +2091,16 @@ void EditorUi::RestoreUploadDraft()
     m_upload.licenseWanted = draft.license;
     m_upload.makePublic = draft.makePublic;
     m_upload.rights = false; // asked each time
+    m_upload.updateId = draft.updateId;
+    m_upload.updateGiven = !draft.updateId.empty() && draft.updateId != m_plugin.Preset().assetId;
+    m_upload.targetDecided = true;
     m_upload.edited = draft.title != d.title || draft.description != d.description || !draft.tags.empty();
     m_upload.error.clear();
 }
 
 void EditorUi::SaveUploadDraft(const UploadConfig& c)
 {
-    if (m_upload.openedFor.empty()) return;
+    if (m_upload.openedFor.empty() || !m_upload.targetDecided) return; // the form is not filled in yet
     UploadDraft draft;
     draft.openedFor = m_upload.openedFor;
     draft.title = m_upload.title;
@@ -2014,6 +2112,7 @@ void EditorUi::SaveUploadDraft(const UploadConfig& c)
     if (!m_upload.licenseWanted.empty()) draft.license = m_upload.licenseWanted;
     else if (m_upload.license >= 0 && m_upload.license < int(c.licenses.size())) draft.license = c.licenses[size_t(m_upload.license)].slug;
     draft.makePublic = m_upload.makePublic;
+    draft.updateId = m_upload.updateId;
     m_plugin.SetUploadDraft(draft);
 }
 
@@ -2040,6 +2139,9 @@ void EditorUi::ApplyUploadFill(const UploadFormFill& fill)
         m_upload.authorFilled = true;
     }
     if (fill.makePublic) m_upload.makePublic = *fill.makePublic;
+    m_upload.updateId = fill.updateId;
+    m_upload.updateGiven = !fill.updateId.empty();
+    m_upload.targetDecided = true;
     m_upload.edited = true;
 }
 
@@ -2054,6 +2156,14 @@ void EditorUi::SubmitUpload(const CloudSession::View& v)
     u.category = cat.name;
     u.license = c.licenses[size_t(m_upload.license)].slug;
     u.makePublic = m_upload.makePublic;
+    if (!m_upload.updateId.empty())
+    {
+        const MyPreset* p = UpdateCandidate(v);
+        if (!p || p->id != m_upload.updateId) return; // the form shows what is left to choose
+        u.assetId = p->id;
+        u.baseRevision = p->revision;
+        u.makePublic = p->IsPublic();
+    }
     // tags: comma separated, trimmed, lower case, no repeats
     std::vector<std::string> typed(1);
     for (const char* p = m_upload.tags; *p; ++p)
@@ -2207,7 +2317,7 @@ void EditorUi::DrawUploadDone(const CloudSession::View& v)
     };
 
     // the pieces and their sizes
-    const char* caption = "Uploaded to sample.cloud";
+    const char* caption = v.uploadedUpdate ? "Updated on sample.cloud" : "Uploaded to sample.cloud";
     ImGui::PushFont(m_fontTitle);
     const std::string title = Ellipsize(v.uploadedTitle.empty() ? std::string("Uploaded") : v.uploadedTitle, inner);
     const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str());
@@ -2221,7 +2331,8 @@ void EditorUi::DrawUploadDone(const CloudSession::View& v)
     meta += std::string(meta.empty() ? "" : "  \xC2\xB7  ") + (v.uploadedPreview ? "with a preview" : "no preview: it made no sound");
     meta = Ellipsize(meta, inner - pillSize.x - 10.0f * s);
     const float metaW = pillSize.x + 10.0f * s + ImGui::CalcTextSize(meta.c_str()).x;
-    const std::vector<std::string> message = wrap(v.uploadedPublic ? "Published: it is in the sample.cloud catalog and on your profile."
+    const std::vector<std::string> message = wrap(v.uploadedPublic && v.uploadedUpdate ? "Everyone who gets it from now on gets this sound."
+                                                    : v.uploadedPublic ? "Published: it is in the sample.cloud catalog and on your profile."
                                                                    : "Only you see it. Publish it on sample.cloud when it is ready.");
     const char* openLabel = "Open on sample.cloud";
     const bool hasOpen = !v.uploadedPageUrl.empty();
@@ -2339,7 +2450,7 @@ void EditorUi::DrawUploadProgress(const CloudSession::View& v, bool preparing)
         step = sg.rfind("Checking", 0) == 0 ? 2 : sg.rfind("sample.cloud is making", 0) == 0 ? 3 : 1;
     }
     const std::string stage = preparing ? std::string("Rendering the preview...") : (v.uploadStage.empty() ? std::string("Uploading...") : v.uploadStage);
-    const char* caption = "Uploading to sample.cloud";
+    const char* caption = (preparing ? m_plugin.UploadPreparingUpdate() : v.uploadIsUpdate) ? "Updating on sample.cloud" : "Uploading to sample.cloud";
     ImGui::PushFont(m_fontTitle);
     const std::string title = Ellipsize(m_upload.title[0] ? std::string(m_upload.title) : std::string("Your sound"), width - padX * 2);
     const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str());
@@ -2422,6 +2533,54 @@ void EditorUi::DrawUploadProgress(const CloudSession::View& v, bool preparing)
     ImGui::Dummy(ImVec2(0, 0));
 }
 
+void EditorUi::DrawUploadTarget(const CloudSession::View& v)
+{
+    if (m_upload.updateGiven && !UpdateCandidate(v) && !v.uploadConfigLoading) m_upload.updateGiven = false; // gone, or not for this synth
+    const MyPreset* p = UpdateCandidate(v);
+    if (!v.uploadConfigLoading && !m_upload.targetDecided)
+    {
+        // The sound is a preset of the user's, edited: updating it is what they came for. Unless the synth
+        // names another patch by now, picked in its own browser.
+        m_upload.targetDecided = true;
+        const auto d = m_plugin.CurrentUploadDefaults();
+        const bool same = p && (!d.titleFromSynth || Lower(d.title) == Lower(p->title) || Lower(d.title) == Lower(m_plugin.Preset().title));
+        if (same)
+        {
+            m_upload.updateId = p->id;
+            if (!m_upload.edited) FillFromPreset(*p);
+        }
+    }
+    if (!v.uploadConfigLoading && !m_upload.updateId.empty() && (!p || p->id != m_upload.updateId)) m_upload.updateId.clear(); // deleted, or another preset is loaded now
+    if (!p || !m_upload.targetDecided) return;
+
+    const bool update = !m_upload.updateId.empty();
+    const std::string label = "Update \"" + Ellipsize(p->title, ImGui::GetContentRegionAvail().x * 0.6f) + "\"###target_update";
+    if (ImGui::RadioButton(label.c_str(), update) && !update)
+    {
+        m_upload.updateId = p->id;
+        if (!m_upload.edited) FillFromPreset(*p);
+    }
+    ImGui::SameLine(0.0f, 20.0f * m_scale);
+    if (ImGui::RadioButton("Upload as new", !update) && update)
+    {
+        m_upload.updateId.clear();
+        m_upload.rights = false;
+        if (!m_upload.edited) FillFromSynth();
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    if (!m_upload.updateId.empty())
+    {
+        const int loaded = m_plugin.Preset().assetId == p->id ? m_plugin.Preset().revision : 0;
+        if (loaded > 0 && loaded < p->revision)
+            ImGui::TextColored(ColV(Th().accentText), "It was changed on sample.cloud since you loaded it (version %d there, %d here). Updating replaces that version.",
+                               p->revision, loaded);
+        ImGui::TextDisabled(p->IsPublic() ? "Its page, likes and packs stay. It is public: everyone who gets it from now on gets this sound."
+                                          : "Its page stays. Projects that use the old sound keep it.");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+}
+
 void EditorUi::DrawUploadForm(const CloudSession::View& v)
 {
     const UploadConfig& c = v.uploadConfig;
@@ -2483,7 +2642,9 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     };
 
     // the cards scroll; the footer with the Upload button stays in view
-    const float footerH = ImGui::GetFrameHeight() + ImGui::GetTextLineHeightWithSpacing() + st.ItemSpacing.y * 3 + 1.0f;
+    // (and under it, when there is one, why the last upload did not go through)
+    const float footerH = ImGui::GetFrameHeight() + ImGui::GetTextLineHeightWithSpacing() + st.ItemSpacing.y * 3 + 1.0f +
+                          (v.uploadError.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing() * 4.0f + ImGui::GetFrameHeight());
     ImGui::BeginChild("##uploadBody", ImVec2(0, std::max(ImGui::GetFrameHeight() * 4.0f, ImGui::GetContentRegionAvail().y - footerH)), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground);
     const float avail = ImGui::GetContentRegionAvail().x;
@@ -2506,6 +2667,9 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
             back.titleFromSynth = false;
             back.patchAuthor = m_upload.patchAuthor;
             back.rights = false;
+            back.updateId = m_upload.updateId; // the choice above the form stays with this sound
+            back.updateGiven = m_upload.updateGiven;
+            back.targetDecided = m_upload.targetDecided;
             back.error.clear();
             m_upload = std::move(back);
             m_uploadBefore.reset();
@@ -2514,6 +2678,9 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
         if (ImGui::Button("Dismiss##before")) m_uploadBefore.reset();
         ImGui::Spacing();
     }
+
+    DrawUploadTarget(v);
+    const MyPreset* update = m_upload.updateId.empty() ? nullptr : UpdateCandidate(v);
 
     beginCard("##sound", "The sound", leftW);
     label("TITLE", m_upload.titleFromSynth ? "the patch name in the synth" : nullptr);
@@ -2561,21 +2728,36 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
         if (ImGui::Button("Change")) Later([account] { platform::OpenUrl(account.c_str()); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Your credit name is set on your sample.cloud account page");
     }
-    label("LICENSE");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (!c.licenses.empty() && ImGui::BeginCombo("##license", c.licenses[size_t(m_upload.license)].title.c_str()))
+    if (update)
     {
-        for (int i = 0; i < int(c.licenses.size()); ++i)
-            if (ImGui::Selectable(c.licenses[size_t(i)].title.c_str(), i == m_upload.license)) m_upload.license = i;
-        ImGui::EndCombo();
+        // an update keeps both; they change on the site
+        std::string license = update->license;
+        for (const auto& l : c.licenses)
+            if (l.slug == update->license) license = l.title;
+        label("LICENSE");
+        ImGui::TextWrapped("%s", license.c_str());
+        label("SHARING");
+        ImGui::TextUnformatted(update->IsPublic() ? "Public" : "Private");
+        ImGui::TextDisabled("An update leaves the license and who sees it as they are.");
     }
-    if (!c.licenses.empty() && !c.licenses[size_t(m_upload.license)].summary.empty())
-        ImGui::TextDisabled("%s", c.licenses[size_t(m_upload.license)].summary.c_str());
+    else
+    {
+        label("LICENSE");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (!c.licenses.empty() && ImGui::BeginCombo("##license", c.licenses[size_t(m_upload.license)].title.c_str()))
+        {
+            for (int i = 0; i < int(c.licenses.size()); ++i)
+                if (ImGui::Selectable(c.licenses[size_t(i)].title.c_str(), i == m_upload.license)) m_upload.license = i;
+            ImGui::EndCombo();
+        }
+        if (!c.licenses.empty() && !c.licenses[size_t(m_upload.license)].summary.empty())
+            ImGui::TextDisabled("%s", c.licenses[size_t(m_upload.license)].summary.c_str());
 
-    ImGui::Spacing();
-    ImGui::Spacing();
-    ImGui::Checkbox("Make it public now", &m_upload.makePublic);
-    ImGui::TextDisabled(m_upload.makePublic ? "It goes to the catalog and your profile." : "Only you see it until you publish it.");
+        ImGui::Spacing();
+        ImGui::Spacing();
+        ImGui::Checkbox("Make it public now", &m_upload.makePublic);
+        ImGui::TextDisabled(m_upload.makePublic ? "It goes to the catalog and your profile." : "Only you see it until you publish it.");
+    }
     ImGui::Spacing();
     ImGui::Checkbox("I made this preset or may share it under this license", &m_upload.rights);
     const std::string me = c.authorName.empty() ? std::string(m_upload.author) : c.authorName;
@@ -2603,12 +2785,12 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     ImGui::Separator();
     const float buttonW = 140.0f * m_scale;
     ImGui::AlignTextToFramePadding();
-    if (missing) ImGui::TextDisabled("To upload, %s.", missing);
-    else ImGui::TextDisabled("Chameleon renders a preview of the sound and uploads both.");
+    if (missing) ImGui::TextDisabled(update ? "To update, %s." : "To upload, %s.", missing);
+    else ImGui::TextDisabled(update ? "Chameleon renders a new preview and replaces both." : "Chameleon renders a preview of the sound and uploads both.");
     ImGui::SameLine();
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - buttonW));
     ImGui::BeginDisabled(missing != nullptr);
-    if (AccentButton("Upload##submit", ImVec2(buttonW, 0))) SubmitUpload(v);
+    if (AccentButton(update ? "Update###submit" : "Upload###submit", ImVec2(buttonW, 0))) SubmitUpload(v);
     ImGui::EndDisabled();
     if (!m_upload.error.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_upload.error.c_str());
 }
