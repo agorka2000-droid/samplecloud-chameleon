@@ -1,8 +1,10 @@
 # Copies a freshly built plugin or app over the installed copy, so a local build is what hosts load.
 # Run after each build by the POST_BUILD steps in CMakeLists.txt (SCC_INSTALL_AFTER_BUILD).
 # Usage: cmake -DCONFIG=<config> -DDEST=<dir> -DFILES=<file;file...> -P InstallLocal.cmake
-# A file a running host keeps open cannot be overwritten on Windows, but it can be renamed: the old
-# copy moves aside to <name>.old (hosts skip it) and is deleted by a later install once it is free.
+# The new file is written beside the installed one first, and only then takes its name: CMake's own copy
+# deletes the old file before it writes, so in a folder without the right to create files the installed
+# plugin was gone. A file a running host keeps open can be renamed on Windows: it moves aside to
+# <name>.old (hosts skip it) and is deleted by a later install once it is free.
 # A failure only warns, so a build never fails for want of an install, and leaves the installed copy
 # as it was.
 if(NOT CONFIG STREQUAL "Release")
@@ -15,16 +17,30 @@ foreach(src IN LISTS FILES)
     endif()
     get_filename_component(name "${src}" NAME)
     set(dst "${DEST}/${name}")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -f "${dst}.old" RESULT_VARIABLE ignored ERROR_QUIET)
-    file(COPY_FILE "${src}" "${dst}" RESULT failed ONLY_IF_DIFFERENT)
-    if(failed)
-        file(RENAME "${dst}" "${dst}.old" RESULT failed)
+    if(EXISTS "${dst}")
+        file(SHA256 "${src}" new_hash)
+        file(SHA256 "${dst}" old_hash)
+        if(new_hash STREQUAL old_hash)
+            message(STATUS "Up to date ${dst}")
+            continue()
+        endif()
+    endif()
+    file(COPY_FILE "${src}" "${dst}.new" RESULT failed)
+    if(NOT failed)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -f "${dst}.old" RESULT_VARIABLE ignored ERROR_QUIET)
+        if(EXISTS "${dst}")
+            file(RENAME "${dst}" "${dst}.old" RESULT failed)
+        endif()
         if(NOT failed)
-            file(COPY_FILE "${src}" "${dst}" RESULT failed)
+            file(RENAME "${dst}.new" "${dst}" RESULT failed)
             if(failed)
-                # no new copy (no right to write there): the installed one goes back in place
                 file(RENAME "${dst}.old" "${dst}" RESULT ignored)
             endif()
+        endif()
+        if(failed)
+            file(REMOVE "${dst}.new")
+        else()
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -f "${dst}.old" RESULT_VARIABLE ignored ERROR_QUIET)
         endif()
     endif()
     if(failed)
