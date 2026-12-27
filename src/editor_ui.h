@@ -287,6 +287,7 @@ private:
     };
     std::optional<TagAsk> m_tagAsk; ///< the preset whose own tags are open
     char m_newTag[64] = "";
+    std::string m_tagsTyped; ///< what the list of existing tags was last narrowed by
     struct DeleteAsk
     {
         std::string id, title, synth; ///< the synth: many presets share a title ("Init")

@@ -2337,6 +2337,7 @@ void EditorUi::DrawOwnTags(const CloudSession::View& v)
     if (opening)
     {
         m_plugin.Cloud().ClearMarksError();
+        m_plugin.Cloud().LoadAllTags();
         ImGui::OpenPopup(kPopup);
     }
     ImGui::SetNextWindowSize(ImVec2(440.0f * m_scale, 0));
@@ -2394,25 +2395,55 @@ void EditorUi::DrawOwnTags(const CloudSession::View& v)
     if (add) ImGui::SetKeyboardFocusHere(-1); // the next one can be typed at once
     const std::string typed = CloudSession::CleanTag(m_newTag);
     ImGui::SameLine();
-    ImGui::BeginDisabled(typed.empty());
+    const bool there = HasTag(pub, typed) || HasTag(own, typed);
+    ImGui::BeginDisabled(typed.empty() || there);
     add |= ImGui::Button("Add");
     ImGui::EndDisabled();
     if (add && !typed.empty())
     {
-        if (!HasTag(pub, typed) && !HasTag(own, typed)) cloud.ChangeOwnTags(id, {typed}, {});
+        if (!there) cloud.ChangeOwnTags(id, {typed}, {});
         m_newTag[0] = 0;
     }
-    // the user's recent tags first, then common ones: the same word from many people counts
-    const auto known = CloudSession::SuggestTags(v.recentTags, v.tagCounts, pub, own, typed, 8);
-    // two lines of them, always: the dialog keeps its size while one types
-    ImGui::BeginChild("##known", ImVec2(0, chipH * 2.0f + ImGui::GetStyle().ItemSpacing.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    // Every tag in use, so that nobody makes up another word for one of them: the user's recent
+    // ones first, then the most common ones.
+    std::map<std::string, int64_t> counts = v.allTags.empty() ? v.tagCounts : v.allTags;
+    for (const auto& [asset, tags] : v.ownTags)
+        for (const auto& t : tags) counts.emplace(t, 0);
+    const auto known = CloudSession::SuggestTags(v.recentTags, counts, pub, own, typed, 1000);
+    ImGui::Spacing();
+    ImGui::PushFont(m_fontLabel);
+    if (typed.empty())
+        ImGui::TextDisabled("EXISTING TAGS");
+    else if (there)
+        ImGui::TextDisabled("THIS PRESET HAS \"%s\" ALREADY", typed.c_str());
+    else if (counts.count(typed))
+        ImGui::TextDisabled("EXISTING TAGS WITH \"%s\"", typed.c_str());
+    else
+        ImGui::TextDisabled(known.empty() ? "\"%s\" IS NOT AMONG THE COMMON TAGS" : "\"%s\" IS NOT AMONG THE COMMON TAGS. LIKE IT:", typed.c_str());
+    ImGui::PopFont();
+    // always as high: the dialog keeps its size while one types
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ImGui::GetStyle().ItemSpacing.x, ImGui::GetStyle().ItemSpacing.y));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().bg));
+    ImGui::BeginChild("##known", ImVec2(0, chipH * 6.0f + ImGui::GetStyle().ItemSpacing.y * 7.0f), ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (m_tagsTyped != typed)
+    {
+        m_tagsTyped = typed;
+        ImGui::SetScrollY(0.0f);
+    }
     first = true;
     for (const auto& t : known)
-        if (chip("##known-" + t, t, false, false, "Add this tag"))
+    {
+        const auto n = counts.find(t);
+        const int64_t presets = n != counts.end() ? n->second : 0;
+        const std::string tip = presets > 0 ? "On " + std::to_string(presets) + (presets == 1 ? " preset" : " presets") + ". Click to add it here too." : "One of your own tags. Click to add it here too.";
+        if (chip("##known-" + t, t, false, false, tip.c_str()))
         {
             cloud.ChangeOwnTags(id, {t}, {});
             m_newTag[0] = 0;
         }
+    }
     ImGui::EndChild();
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, ColV(v.marksError.empty() ? Th().textDim : Th().error));

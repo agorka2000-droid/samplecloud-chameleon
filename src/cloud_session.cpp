@@ -1242,6 +1242,25 @@ void CloudSession::DeletePreset(const std::string& assetId)
     });
 }
 
+void CloudSession::LoadAllTags()
+{
+    bool known = false;
+    Update([&](View& v) { known = !v.allTags.empty(); });
+    if (known) return;
+    m_tagJobs.Post([this] {
+        auto r = m_client->Call("GET", "/v1/assets", {{"kind", "preset"}, {"include", "facets"}, {"limit", "1"}}, nullptr, sc::Client::Auth::None);
+        if (!r) return; // the tags of the presets found will do
+        const auto facets = r->find("facets");
+        if (facets == r->end() || !facets->is_object()) return;
+        const auto tags = facets->find("tag");
+        if (tags == facets->end() || !tags->is_object()) return;
+        std::map<std::string, int64_t> all;
+        for (const auto& [tag, n] : tags->items())
+            if (n.is_number_integer()) all[tag] = n.get<int64_t>();
+        Update([&](View& v) { v.allTags = std::move(all); });
+    });
+}
+
 void CloudSession::ClearMarksError()
 {
     Update([](View& v) { v.marksError.clear(); });

@@ -328,6 +328,7 @@ public:
         std::map<std::string, int> votes;  ///< asset id -> 1 like, -1 dislike
         /// The user's own tags on presets, by asset id: only they see them (docs of sample.cloud: own tags).
         std::map<std::string, std::vector<std::string>> ownTags;
+        std::map<std::string, int64_t> allTags; ///< presets per tag in the whole catalog, whatever is filtered (LoadAllTags)
         std::vector<std::string> recentTags; ///< tags the user gave presets, the last one first
         bool ownTagsKnown = false;         ///< loaded; stays false with a server that has none
         std::string marksError;            ///< the last mark that did not go through, or the load that failed
@@ -426,6 +427,8 @@ public:
     /// and polyphonic replace each other.
     void ChangeOwnTags(const std::string& assetId, const std::vector<std::string>& add, const std::vector<std::string>& remove);
     void ClearMarksError();
+    /// Fills View::allTags, once: the tags to offer, so that nobody makes up another word for one of them.
+    void LoadAllTags();
 
     /// Main thread: a downloaded preset to apply.
     std::optional<PresetFile> TakeLoad();
@@ -492,7 +495,7 @@ private:
     std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs, m_deleteJobs;
+    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs, m_deleteJobs, m_tagJobs;
 };
 
 } // namespace scc
