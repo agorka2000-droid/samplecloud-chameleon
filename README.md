@@ -56,7 +56,8 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   filters it turns the filter around. A tag left out is struck through in both places, and a click
   brings its presets back.
 - **Your own tags.** "+ Tag" in the strip under the list, or "Your tags..." in a preset's menu, opens the
-  tags the user gives a preset for themselves: any words, and a Polyphonic / Monophonic switch. Only
+  tags the user gives a preset for themselves: any words; the last ones used are offered first,
+  then polyphonic and monophonic (one replaces the other) and common tags. Only
   they see them (outlined on the chips), and the tag list and filters know them like the public ones
   (`GET /v1/me/tags`, `PATCH /v1/me/tags/asset/{id}`, `my_tags=true` in a search). When many people give a preset
   the same tag, sample.cloud may make it public; then it cannot be taken off here. Without that

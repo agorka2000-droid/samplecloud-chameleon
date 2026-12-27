@@ -41,4 +41,25 @@ std::vector<std::string> CloudSession::WithTagChanges(std::vector<std::string> o
     return own;
 }
 
+std::vector<std::string> CloudSession::SuggestTags(const std::vector<std::string>& recent, const std::map<std::string, int64_t>& counts, const std::vector<std::string>& pub,
+                                                   const std::vector<std::string>& own, const std::string& typed, size_t most)
+{
+    std::vector<std::string> out;
+    const auto has = [](const std::vector<std::string>& l, const std::string& t) { return std::find(l.begin(), l.end(), t) != l.end(); };
+    const auto offer = [&](const std::string& t) {
+        if (out.size() >= most || has(out, t) || has(own, t) || has(pub, t) || t.find(typed) == std::string::npos) return;
+        if (const auto other = OppositeVoice(t); !other.empty() && has(pub, other)) return; // everyone sees the other one
+        out.push_back(t);
+    };
+    for (const auto& t : recent)
+        if (out.size() + 3 < most) offer(t); // leaves room for the two voices and a common tag
+    offer("polyphonic");
+    offer("monophonic");
+    std::vector<std::pair<int64_t, std::string>> known;
+    for (const auto& [t, n] : counts) known.push_back({-n, t});
+    std::sort(known.begin(), known.end());
+    for (const auto& [n, t] : known) offer(t);
+    return out;
+}
+
 } // namespace scc

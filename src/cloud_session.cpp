@@ -173,6 +173,7 @@ void ForgetMarks(CloudSession::View& v)
     v.votes.clear();
     if (!v.ownTags.empty()) ++v.catalogVersion; // the search knew them
     v.ownTags.clear();
+    v.recentTags.clear();
     v.ownTagsKnown = false;
     v.marksError.clear();
 }
@@ -1130,6 +1131,8 @@ void CloudSession::ChangeOwnTags(const std::string& assetId, const std::vector<s
             drop(c.addTags, t);
             drop(c.removeTags, t);
             c.addTags.push_back(t);
+            drop(v.recentTags, t);
+            v.recentTags.insert(v.recentTags.begin(), t);
         }
         SetOwnTags(v, assetId, WithTagChanges(std::move(own), add, remove));
         v.marksError.clear();
@@ -1353,6 +1356,7 @@ bool CloudSession::LoadMarks()
             if (auto id = targetId(x); !id.empty()) votes[id] = vote->get<int>() > 0 ? 1 : -1;
         });
     std::map<std::string, std::vector<std::string>> ownTags;
+    std::vector<std::string> recentTags;
     bool ownTagsKnown = false;
     if (!err)
     {
@@ -1360,6 +1364,7 @@ bool CloudSession::LoadMarks()
         if (r)
         {
             ownTagsKnown = true;
+            recentTags = JsonStrings(*r, "recent");
             if (const auto d = r->find("data"); d != r->end() && d->is_array())
                 for (const auto& x : *d)
                     if (x.is_object())
@@ -1382,6 +1387,7 @@ bool CloudSession::LoadMarks()
         if (v.ownTags.empty() && !ownTags.empty()) ++v.catalogVersion;
         v.ownTags = std::move(ownTags);
         v.ownTagsKnown = ownTagsKnown;
+        if (!recentTags.empty()) v.recentTags = std::move(recentTags); // a server without them: those of this window
         // clicks not sent yet stay as clicked
         for (const auto& [id, c] : m_markChanges)
         {

@@ -2193,27 +2193,6 @@ void EditorUi::DrawOwnTags(const CloudSession::View& v)
     }
     ImGui::Spacing();
 
-    // the voice: one or the other, a click on the chosen one takes it off
-    const float half = (maxW - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-    for (const char* voice : {"polyphonic", "monophonic"})
-    {
-        const bool isPublic = HasTag(pub, voice), mine = HasTag(own, voice);
-        const bool lit = isPublic || mine;
-        if (lit) ImGui::PushStyleColor(ImGuiCol_Button, ColV(Th().accentFill));
-        ImGui::BeginDisabled(isPublic);
-        if (ImGui::Button(voice[0] == 'p' ? "Polyphonic" : "Monophonic", ImVec2(half, 0)))
-        {
-            if (mine)
-                cloud.ChangeOwnTags(id, {}, {voice});
-            else
-                cloud.ChangeOwnTags(id, {voice}, {});
-        }
-        ImGui::EndDisabled();
-        if (lit) ImGui::PopStyleColor();
-        if (voice[0] == 'p') ImGui::SameLine();
-    }
-    ImGui::Spacing();
-
     const float addW = ImGui::CalcTextSize("Add").x + ImGui::GetStyle().FramePadding.x * 2.0f;
     if (opening) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(maxW - addW - ImGui::GetStyle().ItemSpacing.x);
@@ -2229,18 +2208,15 @@ void EditorUi::DrawOwnTags(const CloudSession::View& v)
         if (!HasTag(pub, typed) && !HasTag(own, typed)) cloud.ChangeOwnTags(id, {typed}, {});
         m_newTag[0] = 0;
     }
-    // tags that exist already, the most used first: the same word from many people counts
-    std::vector<std::pair<int64_t, std::string>> known;
-    for (const auto& [t, n] : v.tagCounts)
-        if (!HasTag(pub, t) && !HasTag(own, t) && CloudSession::OppositeVoice(t).empty() && (typed.empty() || Lower(t).find(typed) != std::string::npos)) known.push_back({n, t});
-    std::sort(known.begin(), known.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+    // the user's recent tags first, then common ones: the same word from many people counts
+    const auto known = CloudSession::SuggestTags(v.recentTags, v.tagCounts, pub, own, typed, 8);
     // two lines of them, always: the dialog keeps its size while one types
     ImGui::BeginChild("##known", ImVec2(0, chipH * 2.0f + ImGui::GetStyle().ItemSpacing.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     first = true;
-    for (size_t i = 0; i < known.size() && i < 8; ++i)
-        if (chip("##known-" + known[i].second, known[i].second, false, false, "Add this tag"))
+    for (const auto& t : known)
+        if (chip("##known-" + t, t, false, false, "Add this tag"))
         {
-            cloud.ChangeOwnTags(id, {known[i].second}, {});
+            cloud.ChangeOwnTags(id, {t}, {});
             m_newTag[0] = 0;
         }
     ImGui::EndChild();

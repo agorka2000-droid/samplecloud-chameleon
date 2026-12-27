@@ -206,6 +206,10 @@ public:
     static std::string CleanTag(const std::string& tag);
     /// monophonic for polyphonic and the other way round, else "".
     static std::string OppositeVoice(const std::string& tag);
+    /// Tags to offer for a preset: the user's recent ones, polyphonic and monophonic, then the most used.
+    /// typed (clean) keeps those that contain it.
+    static std::vector<std::string> SuggestTags(const std::vector<std::string>& recent, const std::map<std::string, int64_t>& counts, const std::vector<std::string>& pub,
+                                                const std::vector<std::string>& own, const std::string& typed, size_t most);
     /// The user's own tags of a preset after a change: what is added takes the place of its opposite.
     static std::vector<std::string> WithTagChanges(std::vector<std::string> own, const std::vector<std::string>& add, const std::vector<std::string>& remove);
 
@@ -296,6 +300,7 @@ public:
         std::map<std::string, int> votes;  ///< asset id -> 1 like, -1 dislike
         /// The user's own tags on presets, by asset id: only they see them (docs of sample.cloud: own tags).
         std::map<std::string, std::vector<std::string>> ownTags;
+        std::vector<std::string> recentTags; ///< tags the user gave presets, the last one first
         bool ownTagsKnown = false;         ///< loaded; stays false with a server that has none
         std::string marksError;            ///< the last mark that did not go through, or the load that failed
 

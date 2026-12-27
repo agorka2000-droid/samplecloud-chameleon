@@ -48,6 +48,11 @@ void TestOwnTags()
     CHECK(CloudSession::WithTagChanges({"polyphonic", "warm"}, {"monophonic"}, {}) == Tags({"warm", "monophonic"}));
     CHECK(CloudSession::WithTagChanges({"warm"}, {"warm", "dark"}, {"warm"}) == Tags({"warm", "dark"}));
     CHECK(CloudSession::WithTagChanges({"warm"}, {}, {"warm", "gone"}).empty());
+    const std::map<std::string, int64_t> counts{{"pad", 9}, {"bass", 20}, {"polyphonic", 50}, {"night bus", 1}};
+    CHECK(CloudSession::SuggestTags({"night drive", "warm"}, counts, {"pad"}, {"warm"}, "", 8) == Tags({"night drive", "polyphonic", "monophonic", "bass", "night bus"}));
+    CHECK(CloudSession::SuggestTags({"night drive"}, counts, {}, {}, "night", 8) == Tags({"night drive", "night bus"}));
+    CHECK(CloudSession::SuggestTags({}, counts, {"polyphonic"}, {}, "phonic", 8).empty());
+    CHECK(CloudSession::SuggestTags({"a", "b", "c", "d", "e", "f"}, counts, {}, {}, "", 8) == Tags({"a", "b", "c", "d", "e", "polyphonic", "monophonic", "bass"}));
 }
 
 void TestSort()
