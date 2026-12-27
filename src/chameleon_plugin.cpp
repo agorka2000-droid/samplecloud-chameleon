@@ -8,6 +8,7 @@
 #include "patch_info.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
+#include "synth_installer.h"
 #include "preview_job.h"
 #include "product_match.h"
 #include "settings.h"
@@ -224,7 +225,11 @@ ChameleonPlugin::~ChameleonPlugin()
     m_previewJob.reset(); // its synth instance and render thread
     UnloadHosted();
     m_cloud.reset();
-    if (--g_instances == 0) PluginRegistry::Instance().Shutdown();
+    if (--g_instances == 0)
+    {
+        SynthInstaller::Instance().Shutdown(); // it waits for scans
+        PluginRegistry::Instance().Shutdown();
+    }
 }
 
 bool ChameleonPlugin::Init()

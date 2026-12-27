@@ -8,6 +8,7 @@
 // credential store of SampleCloud Player, so signing in to one signs in to both.
 
 #include "phrase_book.h"
+#include "synth_build.h"
 
 #include <samplecloud/samplecloud.h>
 
@@ -53,10 +54,11 @@ private:
 /// A synth the catalog has presets for (GET /v1/plugin-products).
 struct PluginProduct
 {
-    std::string id, slug, name, vendor, website;
+    std::string id, slug, name, vendor, website, tagline;
     std::vector<std::string> presetFormats;
     std::vector<std::string> clapIds, vst3ClassIds, vst2Ids;
     int64_t presetCount = -1;
+    std::optional<SynthBuild> install; ///< the build for this system Chameleon can install by itself
 };
 
 /// Parses GET /v1/plugin-products (data[]) and the singular-key form older servers stored.

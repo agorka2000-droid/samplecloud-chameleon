@@ -6,6 +6,7 @@
 #include "crash_dumps.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
+#include "synth_installer.h"
 #include "scan_process.h"
 
 #include <clapwrapper/vst3.h>
@@ -51,6 +52,7 @@ bool scc_entry_init(const char* /*pluginPath*/)
 
 void scc_entry_deinit()
 {
+    scc::SynthInstaller::Instance().Shutdown();
     scc::PluginRegistry::Instance().Shutdown();
     scc::RemoveCrashDumps();
 }

@@ -141,6 +141,7 @@ set(SCC_SOURCES
     src/cloud_session.cpp
     src/upload_plan.cpp
     src/preset_sort.cpp src/own_tags.cpp
+    src/synth_build.cpp src/synth_build.h src/synth_installer.cpp src/synth_installer.h
     src/wrapped_text.cpp
     src/wrapped_text.h
     src/phrase_book.cpp
@@ -342,6 +343,13 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(upload-test)
     set_target_properties(upload-test PROPERTIES FOLDER tools)
     add_test(NAME upload COMMAND upload-test)
+
+    add_executable(synth-build-test tools/synth_build_test.cpp src/synth_build.cpp)
+    target_include_directories(synth-build-test PRIVATE src)
+    target_link_libraries(synth-build-test PRIVATE nlohmann_json::nlohmann_json)
+    scc_set_warnings(synth-build-test)
+    set_target_properties(synth-build-test PROPERTIES FOLDER tools)
+    add_test(NAME synth_build COMMAND synth-build-test)
 
     add_executable(audition-test tools/audition_test.cpp src/audition.cpp src/host/preview_render.cpp)
     target_include_directories(audition-test PRIVATE src)

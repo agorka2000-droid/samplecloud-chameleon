@@ -52,6 +52,7 @@ private:
         Browser,
         Settings,
         Upload, ///< the hosted synth's current sound to the user's sample.cloud profile
+        GetSynths, ///< synths with presets on sample.cloud, to install or to get from their sites
     };
     /// The sections of the Settings page, in its sidebar.
     enum class SettingsSection
@@ -134,6 +135,12 @@ private:
     void ApplyUploadFill(const UploadFormFill& fill);
     void SubmitUpload(const CloudSession::View& v);
     void DrawNothingInstalled(const CloudSession::View& v);
+    void OpenGetSynths();
+    void DrawGetSynths(const CloudSession::View& v);
+    void DrawGetSynth(const PluginProduct& p, bool installed); ///< one card of that page
+    /// While an author's installer is open: scans now and then, until its synth is found.
+    void WatchInstallers();
+    std::chrono::steady_clock::time_point m_installerScan{};
 
     void UpdateInstalled(const CloudSession::View& v);
     void UpdateSearch(const CloudSession::View& v);

@@ -221,6 +221,13 @@ std::string Trimmed(std::string s)
 }
 } // namespace
 
+/// A development server on this computer may list files of its own.
+static bool LocalServer()
+{
+    const char* api = std::getenv("SAMPLECLOUD_API");
+    return api && std::string(api).rfind("http://127.0.0.1:", 0) == 0;
+}
+
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j)
 {
     std::vector<PluginProduct> out;
@@ -236,6 +243,8 @@ std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j)
         p.name = JsonString(x, "name");
         p.vendor = JsonString(x, "vendor");
         p.website = JsonString(x, "website");
+        p.tagline = JsonString(x, "tagline");
+        if (const auto i = x.find("installs"); i != x.end()) p.install = ParseSynthBuild(*i, ThisOs(), LocalServer());
         p.presetFormats = JsonStrings(x, "preset_formats");
         if (const auto ids = x.find("plugin_ids"); ids != x.end() && ids->is_object())
         {

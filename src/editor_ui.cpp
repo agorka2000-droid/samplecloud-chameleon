@@ -10,6 +10,7 @@
 #include "patch_info.h"
 #include "plugin_info.h"
 #include "plugin_registry.h"
+#include "synth_installer.h"
 #include "settings.h"
 #include "theme.h"
 
@@ -347,6 +348,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
         if (section == "account") m_settingsSection = SettingsSection::Account;
     }
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "upload") == 0 && m_plugin.Hosted()) OpenUpload();
+    if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "get") == 0) m_page = Page::GetSynths;
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_productWanted = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
@@ -541,9 +543,12 @@ void EditorUi::Frame()
             DrawSettings(v);
         else if (m_page == Page::Upload)
             DrawUpload(v);
+        else if (m_page == Page::GetSynths)
+            DrawGetSynths(v);
         else
             DrawBrowser(v);
     }
+    WatchInstallers();
     DrawTerms(v);
     DrawDeletePreset(v);
     DrawOwnTags(v);
@@ -1265,9 +1270,10 @@ void EditorUi::DrawPluginMenu()
             }
         }
     }
+    ImGui::Separator();
+    if (ImGui::Selectable("Get more synths...")) OpenGetSynths();
     if (m_plugin.Hosted())
     {
-        ImGui::Separator();
         if (ImGui::Selectable("Unload the synth")) Later([this] { m_plugin.UnloadHosted(); });
     }
     ImGui::EndPopup();
@@ -1286,7 +1292,7 @@ void EditorUi::DrawBrowser(const CloudSession::View& v)
 
     if (m_installed.empty())
     {
-        ImGui::BeginChild("##nothing", ImVec2(0, bodyH), ImGuiChildFlags_None);
+        ImGui::BeginChild("##nothing", ImVec2(0, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
         DrawNothingInstalled(v);
         ImGui::EndChild();
     }
@@ -1305,6 +1311,177 @@ void EditorUi::DrawBrowser(const CloudSession::View& v)
     DrawStatus(v);
 }
 
+void EditorUi::OpenGetSynths()
+{
+    m_page = Page::GetSynths;
+    Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
+}
+
+void EditorUi::WatchInstallers()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m_installerScan < std::chrono::seconds(10)) return;
+    m_installerScan = now;
+    for (const auto& [slug, state] : SynthInstaller::Instance().Read())
+        if (state.stage == SynthInstaller::Stage::Opened &&
+            std::none_of(m_installed.begin(), m_installed.end(), [&, id = slug](const InstalledProduct& p) { return p.product.slug == id; }))
+        {
+            PluginRegistry::Instance().Scan(true);
+            return;
+        }
+}
+
+void EditorUi::DrawGetSynths(const CloudSession::View& v)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::SetCursorPos(ImVec2(st.WindowPadding.x, ImGui::GetCursorPosY() + st.WindowPadding.y));
+    ImGui::BeginChild("##get-synths", ImVec2(ImGui::GetContentRegionAvail().x - st.WindowPadding.x, ImGui::GetContentRegionAvail().y - st.WindowPadding.y),
+                      ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
+    ImGui::PushFont(m_fontTitle);
+    ImGui::TextUnformatted("Get synths");
+    ImGui::PopFont();
+    ImGui::TextWrapped("Synths with presets on sample.cloud. The free ones below come straight from their authors' own release pages, and Chameleon checks each "
+                       "download before it installs it.");
+    if (!v.productsError.empty())
+    {
+        ImGui::TextColored(ColV(Th().error), "%s", v.productsError.c_str());
+        if (v.productsRetryable)
+        {
+            ImGui::SameLine();
+            if (RetryButton("products", m_productsRetry)) m_plugin.Cloud().LoadProducts();
+        }
+    }
+    else if (v.productsLoading && v.products.empty())
+        ImGui::TextDisabled("Loading the list...");
+
+    // the ones Chameleon installs, then the ones to get from their sites; the most presets first
+    std::vector<const PluginProduct*> order;
+    for (const auto& p : v.products) order.push_back(&p);
+    std::stable_sort(order.begin(), order.end(), [](const PluginProduct* a, const PluginProduct* b) { return a->presetCount > b->presetCount; });
+    for (const bool direct : {true, false})
+    {
+        bool heading = false;
+        for (const PluginProduct* p : order)
+        {
+            const bool installed = std::any_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& i) { return i.product.slug == p->slug; });
+            if (p->install.has_value() != direct || (!direct && (installed || p->website.empty()))) continue;
+            if (!heading)
+            {
+                ImGui::Spacing();
+                ImGui::Spacing();
+                ImGui::PushFont(m_fontLabel);
+                ImGui::TextDisabled(direct ? "FREE, INSTALLED FROM HERE" : "FROM THEIR OWN SITES");
+                ImGui::PopFont();
+                heading = true;
+            }
+            DrawGetSynth(*p, installed);
+        }
+    }
+    ImGui::EndChild();
+}
+
+void EditorUi::DrawGetSynth(const PluginProduct& p, bool installed)
+{
+    using Stage = SynthInstaller::Stage;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const auto states = SynthInstaller::Instance().Read();
+    const auto it = states.find(p.slug);
+    const SynthInstaller::State* state = it != states.end() ? &it->second : nullptr;
+    const bool busy = state && state->Busy();
+
+    ImGui::PushID(p.slug.c_str());
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel));
+    ImGui::BeginChild("##card", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+    ImGui::PopStyleColor();
+    // the buttons' column on the right, the same width on every card
+    const float buttonW = 118.0f * m_scale;
+    const float textW = ImGui::GetContentRegionAvail().x - buttonW - st.ItemSpacing.x * 2;
+    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - buttonW, top = ImGui::GetCursorPosY();
+
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + textW);
+    ImGui::TextUnformatted(p.name.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("by %s", p.vendor.c_str());
+    if (installed)
+    {
+        ImGui::SameLine();
+        ImGui::TextColored(ColV(Th().ok), "Installed");
+    }
+    if (!p.tagline.empty()) ImGui::TextWrapped("%s", p.tagline.c_str());
+    // The last line says what goes on, so that the card keeps its height and the buttons their place.
+    ImGui::PushFont(m_fontSmall);
+    if (busy)
+    {
+        if (state->stage == Stage::Downloading)
+            ImGui::Text("Downloading: %.1f of %.1f MB", double(state->done) / 1e6, double(state->total) / 1e6);
+        else
+            ImGui::TextUnformatted(state->stage == Stage::Installing ? "Installing..." : "Waiting for the one before it");
+    }
+    else if (state && state->stage == Stage::Failed && !installed)
+        ImGui::TextColored(ColV(Th().error), "%s", state->error.c_str());
+    else if (state && state->stage == Stage::Opened && !installed)
+        ImGui::TextColored(ColV(Th().warn), "Its installer is open. Finish there: Chameleon finds the synth by itself.");
+    else
+    {
+        std::string about = p.presetCount >= 0 ? std::to_string(p.presetCount) + (p.presetCount == 1 ? " preset" : " presets") : std::string();
+        if (p.install)
+        {
+            char size[32];
+            std::snprintf(size, sizeof size, "%.0f MB", double(p.install->Size()) / 1e6);
+            for (const std::string& part : {"version " + p.install->version, p.install->license, std::string(size)})
+                if (!part.empty()) about += (about.empty() ? "" : "  |  ") + part;
+        }
+        ImGui::TextDisabled("%s", about.c_str());
+    }
+    ImGui::PopFont();
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+
+    ImGui::SetCursorPos(ImVec2(right, top));
+    ImGui::BeginGroup();
+    const ImVec2 size(buttonW, 0);
+    if (busy)
+    {
+        ImGui::BeginDisabled(state->stage == Stage::Installing);
+        if (ImGui::Button("Cancel", size)) SynthInstaller::Instance().Cancel(p.slug);
+        ImGui::EndDisabled();
+    }
+    else if (installed)
+    {
+        if (ImGui::Button("Show presets", size))
+        {
+            m_productFilter = p.slug;
+            m_hostedOnly = false;
+            m_page = Page::Browser;
+        }
+    }
+    else if (p.install)
+    {
+        if (AccentButton(state && state->stage == Stage::Failed ? "Try again" : "Install", size)) SynthInstaller::Instance().Start(p.slug, *p.install);
+        if (TipHovered())
+            ImGui::SetTooltip(p.install->installer ? "Downloads the author's installer and opens it" : "Puts its CLAP and VST3 into your own plug-in folders");
+    }
+    if (!p.website.empty())
+    {
+        if (ImGui::Button("Website", size)) Later([url = p.website] { platform::OpenUrl(url.c_str()); });
+        if (TipHovered()) ImGui::SetTooltip("%s", p.website.c_str());
+    }
+    ImGui::EndGroup();
+    if (busy && state->stage != Stage::Waiting)
+    {
+        // along the card's lower edge
+        const float part = state->stage == Stage::Installing ? 1.0f : state->total > 0 ? float(double(state->done) / double(state->total)) : 0.0f;
+        const ImVec2 at = ImGui::GetWindowPos(), box = ImGui::GetWindowSize();
+        const float h = 3.0f * m_scale;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(at.x, at.y + box.y - h), ImVec2(at.x + box.x, at.y + box.y), Col(Th().border));
+        dl->AddRectFilled(ImVec2(at.x, at.y + box.y - h), ImVec2(at.x + box.x * std::min(part, 1.0f), at.y + box.y), Col(Th().accent));
+    }
+    ImGui::EndChild();
+    ImGui::PopID();
+}
+
 void EditorUi::DrawNothingInstalled(const CloudSession::View& v)
 {
     const auto snap = PluginRegistry::Instance().Read();
@@ -1314,19 +1491,9 @@ void EditorUi::DrawNothingInstalled(const CloudSession::View& v)
     ImGui::Spacing();
     if (snap.scanning)
         ImGui::TextDisabled("Scanning %d of %d: %s", snap.done + 1, std::max(snap.total, 1), fs::u8path(snap.current).filename().u8string().c_str());
-    ImGui::TextWrapped("Chameleon shows the presets of the synths installed on this computer. sample.cloud has presets for:");
+    ImGui::TextWrapped("Chameleon shows the presets of the synths installed on this computer. Several of them are free, and Chameleon can install them for you.");
     ImGui::Spacing();
-    for (const auto& p : v.products)
-    {
-        ImGui::Bullet();
-        ImGui::SameLine();
-        ImGui::TextUnformatted(p.name.c_str());
-        if (!p.website.empty())
-        {
-            ImGui::SameLine();
-            if (ImGui::SmallButton(("Get it##" + p.slug).c_str())) Later([url = p.website] { platform::OpenUrl(url.c_str()); });
-        }
-    }
+    if (AccentButton("Get synths")) OpenGetSynths();
     if (v.productsLoading && v.products.empty()) ImGui::TextDisabled("Loading the list...");
     if (!v.productsError.empty())
     {
@@ -1569,6 +1736,8 @@ void EditorUi::DrawSynths(const CloudSession::View& v, int64_t all, const host::
         if (m_rowHovered) ImGui::SetTooltip("Loaded now. sample.cloud has no presets for it yet.");
     }
     ImGui::EndChild();
+    if (ImGui::Button("Get more synths", ImVec2(-FLT_MIN, 0))) OpenGetSynths();
+    if (TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Free synths with presets on sample.cloud, installed from here");
 
     // the synth picked in the list, when another one (or none) is loaded
     for (const auto& p : m_installed)

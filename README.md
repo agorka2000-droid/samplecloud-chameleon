@@ -37,6 +37,14 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   name. With a server that predates the endpoint, Chameleon uses a built-in list (Surge XT, Odin 2).
   It also searches one synth at a time there, because such a server does not take a list in
   `plugin=`.
+- **Get synths.** A page of the synths the catalog has presets for (from the list of synths, the synth
+  menu, or the browser when none is installed). For free ones sample.cloud lists the author's own release files
+  with their SHA-256 (`installs` in `GET /v1/plugin-products`); Chameleon downloads them from GitHub,
+  refuses a file that differs, and puts the CLAP and VST3 into the user's own plug-in folders
+  (`%LOCALAPPDATA%\Programs\Common`, `~/Library/Audio/Plug-Ins`), so no administrator is needed. A plug-in that is
+  there already is never replaced. Where the author has only a disk image (some on macOS),
+  Chameleon checks it and opens it, and finds the synth once the user has finished. The other synths have
+  a link to their sites. `synth_build.cpp` reads the list and places the files, `synth_installer.cpp` does the rest.
 - **Sorting.** A click on a column's header sorts the list by it, a second click turns the order around
   and a third takes the sort off. The server sorts (`sort=plugin`, `preset_category`, `preset_author` or
   `title`, with `order=desc`), because the list comes in pages. Within a category or an author the
