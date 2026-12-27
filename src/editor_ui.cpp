@@ -1911,18 +1911,34 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         ImGui::SetCursorPosY(ImGui::GetWindowSize().y - st.WindowPadding.y - chipH);
         textBottom = ImGui::GetCursorScreenPos().y - st.ItemSpacing.y * 0.5f;
         float x = ImGui::GetCursorPosX();
+        // when not all fit, "+N" for the rest needs its place too
+        float all = x - gap;
+        for (const auto& t : shownTags) all += gap + ChipWidth(t, HasTag(m_tags, t));
+        const float moreW = ImGui::CalcTextSize(("+" + std::to_string(shownTags.size())).c_str()).x;
+        const float tagsRight = all <= right ? right : right - moreW - gap;
         for (size_t i = 0; i < shownTags.size(); ++i)
         {
             const std::string& t = shownTags[i];
             const bool own = !HasTag(shown->tags, t);
             const bool on = HasTag(m_tags, t);
             const float w = ChipWidth(t, on);
-            if (x + w > right)
+            if (x + w > tagsRight)
             {
                 ImGui::SetCursorPosX(x);
                 const std::string more = "+" + std::to_string(shownTags.size() - i);
+                const float y = ImGui::GetCursorPosY();
+                ImGui::SetCursorPosY(y + st.FramePadding.y * 0.5f); // on the line of the chips' text
+                ImGui::PushTextWrapPos(-1.0f);                      // the marks' wrapping is for the text above
                 ImGui::TextDisabled("%s", more.c_str());
+                ImGui::PopTextWrapPos();
+                if (TipHovered(ImGuiHoveredFlags_ForTooltip))
+                {
+                    std::string rest;
+                    for (size_t k = i; k < shownTags.size(); ++k) rest += (rest.empty() ? "" : ", ") + shownTags[k];
+                    ImGui::SetTooltip("%s", rest.c_str());
+                }
                 ImGui::SameLine(0, 0);
+                ImGui::SetCursorPosY(y);
                 x = ImGui::GetCursorPosX() + gap;
                 break;
             }
