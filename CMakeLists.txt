@@ -166,6 +166,7 @@ set(SCC_SOURCES
     src/plugin_registry.cpp
     src/plugin_registry.h
     src/preview_job.cpp
+    src/audition.cpp
     src/preview_job.h
     src/product_match.cpp
     src/product_match.h
@@ -341,6 +342,12 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(upload-test)
     set_target_properties(upload-test PROPERTIES FOLDER tools)
     add_test(NAME upload COMMAND upload-test)
+
+    add_executable(audition-test tools/audition_test.cpp src/audition.cpp src/host/preview_render.cpp)
+    target_include_directories(audition-test PRIVATE src)
+    scc_set_warnings(audition-test)
+    set_target_properties(audition-test PROPERTIES FOLDER tools)
+    add_test(NAME audition COMMAND audition-test)
 
     add_executable(wrapped-text-test tools/wrapped_text_test.cpp src/wrapped_text.cpp)
     target_include_directories(wrapped-text-test PRIVATE src)

@@ -22,15 +22,16 @@ const double kQuietRms = std::pow(10.0, -70.0 / 20.0);
 const double kQuietBelow = std::pow(10.0, -55.0 / 20.0);
 constexpr int kChord[] = {0, 7, 12, 15}; // open C minor: C G C Eb
 
-struct NoteEvent
+double Rms(const std::vector<float>& l, const std::vector<float>& r, size_t from, size_t to)
 {
-    double t;
-    int note;
-    bool on;
-    int velocity;
-};
+    if (to <= from) return 0;
+    double s = 0;
+    for (size_t i = from; i < to; ++i) s += double(l[i]) * l[i] + double(r[i]) * r[i];
+    return std::sqrt(s / (2.0 * double(to - from)));
+}
 
-/// Note-ons and note-offs in time order, and when the last note ends.
+} // namespace
+
 std::vector<NoteEvent> NoteEvents(const std::vector<Note>& notes, double& lastOff)
 {
     std::vector<NoteEvent> ev;
@@ -41,23 +42,12 @@ std::vector<NoteEvent> NoteEvents(const std::vector<Note>& notes, double& lastOf
         ev.push_back({start, key, true, std::clamp(n.velocity, 1, 127)});
         ev.push_back({start + std::max(0.0, n.length), key, false, 0});
     }
-    // note-offs before note-ons at the same moment: a repeated note retriggers cleanly
     std::stable_sort(ev.begin(), ev.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.t != b.t ? a.t < b.t : (!a.on && b.on); });
     lastOff = 0;
     for (const auto& e : ev)
         if (!e.on) lastOff = std::max(lastOff, e.t);
     return ev;
 }
-
-double Rms(const std::vector<float>& l, const std::vector<float>& r, size_t from, size_t to)
-{
-    if (to <= from) return 0;
-    double s = 0;
-    for (size_t i = from; i < to; ++i) s += double(l[i]) * l[i] + double(r[i]) * r[i];
-    return std::sqrt(s / (2.0 * double(to - from)));
-}
-
-} // namespace
 
 std::vector<Note> PhraseNotes(const std::string& phrase, int root)
 {
@@ -104,7 +94,7 @@ PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int r
 }
 
 PhraseResult RenderNotes(HostedPlugin& plugin, const std::vector<Note>& notes, int rate, int block,
-                         const std::function<void()>& pump, const std::atomic<bool>* cancel, double tailMax)
+                         const std::function<void()>& pump, const std::atomic<bool>* cancel, double tailMax, double tempo)
 {
     PhraseResult res;
     std::vector<float> bl(static_cast<size_t>(block)), br(static_cast<size_t>(block));
@@ -130,7 +120,7 @@ PhraseResult RenderNotes(HostedPlugin& plugin, const std::vector<Note>& notes, i
             b.out[1] = br.data();
             b.events = ev.data();
             b.eventCount = uint32_t(ev.size());
-            b.transport = PlayingAt(transportPos, rate);
+            b.transport = PlayingAt(transportPos, rate, tempo);
             plugin.Process(b);
             if (keep)
             {

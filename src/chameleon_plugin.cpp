@@ -469,6 +469,8 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
         default: break;
         }
     }
+    host::Transport auditionTransport;
+    const bool auditioning = m_audition.Fill(m_events, frames, m_sampleRate, auditionTransport);
     int quiet = m_quiet.load();
     if (quiet == kSettles && std::chrono::steady_clock::now() >= m_quietUntil.load() && m_quiet.compare_exchange_strong(quiet, kPlays)) quiet = kPlays;
     if (quiet != kPlays) // a note begun now would go on in the preset with a voice of the start sound
@@ -491,6 +493,7 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     }
     block.transport.samplePos = m_samplePos;
     if (!block.transport.valid || block.transport.playing) m_samplePos += frames;
+    if (auditioning) block.transport = auditionTransport; // the synth plays it as the offline render does
 
     m_live->Process(block);
     if (quiet != kPlays)
@@ -987,6 +990,7 @@ bool ChameleonPlugin::RenamePreset(const std::string& nameIn, bool& inSynth, std
 bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRender>& renders, int64_t previewBytes, std::string& error)
 {
     m_uploadPrepareError.clear();
+    StopListening();
     if (renders.empty() || renders.front().name != "preview")
     {
         error = "Nothing to render for the preview";
@@ -1028,6 +1032,7 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
     form.pluginVersion = d.version;
     form.phrase = renders.front().phrase;
     form.root = renders.front().root;
+    form.sequence = renders.front().sequence;
 
     // the preview comes from the saved file, so it also shows the file brings the sound back
     std::error_code ec;
@@ -1046,12 +1051,28 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
     if (!m_previewJob) m_previewJob = std::make_unique<PreviewJob>();
     const int rate = m_active && m_sampleRate >= 8000.0 ? int(std::lround(m_sampleRate)) : PreviewJob::kRate;
     std::vector<PreviewJob::Spec> specs;
-    for (const auto& r : renders) specs.push_back({r.name, r.phrase, r.root, r.notes, r.tailMax});
+    for (const auto& r : renders) specs.push_back({r.name, r.phrase, r.root, r.notes, r.tailMax, r.tempo});
     if (!m_previewJob->Start(d, path.u8string(), std::move(specs), rate, error)) return false;
     m_pendingUpload = std::make_unique<PresetUpload>(std::move(form));
     m_uploadFrom = {d.id, m_preset.assetId, m_preset.title, m_preset.path};
     m_pendingPreviewBytes = previewBytes;
     return true;
+}
+
+bool ChameleonPlugin::Listen(const UploadRender& preview)
+{
+    if (!m_hosted || !m_active) return false;
+    Audition::Take take(preview.notes, preview.tempo, preview.tailMax); // freed after the lock, as the old one
+    std::lock_guard<std::mutex> lock(m_audioMutex);
+    m_audition.Start(take);
+    return true;
+}
+
+void ChameleonPlugin::StopListening()
+{
+    if (!m_audition.Playing()) return;
+    std::lock_guard<std::mutex> lock(m_audioMutex);
+    m_audition.Stop();
 }
 
 void ChameleonPlugin::FollowPreset(bool deleted, const std::string& assetId, const std::string& title, int revision)

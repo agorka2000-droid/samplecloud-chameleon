@@ -83,13 +83,14 @@ void TestUpdate()
 {
     const auto mine = ParseMyPresets({{"data", json::array({{{"id", "ast_1"}, {"title", "Night Ferry"}, {"description", nullptr}, {"status", "published"},
                                                              {"plugin", {{"slug", "vital"}, {"name", "Vital"}}}, {"category", "Pads"}, {"license", "cc0-1.0"},
-                                                             {"tags", {"warm", "dark"}}, {"preset_format", "clap-preset"}, {"revision", 3}},
+                                                             {"tags", {"warm", "dark"}}, {"preset_format", "clap-preset"}, {"revision", 3}, {"preview_sequence", "seq_1"}},
                                                             {{"id", "ast_2"}, {"status", "private"}, {"preset_format", "vstpreset"}}, // an older server: no revision
                                                             {{"title", "no id"}}, "x"})}});
     CHECK(mine.size() == 2);
     const MyPreset& p = mine.at("ast_1");
     CHECK(p.title == "Night Ferry" && p.description.empty() && p.category == "Pads" && p.productSlug == "vital" && p.revision == 3 && p.IsPublic());
     CHECK(p.tags.size() == 2 && p.tags[1] == "dark");
+    CHECK(p.previewSequence == "seq_1" && mine.at("ast_2").previewSequence.empty());
     CHECK(ParseMyPresets(json::object()).empty());
 
     UploadConfig c = ParseUploadConfig({{"updates", true}});
@@ -156,6 +157,48 @@ void TestConfig()
     CHECK(none.rendersGiven && RendersToMake(none, "chord", 36).size() == 1);
     // a category without a known phrase plays arp-chord, as the preview did before
     CHECK(RendersToMake(none, "", 48)[0].phrase == "arp-chord");
+}
+
+// What the preview plays: a sequence of the user's or a built-in one instead of the category's phrase.
+void TestSequences()
+{
+    auto note = [](double start, double length) { return json{{"note", 40}, {"start", start}, {"length", length}, {"velocity", 30}}; };
+    json config = {{"categories", kCategories},
+                   {"renders", json::array({{{"name", "preview"}, {"phrase", "category"}}, {{"name", "again"}, {"phrase", "category"}}})},
+                   {"limits", {{"preview_seconds", 15}}},
+                   {"sequences_url", "https://sample.cloud/sequences"},
+                   {"sequences", json::array({{{"id", "seq_1"}, {"name", "Mine"}, {"category", nullptr}, {"bpm", 96}, {"seconds", 1}, {"notes", {note(0, 0.5), note(9.5, 0.5)}}},
+                                              {{"id", "seq_2"}, {"name", "Funk"}, {"category", "Bass"}, {"bpm", 100}, {"notes", {note(0, 13.5)}}},
+                                              {{"id", "seq_3"}, {"name", "Long"}, {"category", "Bass"}, {"bpm", 100}, {"notes", {note(0, 14.5)}}},
+                                              {{"id", "seq_4"}, {"name", "Empty"}, {"bpm", 100}, {"notes", json::array()}},
+                                              {{"id", "seq_5"}, {"name", "Backwards"}, {"bpm", 100}, {"notes", {note(0, 1), note(1, -1)}}},
+                                              {{"name", "No id"}, {"bpm", 100}, {"notes", {note(0, 1)}}}, "x"})}};
+    const UploadConfig c = ParseUploadConfig(config);
+    CHECK(c.sequencesUrl == "https://sample.cloud/sequences");
+    CHECK(c.sequences->size() == 3); // the ones that cannot be played are left out
+    const UploadSequence* mine = c.Sequence("seq_1");
+    CHECK(mine && mine->name == "Mine" && mine->category.empty() && mine->tempo == 96.0 && mine->seconds == 10.0 && mine->notes[0].velocity == 30);
+    CHECK(c.Sequence("seq_2") && c.Sequence("seq_2")->category == "Bass");
+    CHECK(!c.Sequence("seq_3") && !c.Sequence("") && !c.Sequence("gone")); // too long, none, deleted
+
+    // only the preview plays it; its tail stays within the longest preview
+    const auto r = RendersToMake(c, "bass", 48, mine);
+    CHECK(r.size() == 2);
+    CHECK(r[0].name == "preview" && r[0].sequence == "seq_1" && r[0].notes.size() == 2 && r[0].notes[0].note == 40 && r[0].tempo == 96.0 && r[0].tailMax == 2.0);
+    CHECK(r[1].sequence.empty() && r[1].phrase == "bass" && r[1].tempo == 120.0 && r[1].notes.size() == host::PhraseNotes("bass", 48).size());
+    CHECK(RendersToMake(c, "bass", 48, c.Sequence("seq_2"))[0].tailMax == 1.5);
+    CHECK(RendersToMake(c, "bass", 48)[0].sequence.empty());
+
+    PresetUpload u;
+    u.phrase = "bass";
+    CHECK(!UploadRequestBody(u)["metadata"].contains("sequence"));
+    u.sequence = "seq_1";
+    const json meta = UploadRequestBody(u)["metadata"];
+    CHECK(meta["sequence"] == "seq_1" && !meta.contains("phrase") && !meta.contains("root"));
+
+    // an older server has none
+    const UploadConfig old = ParseUploadConfig({{"categories", kCategories}});
+    CHECK(old.sequences && old.sequences->empty() && old.sequencesUrl.empty() && old.previewSeconds == 15.0);
 }
 
 void TestBodyAndFiles()
@@ -308,6 +351,7 @@ void TestDraftState()
     s.upload.description = "A slow pad \"with\" quotes";
     s.upload.tags = "warm, evolving";
     s.upload.category = "Pads";
+    s.upload.sequence = "seq_1";
     s.upload.license = "cc-by-4.0";
     s.upload.author = "Someone";
     s.upload.makePublic = true;
@@ -336,6 +380,7 @@ int main()
 {
     TestNotePhrase();
     TestConfig();
+    TestSequences();
     TestUpdate();
     TestSort();
     TestOwnTags();

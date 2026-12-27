@@ -33,6 +33,7 @@ struct UploadDraft
     std::string openedFor; ///< the synth and patch it was filled in for (ChameleonPlugin::UploadKey); empty: no draft
     std::string title, description, tags; ///< tags as typed, comma-separated
     std::string category;                 ///< a category's name; empty: from the patch
+    std::string sequence;                 ///< the UploadSequence picked for the preview; "none": the category's phrase; empty: not picked
     std::string license;                  ///< a license slug; empty: the first
     std::string author;
     bool makePublic = false;
@@ -41,7 +42,7 @@ struct UploadDraft
     bool operator==(const UploadDraft& o) const
     {
         return openedFor == o.openedFor && title == o.title && description == o.description && tags == o.tags &&
-               category == o.category && license == o.license && author == o.author && makePublic == o.makePublic && updateId == o.updateId;
+               category == o.category && sequence == o.sequence && license == o.license && author == o.author && makePublic == o.makePublic && updateId == o.updateId;
     }
     bool operator!=(const UploadDraft& o) const { return !(*this == o); }
 };

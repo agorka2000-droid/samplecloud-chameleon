@@ -26,6 +26,19 @@ struct Note
     int velocity = 100;
 };
 
+/// A note-on or note-off, t seconds from the start.
+struct NoteEvent
+{
+    double t = 0.0;
+    int note = 60;
+    bool on = false;
+    int velocity = 0;
+};
+
+/// The note-ons and note-offs of notes in time order, an off before an on at the same moment so that
+/// a repeated note is struck again; lastOff: when the last note ends.
+std::vector<NoteEvent> NoteEvents(const std::vector<Note>& notes, double& lastOff);
+
 /// The notes of a preview phrase at root.
 std::vector<Note> PhraseNotes(const std::string& phrase, int root);
 
@@ -49,9 +62,10 @@ PhraseResult RenderPhrase(HostedPlugin& plugin, const std::string& phrase, int r
                           const std::function<void()>& pump, const std::atomic<bool>* cancel = nullptr);
 
 /// RenderPhrase with any notes: plays them, then the release tail (up to tailMax seconds) as
-/// RenderPhrase does.
+/// RenderPhrase does. tempo: what the plugin hears from the transport (its arpeggiator, synced LFOs).
 PhraseResult RenderNotes(HostedPlugin& plugin, const std::vector<Note>& notes, int rate, int block,
-                         const std::function<void()>& pump, const std::atomic<bool>* cancel = nullptr, double tailMax = 2.0);
+                         const std::function<void()>& pump, const std::atomic<bool>* cancel = nullptr, double tailMax = 2.0,
+                         double tempo = 120.0);
 
 /// A stereo 32-bit float WAV file.
 std::vector<uint8_t> WavFloat32(const std::vector<float>& l, const std::vector<float>& r, int rate);

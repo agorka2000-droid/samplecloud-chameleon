@@ -137,7 +137,12 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   from a fresh instance, as the server renders them. The notes of each phrase come from the server
   too (the upload-config's `phrases`), so a phrase changes or a new one comes without a Chameleon
   release; Chameleon's own copy plays only when the server sent none (an older server). Renders
-  with a phrase neither sent nor known are skipped; without `renders` it makes the preview only. All of them go up
+  with a phrase neither sent nor known are skipped; without `renders` it makes the preview only. The
+  form's **Preview** row can put a note sequence in the place of the phrase: one the user wrote on
+  sample.cloud or a built-in one (the upload-config's `sequences`, `metadata.sequence` in the request),
+  rendered at its own tempo; one that leaves no second for the release within the longest preview is
+  shown but cannot be picked. **Listen** plays the same notes into the hosted synth (`src/audition.*`),
+  with the transport the render gives it, so it needs a DAW that runs the plugin. All of them go up
   with the preset (`preview`, plus `renders` in `POST /v1/me/presets/uploads`; `src/upload_plan.cpp`). The form asks for a title, category, tags, description,
   license, and whether to publish now; the preset is private until published. It starts from what
   the synth's own state says about the patch (`src/patch_info.*`): the name picked in the synth's
@@ -324,7 +329,7 @@ then reads it back through the synth after the render.
 
 `ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed, the unit
 tests (`listen-test` checks the `listen` tool's default render and compare, audio, request, retries and summary
-with a fake transport, no network; `upload-test` the upload-config's `renders` and `phrases` (and that sample.cloud's phrases, `tools/phrases_fixture.json`, are Chameleon's own note for note), which renders an upload makes, the
+with a fake transport, no network; `audition-test` what Listen plays; `upload-test` the upload-config's `renders`, `sequences` and `phrases` (and that sample.cloud's phrases, `tools/phrases_fixture.json`, are Chameleon's own note for note), which renders an upload makes, the
 upload request and which bytes go to each file; `preview-job-test` renders a preview and a note from Surge XT, each
 from a fresh instance), and the crash guard: `scc-crashy.clap`, a test synth that crashes or throws where `SCC_CRASHY`
 says (`create`, `init`, `activate`, `process`, `state`, `throw-process`), must be stopped with the host
@@ -406,6 +411,7 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 | `src/patch_info.*` | the patch name, author, category and comment in a synth's state, for the upload form |
 | `src/preview_job.*`, `src/host/preview_render.*` | the renders of an uploaded preset (its preview, a long note...): a fresh synth instance plays each phrase |
 | `src/upload_plan.cpp` | the upload-config, which renders an upload makes, the upload request and its files (no network; `upload-test`) |
+| `src/audition.*` | Listen in the upload form: the preview's notes played into the hosted synth, block by block (`audition-test`) |
 | `src/phrase_book.*` | the phrases as sample.cloud sends them (upload-config, `GET /v1/phrases`): their notes at a root, Chameleon's own copy as the fallback |
 | `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |

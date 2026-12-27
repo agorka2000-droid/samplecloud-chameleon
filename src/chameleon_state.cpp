@@ -74,7 +74,8 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
     if (!s.upload.Empty())
         j["upload_draft"] = {{"opened_for", s.upload.openedFor}, {"title", s.upload.title},     {"description", s.upload.description},
                               {"tags", s.upload.tags},           {"category", s.upload.category}, {"license", s.upload.license},
-                              {"author", s.upload.author},       {"public", s.upload.makePublic},  {"update_id", s.upload.updateId}};
+                              {"author", s.upload.author},       {"public", s.upload.makePublic},  {"update_id", s.upload.updateId},
+                              {"sequence", s.upload.sequence}};
     if (const BrowserFilters& b = s.browser; b != BrowserFilters{})
         j["browser"] = {{"query", b.query}, {"category", b.category}, {"author", b.author}, {"product", b.product}, {"tags", b.tags},
                         {"not_tags", b.notTags}, {"hearted", b.hearted}, {"sort", b.sort}, {"descending", b.descending}};
@@ -137,6 +138,7 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
         out.upload.license = Str(*p, "license");
         out.upload.author = Str(*p, "author");
         out.upload.updateId = Str(*p, "update_id");
+        out.upload.sequence = Str(*p, "sequence");
         out.upload.makePublic = Flag(*p, "public");
     }
     if (const auto p = j.find("browser"); p != j.end() && p->is_object())

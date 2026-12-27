@@ -80,13 +80,26 @@ void SortPresets(std::vector<samplecloud::Asset>& items, PresetSort by, bool des
 
 /// A render the server wants made for each uploaded preset (upload-config "renders"): its name, and a
 /// phrase at root, or "category": the chosen category's phrase and root. RendersToMake fills in the
-/// notes to play (phrase_book.h) and the longest tail.
+/// notes to play (phrase_book.h), the longest tail and the tempo.
 struct UploadRender
 {
     std::string name, phrase;
     int root = 48;
     std::vector<host::Note> notes;
     double tailMax = 2.0;
+    double tempo = 120.0;
+    std::string sequence; ///< the preview only: the UploadSequence it plays instead of a phrase
+};
+
+/// A note sequence a preview can play instead of its category's phrase (upload-config "sequences"):
+/// one the user wrote on sample.cloud, or a built-in one.
+struct UploadSequence
+{
+    std::string id, name;
+    std::string category; ///< the heading a built-in one stands under ("Bass"); empty: the user's own
+    double tempo = 120.0;
+    double seconds = 0.0; ///< when its last note ends
+    std::vector<host::Note> notes;
 };
 
 /// What the preset upload form offers (GET /v1/me/presets/upload-config).
@@ -118,6 +131,15 @@ struct UploadConfig
     bool rendersGiven = false;
     /// The notes of the phrases ("phrases", "tail_max_s"); empty from an older server: Chameleon's own.
     PhraseBook phrases;
+    double previewSeconds = 15.0; ///< the longest preview the server takes
+    /// The user's own sequences, then the built-in ones; none from an older server. Shared: the view
+    /// is copied for every frame.
+    std::shared_ptr<const std::vector<UploadSequence>> sequences = std::make_shared<std::vector<UploadSequence>>();
+    std::string sequencesUrl; ///< the page where the user writes them
+    /// The sequence of that id; null when there is none, or it is too long for a preview.
+    const UploadSequence* Sequence(const std::string& id) const;
+    /// Whether a preview of it stays within previewSeconds, with some of the release.
+    bool Fits(const UploadSequence& s) const;
 };
 
 /// Parses GET /v1/me/presets/upload-config (src/upload_plan.cpp).
@@ -130,6 +152,7 @@ struct MyPreset
     std::string status;       ///< "private", "published" or "rejected" (taken down by a moderator)
     std::string presetFormat; ///< "vstpreset" or "clap-preset"
     std::vector<std::string> tags;
+    std::string previewSequence; ///< the UploadSequence its preview plays; empty: the category's phrase
     int revision = 0; ///< 0: an older server, which cannot update it
     bool IsPublic() const { return status == "published"; }
 };
@@ -153,6 +176,7 @@ struct PresetUpload
     std::vector<std::string> tags;
     std::string phrase; ///< what the preview played
     int root = 48;
+    std::string sequence; ///< the UploadSequence it played instead of a phrase
     bool makePublic = false;
     std::string assetId;  ///< the user's preset this sound replaces; empty: a new preset
     int baseRevision = 0; ///< the revision of it the user saw: refused if sample.cloud is past it
@@ -182,7 +206,9 @@ struct UploadFormFill
 /// The renders to make for an upload in the category whose preview plays categoryPhrase at
 /// categoryRoot: "preview" first, then every other render of the config whose phrase Chameleon
 /// knows ("category" = the category's), each name once. Without "renders" in the config: the preview.
-std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot);
+/// sequence: what the preview plays instead of the phrase (null: the phrase).
+std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, const std::string& categoryPhrase, int categoryRoot,
+                                                const UploadSequence* sequence = nullptr);
 
 /// The category a hint names, the first hint that names one winning: the synth's own category or the
 /// preset file's folder, matched loosely ("Bass" / "Basses", "Lead" / "Leads"). Its index, or -1.

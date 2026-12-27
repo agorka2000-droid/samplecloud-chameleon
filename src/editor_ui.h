@@ -11,7 +11,9 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,9 @@ class EditorUi
 {
 public:
     EditorUi(ChameleonPlugin& plugin, void* nativeWindow);
+    ~EditorUi();
+    EditorUi(const EditorUi&) = delete;
+    EditorUi& operator=(const EditorUi&) = delete;
 
     /// (Re)builds fonts and style for a DPI scale. Call with the context current, before a frame.
     void SetupFontsAndStyle(float scale, float rasterizerDensity = 1.0f);
@@ -106,6 +111,11 @@ private:
     void FormLabel(const char* label);
     void DrawUpload(const CloudSession::View& v);
     void DrawUploadForm(const CloudSession::View& v);
+    /// The sequence the preview plays: picked in the form, else the updated preset's, else the category's
+    /// last one; null: the category's phrase.
+    const UploadSequence* PreviewSequence(const UploadConfig& c, const MyPreset* update) const;
+    /// The form's Preview row: what it plays, and Listen.
+    void DrawPreviewChoice(const CloudSession::View& v, const MyPreset* update);
     /// The user's preset the form may update: the one an assistant named, else the one loaded; null when there is none.
     const MyPreset* UpdateCandidate(const CloudSession::View& v) const;
     void DrawUploadTarget(const CloudSession::View& v); ///< Update "X" or Upload as new
@@ -238,6 +248,7 @@ private:
         char tags[256] = {};
         char author[96] = {};
         int category = -1; ///< index into UploadConfig::categories; -1: not chosen
+        std::optional<std::string> sequence; ///< picked for the preview of this sound: an UploadSequence's id; "": the category's phrase
         int license = 0;
         std::string licenseWanted; ///< a slug an assistant gave (fill_upload_form), picked once the licenses load
         bool makePublic = false;
@@ -256,6 +267,11 @@ private:
                                                 ///< the first that names one of ours picks it once they load
     };
     UploadForm m_upload;
+    /// What the preview plays after each category's last upload: an UploadSequence's id, or "" (its phrase).
+    std::map<std::string, std::string> m_sequenceFor;
+    bool m_sequencesMayChange = false; ///< the user went to write one on sample.cloud: the list loads again when it opens
+    std::string m_listenError;
+    std::chrono::steady_clock::time_point m_listenSince{};
     std::unique_ptr<UploadForm> m_uploadBefore; ///< typed into and never uploaded when the form started again: offered back
     WrappedText m_descriptionWrap;
     struct TagAsk

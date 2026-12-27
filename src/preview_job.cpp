@@ -78,7 +78,7 @@ bool PreviewJob::StartOne(std::string& error)
         }
         if (!m_cancel)
             m_render = spec.notes.empty() ? host::RenderPhrase(p, spec.phrase, spec.root, m_rate, kBlock, {}, &m_cancel)
-                                          : host::RenderNotes(p, spec.notes, m_rate, kBlock, {}, &m_cancel, spec.tailMax);
+                                          : host::RenderNotes(p, spec.notes, m_rate, kBlock, {}, &m_cancel, spec.tailMax, spec.tempo);
         p.StopProcessing();
         m_finished = true;
     });

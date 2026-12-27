@@ -2699,7 +2699,9 @@ void McpHub::UploadPreset(Entry& e, const json& args, Reply reply)
         p.Cloud().ClearUpload();
         std::string error;
         const auto& catInfo = c.categories[size_t(cat)];
-        if (!p.StartUpload(std::move(u), RendersToMake(c, catInfo.phrase, catInfo.root), c.previewBytes, error)) throw std::runtime_error(error);
+        // an update keeps the sequence the preset's preview plays, unless it was deleted
+        const UploadSequence* sequence = mine ? c.Sequence(mine->previewSequence) : nullptr;
+        if (!p.StartUpload(std::move(u), RendersToMake(c, catInfo.phrase, catInfo.root, sequence), c.previewBytes, error)) throw std::runtime_error(error);
 
         // then until sample.cloud has it, or the call's time is nearly up
         const uint32_t id = e.id;

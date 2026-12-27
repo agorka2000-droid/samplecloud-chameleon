@@ -26,13 +26,14 @@ class PreviewJob
 public:
     /// One render to make: its name ("preview", "note"...), its phrase at root and the notes it plays
     /// (as sample.cloud sent them; empty: Chameleon's own copy of the phrase), then a release tail of
-    /// at most tailMax seconds.
+    /// at most tailMax seconds. tempo: the transport's, for notes.
     struct Spec
     {
         std::string name, phrase;
         int root = 48;
         std::vector<host::Note> notes;
         double tailMax = 2.0;
+        double tempo = 120.0;
     };
     struct Rendered
     {

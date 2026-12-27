@@ -13,6 +13,7 @@
 // INFO, VST3 kParamTitlesChanged). The mapping is saved with the project, so automation keeps
 // reaching the same synth parameter.
 
+#include "audition.h"
 #include "chameleon_state.h"
 #include "clap_host_requests.h"
 #include "host/hosted_plugin.h"
@@ -108,6 +109,13 @@ public:
     /// form to CloudSession::UploadPreset. False and error when the preset cannot be saved or the
     /// preview cannot start. previewBytes: the most a render may have (0: no limit).
     bool StartUpload(PresetUpload form, const std::vector<UploadRender>& renders, int64_t previewBytes, std::string& error);
+    /// Plays what an upload would render as the preview (RendersToMake's first) with the current sound,
+    /// into the synth of this instance. False when the DAW has not started the plugin.
+    bool Listen(const UploadRender& preview);
+    void StopListening();
+    bool Listening() const { return m_audition.Playing(); }
+    /// Seconds played: 0 for as long as the DAW does not run the plugin.
+    double ListenPosition() const { return m_audition.Position(); }
     /// What the upload form starts with for the current sound.
     struct UploadDefaults
     {
@@ -284,6 +292,7 @@ private:
     uint32_t m_reportedLatency = 0;
     std::vector<host::MidiEvent> m_events; ///< audio thread
     int64_t m_samplePos = 0;               ///< audio thread
+    Audition m_audition;                   ///< Listen; under m_audioMutex
     std::vector<float> m_scratch;          ///< the right channel for a mono output
     std::atomic<float> m_outPeak[2]{};     ///< audio thread raises, TakeOutputPeaks resets
     std::atomic<bool> m_outClipped{false};

@@ -103,6 +103,12 @@ std::string Lower(std::string s)
     return s;
 }
 
+std::string Upper(std::string s)
+{
+    for (auto& c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
 bool IsPresetFile(const std::string& p)
 {
     const std::string ext = Lower(fs::u8path(p).extension().u8string());
@@ -322,6 +328,8 @@ void DrawMarkIcon(ImDrawList* dl, ImVec2 o, float s, int icon, ImU32 col)
 }
 } // namespace
 
+EditorUi::~EditorUi() { m_plugin.StopListening(); }
+
 EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugin), m_nativeWindow(nativeWindow)
 {
     UseTheme(GetSettings().theme);
@@ -526,6 +534,7 @@ void EditorUi::Frame()
     const bool overSynth = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin && m_plugin.Hosted() && m_plugin.Hosted()->EditorOpen();
     m_barOnly = overSynth;
     DrawBar(v, barH);
+    if (overSynth || m_page != Page::Upload) m_plugin.StopListening();
     if (!overSynth && io.DisplaySize.y > barH + 4.0f)
     {
         if (m_page == Page::Settings)
@@ -2334,6 +2343,7 @@ void EditorUi::OpenUpload(bool fresh)
     m_upload.rights = false;
     // the last upload's tags were about that sound
     m_upload.tags[0] = 0;
+    m_upload.sequence.reset();
     m_upload.licenseWanted.clear();
     m_upload.error.clear();
     m_upload.updateId.clear();
@@ -2358,6 +2368,7 @@ void EditorUi::FillFromPreset(const MyPreset& p)
     for (const auto& t : p.tags) tags += (tags.empty() ? "" : ", ") + t;
     std::snprintf(m_upload.tags, sizeof m_upload.tags, "%s", tags.c_str());
     m_upload.titleFromSynth = false;
+    m_upload.sequence.reset();
     m_upload.category = -1;
     m_upload.categoryHints = {p.category};
 }
@@ -2369,6 +2380,7 @@ void EditorUi::FillFromSynth()
     std::snprintf(m_upload.description, sizeof m_upload.description, "%s", d.description.c_str());
     m_upload.tags[0] = 0;
     m_upload.titleFromSynth = d.titleFromSynth;
+    m_upload.sequence.reset();
     m_upload.category = -1;
     m_upload.categoryHints = d.categoryHints;
 }
@@ -2391,6 +2403,8 @@ void EditorUi::RestoreUploadDraft()
     m_upload.patchAuthor = d.patchAuthor;
     m_upload.category = -1; // picked by name once the categories load
     m_upload.categoryHints = draft.category.empty() ? d.categoryHints : std::vector<std::string>{draft.category};
+    if (draft.sequence.empty()) m_upload.sequence.reset();
+    else m_upload.sequence = draft.sequence == "none" ? std::string() : draft.sequence;
     m_upload.licenseWanted = draft.license;
     m_upload.makePublic = draft.makePublic;
     m_upload.rights = false; // asked each time
@@ -2412,6 +2426,7 @@ void EditorUi::SaveUploadDraft(const UploadConfig& c)
     draft.author = m_upload.author;
     if (m_upload.category >= 0 && m_upload.category < int(c.categories.size())) draft.category = c.categories[size_t(m_upload.category)].name;
     else if (!m_upload.categoryHints.empty()) draft.category = m_upload.categoryHints.front(); // not picked yet
+    if (m_upload.sequence) draft.sequence = m_upload.sequence->empty() ? "none" : *m_upload.sequence;
     if (!m_upload.licenseWanted.empty()) draft.license = m_upload.licenseWanted;
     else if (m_upload.license >= 0 && m_upload.license < int(c.licenses.size())) draft.license = c.licenses[size_t(m_upload.license)].slug;
     draft.makePublic = m_upload.makePublic;
@@ -2480,7 +2495,92 @@ void EditorUi::SubmitUpload(const CloudSession::View& v)
     }
     m_upload.error.clear();
     std::string error;
-    if (!m_plugin.StartUpload(std::move(u), RendersToMake(c, cat.phrase, cat.root), c.previewBytes, error)) m_upload.error = error;
+    const UploadSequence* sequence = PreviewSequence(c, m_upload.updateId.empty() ? nullptr : UpdateCandidate(v));
+    if (!m_plugin.StartUpload(std::move(u), RendersToMake(c, cat.phrase, cat.root, sequence), c.previewBytes, error)) m_upload.error = error;
+    else m_sequenceFor[cat.name] = sequence ? sequence->id : std::string();
+}
+
+const UploadSequence* EditorUi::PreviewSequence(const UploadConfig& c, const MyPreset* update) const
+{
+    if (m_upload.sequence) return c.Sequence(*m_upload.sequence);
+    if (update) return c.Sequence(update->previewSequence);
+    if (m_upload.category < 0 || m_upload.category >= int(c.categories.size())) return nullptr;
+    const auto last = m_sequenceFor.find(c.categories[size_t(m_upload.category)].name);
+    return last == m_sequenceFor.end() ? nullptr : c.Sequence(last->second);
+}
+
+void EditorUi::DrawPreviewChoice(const CloudSession::View& v, const MyPreset* update)
+{
+    const UploadConfig& c = v.uploadConfig;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const bool ready = m_upload.category >= 0 && m_upload.category < int(c.categories.size());
+    const UploadSequence* chosen = ready ? PreviewSequence(c, update) : nullptr;
+    const std::string standard = ready ? "Standard for " + c.categories[size_t(m_upload.category)].name : std::string();
+    const bool listening = m_plugin.Listening();
+    auto listen = [&](const UploadSequence* sequence) {
+        const auto& cat = c.categories[size_t(m_upload.category)];
+        m_listenSince = std::chrono::steady_clock::now();
+        m_listenError = m_plugin.Listen(RendersToMake(c, cat.phrase, cat.root, sequence).front()) ? "" : "The DAW is not running its audio.";
+    };
+    auto pick = [&](const UploadSequence* sequence) {
+        m_upload.sequence = sequence ? sequence->id : std::string();
+        m_upload.edited = true;
+        if (listening) listen(sequence);
+    };
+
+    const float buttonW = ImGui::CalcTextSize("Listen").x + st.FramePadding.x * 4;
+    ImGui::BeginDisabled(!ready);
+    ImGui::SetNextItemWidth(std::max(60.0f * m_scale, ImGui::GetContentRegionAvail().x - buttonW - st.ItemSpacing.x));
+    if (ImGui::BeginCombo("##preview", !ready ? "Choose a category first" : chosen ? chosen->name.c_str() : standard.c_str(), ImGuiComboFlags_HeightLarge))
+    {
+        // back from writing one on the site: it is in the list without opening the form again
+        if (ImGui::IsWindowAppearing() && m_sequencesMayChange && !v.uploadConfigLoading) m_plugin.Cloud().LoadUploadConfig();
+        if (ImGui::Selectable(standard.c_str(), !chosen)) pick(nullptr);
+        // the user's own first, then the built-in ones under their headings, as the server has them
+        std::vector<std::string> headings;
+        for (const auto& s : *c.sequences)
+            if (std::find(headings.begin(), headings.end(), s.category) == headings.end()) headings.push_back(s.category);
+        for (const auto& heading : headings)
+        {
+            ImGui::Spacing();
+            ImGui::PushFont(m_fontLabel);
+            ImGui::TextDisabled("%s", heading.empty() ? "MY SEQUENCES" : Upper(heading).c_str());
+            ImGui::PopFont();
+            for (const auto& s : *c.sequences)
+            {
+                if (s.category != heading) continue;
+                const bool fits = c.Fits(s);
+                const std::string label = s.name + (fits ? "" : "  (too long for a preview)");
+                ImGui::PushID(s.id.c_str());
+                ImGui::BeginDisabled(!fits);
+                if (ImGui::Selectable(label.c_str(), chosen && chosen->id == s.id)) pick(&s);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+        }
+        if (!c.sequencesUrl.empty())
+        {
+            ImGui::Separator();
+            if (ImGui::Selectable("Write your own on sample.cloud..."))
+            {
+                m_sequencesMayChange = true;
+                Later([url = c.sequencesUrl] { platform::OpenUrl(url.c_str()); });
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(listening ? "Stop###listen" : "Listen###listen", ImVec2(buttonW, 0)))
+    {
+        if (listening) m_plugin.StopListening();
+        else listen(chosen);
+    }
+    if (ImGui::IsItemHovered() && !listening) ImGui::SetTooltip("Plays the preview with the sound as it is now");
+    ImGui::EndDisabled();
+    // a DAW can leave the plugin asleep while its transport is stopped
+    const bool asleep = listening && m_plugin.ListenPosition() <= 0.0 && std::chrono::steady_clock::now() - m_listenSince > std::chrono::milliseconds(1500);
+    if (asleep) ImGui::TextDisabled("Waiting for the DAW: press play in it.");
+    else if (!m_listenError.empty()) ImGui::TextDisabled("%s", m_listenError.c_str());
 }
 
 void EditorUi::DrawUpload(const CloudSession::View& v)
@@ -2990,14 +3090,21 @@ void EditorUi::DrawUploadForm(const CloudSession::View& v)
     ImGui::SetNextItemWidth(-FLT_MIN);
     m_upload.edited |= ImGui::InputTextWithHint("##title", "What it is called", m_upload.title,
                              size_t(std::min<int64_t>(int64_t(sizeof m_upload.title), c.titleChars + 1)));
-    label("CATEGORY", "the preview plays a phrase for it");
+    label("CATEGORY");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##category", m_upload.category < 0 ? "Choose..." : c.categories[size_t(m_upload.category)].name.c_str()))
     {
         for (int i = 0; i < int(c.categories.size()); ++i)
-            if (ImGui::Selectable(c.categories[size_t(i)].name.c_str(), i == m_upload.category)) m_upload.category = i, m_upload.edited = true;
+            if (ImGui::Selectable(c.categories[size_t(i)].name.c_str(), i == m_upload.category) && i != m_upload.category)
+            {
+                m_upload.category = i, m_upload.edited = true;
+                m_upload.sequence.reset(); // picked for the category before
+                m_plugin.StopListening();
+            }
         ImGui::EndCombo();
     }
+    label("PREVIEW", "what it plays");
+    DrawPreviewChoice(v, update);
     label("TAGS", "comma separated");
     ImGui::SetNextItemWidth(-FLT_MIN);
     m_upload.edited |= ImGui::InputTextWithHint("##tags", "warm, analog, evolving", m_upload.tags, sizeof m_upload.tags);
