@@ -11,12 +11,15 @@ usage: python -I -X utf8 tools/release_check.py [--build build] [--quick] [--onl
    --online: also searches sample.cloud and loads a Dexed preset (it goes into the signed-in
    user's library, as a click on the site does).
 
+Before all that: a local samplecloud-cpp is the commit cmake/Dependencies.cmake pins.
+
 Exit 0 when everything passed. Needs a Release build (cmake --build build --config Release).
 """
 import argparse
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -135,6 +138,20 @@ def render(build, fmt, module, out, *extra):
     code, text = run([build / "Release" / "scc-render.exe", fmt, module, "--notes", "C4:0.2:1.2", "--seconds", "2",
                       "--out", out, *extra])
     return code, text
+
+
+def check_library(build):
+    """A local checkout of samplecloud-cpp must be what the release build fetches: else it is tested with other code."""
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    local = re.search(r"^FETCHCONTENT_SOURCE_DIR_SAMPLECLOUD:\w+=(.+)$", cache, re.M)
+    if not local:
+        return  # fetched, so it is the pinned one
+    deps = (ROOT / "cmake" / "Dependencies.cmake").read_text(encoding="utf-8")
+    pinned = re.search(r"samplecloud-cpp\.git\s+GIT_TAG (\w+)", deps).group(1)
+    head = run(["git", "-C", local.group(1), "rev-parse", "HEAD"])[1].strip()
+    changed = run(["git", "-C", local.group(1), "status", "--porcelain", "-uno"])[1].strip()
+    report("samplecloud-cpp is the pinned one", head == pinned and not changed,
+           "" if head == pinned and not changed else f"here {head[:7]}{' with changes' if changed else ''}, a release gets {pinned[:7]}")
 
 
 def check_ctest(build, args):
@@ -261,6 +278,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="chameleon-check-"))
     print(f"build {build}\nscratch {tmp}")
     started = time.time()
+    check_library(build)
     if not args.skip_ctest:
         check_ctest(build, args)
     check_synths(build, args, tmp)

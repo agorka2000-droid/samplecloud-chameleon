@@ -38,7 +38,7 @@ FetchContent_MakeAvailable(clap-wrapper)
 # --- samplecloud-cpp (+ nlohmann/json) ---
 FetchContent_Declare(samplecloud
     GIT_REPOSITORY https://github.com/agorka2000-droid/samplecloud-cpp.git
-    GIT_TAG 0a944e29abb0bbe4988d63654ebb0940f928564a)
+    GIT_TAG ad44c47a0277e70f5d200f67f0d4a45be0e1526d)
 FetchContent_MakeAvailable(samplecloud)
 
 # --- miniz (the amalgamated release: miniz.c + miniz.h) ---
