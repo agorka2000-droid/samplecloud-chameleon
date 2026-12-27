@@ -112,6 +112,9 @@ private:
     void FillFromPreset(const MyPreset& p);
     void FillFromSynth();
     void DrawDeletePreset(const CloudSession::View& v); ///< the dialog of the row menu's Delete...
+    void DrawOwnTags(const CloudSession::View& v);      ///< the dialog with the user's own tags of a preset (m_tagAsk)
+    bool CanTag(const CloudSession::View& v) const;
+    void AskTags(const CloudSession::View& v, const std::string& assetId, const std::string& title);
     void DrawUploadDone(const CloudSession::View& v);
     void RestoreUploadDraft(); ///< the form from the plugin's draft (a project's, or one left by another editor window)
     void SaveUploadDraft(const UploadConfig& c); ///< the form into the plugin's draft, saved with the project
@@ -255,6 +258,12 @@ private:
     UploadForm m_upload;
     std::unique_ptr<UploadForm> m_uploadBefore; ///< typed into and never uploaded when the form started again: offered back
     WrappedText m_descriptionWrap;
+    struct TagAsk
+    {
+        std::string id, title;
+    };
+    std::optional<TagAsk> m_tagAsk; ///< the preset whose own tags are open
+    char m_newTag[64] = "";
     struct DeleteAsk
     {
         std::string id, title, synth; ///< the synth: many presets share a title ("Init")

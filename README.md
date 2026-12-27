@@ -55,6 +55,12 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   have it (`exclude_tag`), in the tag list and on the chips under the presets; on a chip among the
   filters it turns the filter around. A tag left out is struck through in both places, and a click
   brings its presets back.
+- **Your own tags.** "+ Tag" in the strip under the list, or "Your tags..." in a preset's menu, opens the
+  tags the user gives a preset for themselves: any words, and a Polyphonic / Monophonic switch. Only
+  they see them (outlined on the chips), and the tag list and filters know them like the public ones
+  (`GET /v1/me/tags`, `PATCH /v1/me/tags/asset/{id}`, `my_tags=true` in a search). When many people give a preset
+  the same tag, sample.cloud may make it public; then it cannot be taken off here. Without that
+  endpoint on the server there is no button.
 - **The filters stay.** The search, the filters and the sort outlive the window and are saved with the
   project (`browser` in the state).
 - **No start sound.** A synth that loads for a preset stays silent until the preset is in it, and a
@@ -283,7 +289,7 @@ needs next to it). Copy the plugins to your CLAP / VST3 folder, for example
 
 ```powershell
 pwsh packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
-iscc /DAppVersion=0.1.23 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
+iscc /DAppVersion=0.1.24 /DStageDir=dist\stage /DOutputDir=dist packaging\windows\chameleon.iss
 ```
 
 macOS (a universal binary):
@@ -291,7 +297,7 @@ macOS (a universal binary):
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSCC_BUILD_TESTS=OFF
 cmake --build build --parallel --target SampleCloudChameleon_clap SampleCloudChameleon_vst3 SampleCloudChameleon_auv2 SampleCloudChameleon_standalone
-packaging/macos/package.sh build 0.1.23 dist   # ad-hoc signs the bundles, builds dist/*.pkg
+packaging/macos/package.sh build 0.1.24 dist   # ad-hoc signs the bundles, builds dist/*.pkg
 ```
 
 The bundles (`.clap`, `.vst3`, `.component`, `.app`) end up in `build/plugins`. Each carries the

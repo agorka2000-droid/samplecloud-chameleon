@@ -171,6 +171,9 @@ void ForgetMarks(CloudSession::View& v)
     v.mine.clear();
     v.deleteError.clear();
     v.votes.clear();
+    if (!v.ownTags.empty()) ++v.catalogVersion; // the search knew them
+    v.ownTags.clear();
+    v.ownTagsKnown = false;
     v.marksError.clear();
 }
 
@@ -182,6 +185,13 @@ std::string MarkError(const sc::Error& e)
     if (e.kind == sc::Error::Kind::Api && e.status == 429) return "Not saved: too many likes at once. Wait a minute.";
     if (e.kind == sc::Error::Kind::Api && e.status == 409) return "Not saved: " + (e.message.empty() ? std::string("your favorites are full") : e.message);
     return "Not saved: " + Friendly(e);
+}
+
+/// Why a tag was not saved.
+std::string TagError(const sc::Error& e)
+{
+    if (e.kind == sc::Error::Kind::Api && (e.status == 409 || e.status == 422 || e.status == 429) && !e.message.empty()) return "Tag not saved: " + e.message;
+    return "Tag not saved: " + Friendly(e);
 }
 
 std::string LowerAscii(std::string s)
@@ -384,7 +394,11 @@ void CloudSession::CountTags(View& v)
 {
     v.tagCounts.clear();
     for (const auto& a : v.results)
+    {
         for (const auto& t : a.tags) ++v.tagCounts[t];
+        if (const auto own = v.ownTags.find(a.id); own != v.ownTags.end())
+            for (const auto& t : own->second) ++v.tagCounts[t];
+    }
     v.tagCountsPartial = v.hasMore;
 }
 
@@ -511,6 +525,10 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             for (const auto& t : filters.notTags) tags += (tags.empty() ? "" : ",") + t;
             narrow.push_back({"exclude_tag", tags});
         }
+        // the tags filter and are counted together with the user's own
+        bool own = false;
+        Read([&](const View& v) { own = !v.ownTags.empty(); });
+        if (own) narrow.push_back({"my_tags", "true"});
         q.extra.insert(q.extra.end(), narrow.begin(), narrow.end());
         switch (filters.sort)
         {
@@ -1073,6 +1091,52 @@ void CloudSession::SetVote(const std::string& assetId, int vote)
     m_markJobs.Post([this] { RunMarks(); });
 }
 
+void CloudSession::SetOwnTags(View& v, const std::string& assetId, std::vector<std::string> own)
+{
+    std::sort(own.begin(), own.end());
+    own.erase(std::unique(own.begin(), own.end()), own.end());
+    // the tag list counts the presets found: one of them changes its tags
+    if (std::any_of(v.results.begin(), v.results.end(), [&](const sc::Asset& a) { return a.id == assetId; }))
+    {
+        if (const auto it = v.ownTags.find(assetId); it != v.ownTags.end())
+            for (const auto& t : it->second)
+                if (const auto n = v.tagCounts.find(t); n != v.tagCounts.end() && --n->second <= 0) v.tagCounts.erase(n);
+        for (const auto& t : own) ++v.tagCounts[t];
+    }
+    if (own.empty())
+        v.ownTags.erase(assetId);
+    else
+        v.ownTags[assetId] = std::move(own);
+}
+
+void CloudSession::ChangeOwnTags(const std::string& assetId, const std::vector<std::string>& add, const std::vector<std::string>& remove)
+{
+    if (assetId.empty() || (add.empty() && remove.empty())) return;
+    Update([&](View& v) {
+        auto& c = m_markChanges[assetId];
+        const auto it = v.ownTags.find(assetId);
+        std::vector<std::string> own = it == v.ownTags.end() ? std::vector<std::string>() : it->second;
+        if (!c.prevOwn) c.prevOwn = own;
+        const auto drop = [](std::vector<std::string>& l, const std::string& t) { l.erase(std::remove(l.begin(), l.end(), t), l.end()); };
+        for (const auto& t : remove)
+        {
+            drop(c.addTags, t);
+            drop(c.removeTags, t);
+            c.removeTags.push_back(t);
+        }
+        for (const auto& t : add)
+        {
+            drop(c.addTags, OppositeVoice(t)); // the server takes both at once for a mistake
+            drop(c.addTags, t);
+            drop(c.removeTags, t);
+            c.addTags.push_back(t);
+        }
+        SetOwnTags(v, assetId, WithTagChanges(std::move(own), add, remove));
+        v.marksError.clear();
+    });
+    m_markJobs.Post([this] { RunMarks(); });
+}
+
 void CloudSession::SetHeart(const std::string& assetId, bool on)
 {
     if (assetId.empty()) return;
@@ -1203,12 +1267,36 @@ void CloudSession::RunMarks()
                 auto r = m_client->Call(*c.heart ? "PUT" : "DELETE", "/v1/me/favorites/asset/" + id, {}, nullptr, sc::Client::Auth::Required);
                 if (!r) failed = r.error();
             }
+            const bool marked = !failed;
+            if (!failed && (!c.addTags.empty() || !c.removeTags.empty()))
+            {
+                auto r = m_client->Call("PATCH", "/v1/me/tags/asset/" + id, {}, nlohmann::json{{"add", c.addTags}, {"remove", c.removeTags}}, sc::Client::Auth::Required);
+                if (!r)
+                    failed = r.error();
+                else
+                    Update([&](View& v) {
+                        const auto pub = JsonStrings(*r, "tags");
+                        for (auto& a : v.results)
+                            if (a.id == id) a.tags = pub;
+                        if (const auto it = m_heartedAssets.find(id); it != m_heartedAssets.end()) it->second.tags = pub;
+                        const auto next = m_markChanges.find(id); // changed again since
+                        auto own = JsonStrings(*r, "own");
+                        if (next != m_markChanges.end())
+                        {
+                            if (next->second.prevOwn) next->second.prevOwn = own;
+                            own = WithTagChanges(std::move(own), next->second.addTags, next->second.removeTags);
+                        }
+                        SetOwnTags(v, id, std::move(own));
+                    });
+            }
             if (!failed) continue;
             HandleSignedOutError(*failed);
-            const std::string message = MarkError(*failed);
+            const std::string message = marked ? TagError(*failed) : MarkError(*failed);
             Update([&](View& v) {
                 v.marksError = message;
                 if (m_markChanges.count(id)) return; // clicked again since: that click decides
+                if (c.prevOwn && v.ownTagsKnown) SetOwnTags(v, id, *c.prevOwn);
+                if (marked) return;
                 if (c.vote && c.prevVote)
                 {
                     if (*c.prevVote == 0)
@@ -1264,6 +1352,22 @@ bool CloudSession::LoadMarks()
             if (vote == x.end() || !vote->is_number_integer() || vote->get<int>() == 0) return; // stars only
             if (auto id = targetId(x); !id.empty()) votes[id] = vote->get<int>() > 0 ? 1 : -1;
         });
+    std::map<std::string, std::vector<std::string>> ownTags;
+    bool ownTagsKnown = false;
+    if (!err)
+    {
+        auto r = m_client->Call("GET", "/v1/me/tags", {}, nullptr, sc::Client::Auth::Required);
+        if (r)
+        {
+            ownTagsKnown = true;
+            if (const auto d = r->find("data"); d != r->end() && d->is_array())
+                for (const auto& x : *d)
+                    if (x.is_object())
+                        if (auto tags = JsonStrings(x, "tags"); !tags.empty()) ownTags[JsonString(x, "asset_id")] = std::move(tags);
+        }
+        else if (r.error().status != 404) // a server without own tags
+            err = r.error();
+    }
     if (err)
     {
         HandleSignedOutError(*err);
@@ -1274,6 +1378,10 @@ bool CloudSession::LoadMarks()
     Update([&](View& v) {
         v.hearted = std::move(hearted);
         v.votes = std::move(votes);
+        // a search made before they were known did not look at them
+        if (v.ownTags.empty() && !ownTags.empty()) ++v.catalogVersion;
+        v.ownTags = std::move(ownTags);
+        v.ownTagsKnown = ownTagsKnown;
         // clicks not sent yet stay as clicked
         for (const auto& [id, c] : m_markChanges)
         {
@@ -1290,6 +1398,15 @@ bool CloudSession::LoadMarks()
                     v.hearted.insert(id);
                 else
                     v.hearted.erase(id);
+            }
+            if (c.prevOwn)
+            {
+                const auto it = v.ownTags.find(id);
+                auto own = WithTagChanges(it == v.ownTags.end() ? std::vector<std::string>() : it->second, c.addTags, c.removeTags);
+                if (own.empty())
+                    v.ownTags.erase(id);
+                else
+                    v.ownTags[id] = std::move(own);
             }
         }
         v.marksLoaded = true;
@@ -1327,7 +1444,11 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         return fail(error.empty() ? "Cannot load your hearts" : error, true);
     }
     std::vector<std::string> ids;
-    Read([&](const View& v) { ids.assign(v.hearted.begin(), v.hearted.end()); });
+    std::map<std::string, std::vector<std::string>> ownTags;
+    Read([&](const View& v) {
+        ids.assign(v.hearted.begin(), v.hearted.end());
+        ownTags = v.ownTags;
+    });
 
     // the hearted presets: from the cache, the rest one by one (a heart list is short)
     std::vector<sc::Asset> assets;
@@ -1373,8 +1494,10 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; })) continue;
         if (!installed.count(slug)) continue;
         if (!filters.author.empty() && LowerAscii(PresetAuthor(a)) != LowerAscii(filters.author)) continue;
+        std::vector<std::string> all = a.tags;
+        if (const auto own = ownTags.find(a.id); own != ownTags.end()) all.insert(all.end(), own->second.begin(), own->second.end());
         const auto tagged = [&](const std::string& t) {
-            return std::any_of(a.tags.begin(), a.tags.end(), [&](const std::string& x) { return LowerAscii(x) == LowerAscii(t); });
+            return std::any_of(all.begin(), all.end(), [&](const std::string& x) { return LowerAscii(x) == LowerAscii(t); });
         };
         if (!std::all_of(filters.tags.begin(), filters.tags.end(), tagged) || std::any_of(filters.notTags.begin(), filters.notTags.end(), tagged)) continue;
         // as in Search, the counts of a list leave out its own filter

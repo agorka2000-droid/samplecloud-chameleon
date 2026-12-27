@@ -202,6 +202,13 @@ const std::vector<uint8_t>* UploadFileBytes(const PresetUpload& u, const std::st
 class CloudSession
 {
 public:
+    /// A tag as sample.cloud keeps it: lower case, single spaces, mono and poly in full; "" for nothing.
+    static std::string CleanTag(const std::string& tag);
+    /// monophonic for polyphonic and the other way round, else "".
+    static std::string OppositeVoice(const std::string& tag);
+    /// The user's own tags of a preset after a change: what is added takes the place of its opposite.
+    static std::vector<std::string> WithTagChanges(std::vector<std::string> own, const std::vector<std::string>& add, const std::vector<std::string>& remove);
+
     enum class Account
     {
         Checking,
@@ -287,6 +294,9 @@ public:
         bool marksLoaded = false;
         std::set<std::string> hearted;     ///< asset ids
         std::map<std::string, int> votes;  ///< asset id -> 1 like, -1 dislike
+        /// The user's own tags on presets, by asset id: only they see them (docs of sample.cloud: own tags).
+        std::map<std::string, std::vector<std::string>> ownTags;
+        bool ownTagsKnown = false;         ///< loaded; stays false with a server that has none
         std::string marksError;            ///< the last mark that did not go through, or the load that failed
 
         // the presets the user uploaded (menu on the Presets page, Upload page)
@@ -379,6 +389,9 @@ public:
     void SetVote(const std::string& assetId, int vote);
     /// Hearts a preset (adds it to the user's favorites) or takes the heart off.
     void SetHeart(const std::string& assetId, bool on);
+    /// Adds and takes off tags of the user's own on a preset; the View shows it at once. monophonic
+    /// and polyphonic replace each other.
+    void ChangeOwnTags(const std::string& assetId, const std::vector<std::string>& add, const std::vector<std::string>& remove);
     void ClearMarksError();
 
     /// Main thread: a downloaded preset to apply.
@@ -410,6 +423,8 @@ private:
     void LoadMine();
     void AddNews(PresetNews news);
     void SearchHearted(const SearchFilters& filters);
+    /// Sets the user's own tags of a preset in the View, and the tag counts with them.
+    static void SetOwnTags(View& v, const std::string& assetId, std::vector<std::string> own);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
@@ -431,6 +446,8 @@ private:
     {
         std::optional<int> vote, prevVote;
         std::optional<bool> heart, prevHeart;
+        std::vector<std::string> addTags, removeTags;
+        std::optional<std::vector<std::string>> prevOwn; ///< with addTags or removeTags
     };
     std::map<std::string, MarkChange> m_markChanges; ///< under m_mutex: not sent yet
     bool m_marksWanted = false;                      ///< under m_mutex: load the marks

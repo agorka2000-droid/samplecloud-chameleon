@@ -11,7 +11,7 @@
 
 cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudChameleon VERSION 0.1.23 LANGUAGES C CXX)
+project(SampleCloudChameleon VERSION 0.1.24 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -140,7 +140,7 @@ set(SCC_SOURCES
     src/chameleon_state.h
     src/cloud_session.cpp
     src/upload_plan.cpp
-    src/preset_sort.cpp
+    src/preset_sort.cpp src/own_tags.cpp
     src/wrapped_text.cpp
     src/wrapped_text.h
     src/phrase_book.cpp
@@ -333,7 +333,7 @@ if(SCC_BUILD_TESTS)
     set_target_properties(listen-test PROPERTIES FOLDER tools)
     add_test(NAME listen COMMAND listen-test)
 
-    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/preset_sort.cpp src/phrase_book.cpp src/host/preview_render.cpp src/chameleon_state.cpp src/host/format.cpp)
+    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/preset_sort.cpp src/own_tags.cpp src/phrase_book.cpp src/host/preview_render.cpp src/chameleon_state.cpp src/host/format.cpp)
     target_include_directories(upload-test PRIVATE src)
     # sample.cloud's phrases as GET /v1/phrases sends them (SampleCloud packages/core/src/phrases.ts)
     target_compile_definitions(upload-test PRIVATE SCC_PHRASES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tools/phrases_fixture.json")

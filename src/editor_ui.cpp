@@ -161,8 +161,8 @@ void StrikeOut(const ImVec2& pos, const std::string& text)
 }
 
 /// A pill with text: a filter in use (on: in the accent, with a cross that says a click removes
-/// it) or a tag that one can filter by. True when clicked.
-bool Chip(const char* id, const std::string& text, bool cross, bool on, bool struck = false)
+/// it) or a tag that one can filter by (outlined: the user's own). True when clicked.
+bool Chip(const char* id, const std::string& text, bool cross, bool on, bool struck = false, bool outlined = false)
 {
     const ImGuiStyle& st = ImGui::GetStyle();
     const float line = ImGui::GetTextLineHeight();
@@ -174,6 +174,7 @@ bool Chip(const char* id, const std::string& text, bool cross, bool on, bool str
     if (struck) on = false;
     const uint32_t fill = on ? (hovered ? Th().accentFillHover : Th().accentFill) : (hovered ? Th().headerHover : Th().header);
     dl->AddRectFilled(a, b, Col(fill), h * 0.5f);
+    if (outlined && !on) dl->AddRect(a, b, Col(Th().accent), h * 0.5f, 0, std::max(1.0f, line / 14.0f));
     dl->AddText(ImVec2(a.x + st.FramePadding.x, a.y + (h - line) * 0.5f), Col(struck ? Th().textDim : on ? Th().accentText : Th().text), text.c_str());
     if (struck) StrikeOut(ImVec2(a.x + st.FramePadding.x, a.y + (h - line) * 0.5f), text);
     if (cross)
@@ -191,6 +192,16 @@ bool Chip(const char* id, const std::string& text, bool cross, bool on, bool str
 bool HasTag(const std::vector<std::string>& tags, const std::string& t)
 {
     return std::any_of(tags.begin(), tags.end(), [&](const std::string& x) { return Lower(x) == Lower(t); });
+}
+
+/// A preset's public tags, then the user's own.
+std::vector<std::string> AllTags(const CloudSession::View& v, const samplecloud::Asset& a)
+{
+    std::vector<std::string> out = a.tags;
+    if (const auto own = v.ownTags.find(a.id); own != v.ownTags.end())
+        for (const auto& t : own->second)
+            if (!HasTag(out, t)) out.push_back(t);
+    return out;
 }
 
 /// Puts t into tags, or takes it out if it is there.
@@ -526,6 +537,7 @@ void EditorUi::Frame()
     }
     DrawTerms(v);
     DrawDeletePreset(v);
+    DrawOwnTags(v);
     UpdateSearch(v);
     AutoGet(v);
     AutoApply();
@@ -1811,7 +1823,9 @@ void EditorUi::DrawResults(const CloudSession::View& v)
         if (ImGui::BeginPopupContextItem())
         {
             if (ImGui::MenuItem("Open on sample.cloud")) Later([url = CloudSession::AssetPageUrl(a.id)] { platform::OpenUrl(url.c_str()); });
-            if (!m.author.empty() || !m.category.empty() || !a.tags.empty()) ImGui::Separator();
+            if (CanTag(v) && ImGui::MenuItem("Your tags...")) AskTags(v, a.id, a.title);
+            const std::vector<std::string> tags = AllTags(v, a);
+            if (!m.author.empty() || !m.category.empty() || !tags.empty()) ImGui::Separator();
             // a filter in use has its check mark here: choosing it again takes it off
             if (!m.author.empty())
             {
@@ -1823,15 +1837,15 @@ void EditorUi::DrawResults(const CloudSession::View& v)
                 const bool on = Lower(m_category) == Lower(m.category);
                 if (ImGui::MenuItem(("Filter by category: " + m.category).c_str(), nullptr, on)) m_category = on ? std::string() : m.category;
             }
-            if (!a.tags.empty() && ImGui::BeginMenu("Filter by tag"))
+            if (!tags.empty() && ImGui::BeginMenu("Filter by tag"))
             {
-                for (const auto& t : a.tags)
+                for (const auto& t : tags)
                     if (ImGui::MenuItem(t.c_str(), nullptr, HasTag(m_tags, t))) PickTag(t, false);
                 ImGui::EndMenu();
             }
-            if (!a.tags.empty() && ImGui::BeginMenu("Leave out a tag"))
+            if (!tags.empty() && ImGui::BeginMenu("Leave out a tag"))
             {
-                for (const auto& t : a.tags)
+                for (const auto& t : tags)
                     if (ImGui::MenuItem(t.c_str())) PickTag(t, true);
                 ImGui::EndMenu();
             }
@@ -1864,7 +1878,7 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     }
     ImGui::EndTable();
 
-    if (hoveredAsset) m_hoveredTags = hoveredAsset->tags; // the tag list shows them on the next frame
+    if (hoveredAsset) m_hoveredTags = AllTags(v, *hoveredAsset); // the tag list shows them on the next frame
     const samplecloud::Asset* shown = hoveredAsset ? hoveredAsset : currentAsset;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel2));
     ImGui::BeginChild("##details", ImVec2(0, detailsH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
@@ -1883,36 +1897,52 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     // the shown preset's tags along the bottom of the strip, as chips that filter by them; the text
     // above stops short of them
     float textBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
-    if (shown && !shown->tags.empty())
+    const std::vector<std::string> shownTags = shown ? AllTags(v, *shown) : std::vector<std::string>();
+    const bool canTag = shown && CanTag(v);
+    if (!shownTags.empty() || canTag)
     {
         const ImGuiStyle& st = ImGui::GetStyle();
         const float chipH = ImGui::GetTextLineHeight() + st.FramePadding.y;
-        const float right = ImGui::GetWindowContentRegionMax().x; // the marks are on the top line
+        const char* const addTag = "+ Tag";
+        const float gap = st.ItemSpacing.x * 0.5f;
+        // the marks are on the top line; the button that adds a tag keeps its place at the end
+        const float right = ImGui::GetWindowContentRegionMax().x - (canTag ? ChipWidth(addTag, false) + gap : 0.0f);
         const ImVec2 back = ImGui::GetCursorPos();
         ImGui::SetCursorPosY(ImGui::GetWindowSize().y - st.WindowPadding.y - chipH);
         textBottom = ImGui::GetCursorScreenPos().y - st.ItemSpacing.y * 0.5f;
-        const float gap = st.ItemSpacing.x * 0.5f;
         float x = ImGui::GetCursorPosX();
-        for (size_t i = 0; i < shown->tags.size(); ++i)
+        for (size_t i = 0; i < shownTags.size(); ++i)
         {
-            const std::string& t = shown->tags[i];
+            const std::string& t = shownTags[i];
+            const bool own = !HasTag(shown->tags, t);
             const bool on = HasTag(m_tags, t);
             const float w = ChipWidth(t, on);
             if (x + w > right)
             {
                 ImGui::SetCursorPosX(x);
-                ImGui::TextDisabled("+%d", int(shown->tags.size() - i));
+                const std::string more = "+" + std::to_string(shownTags.size() - i);
+                ImGui::TextDisabled("%s", more.c_str());
+                ImGui::SameLine(0, 0);
+                x = ImGui::GetCursorPosX() + gap;
                 break;
             }
             ImGui::SetCursorPosX(x);
-            const bool clicked = Chip(("##tag" + std::to_string(i)).c_str(), t, on, on);
+            const bool clicked = Chip(("##tag" + std::to_string(i)).c_str(), t, on, on, false, own);
             const bool exclude = ImGui::IsItemClicked(ImGuiMouseButton_Right) || (clicked && AltDown());
             if (clicked || exclude) PickTag(t, exclude);
             if (TipHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip(on ? "Click to take the filter by %s off\n%s: leave these presets out" : "Show only the presets tagged %s\n%s: leave them out",
-                                  t.c_str(), kExcludeHint);
+                ImGui::SetTooltip(on ? "%sClick to take the filter by %s off\n%s: leave these presets out" : "%sShow only the presets tagged %s\n%s: leave them out",
+                                  own ? "Your own tag\n" : "", t.c_str(), kExcludeHint);
             ImGui::SameLine(0, 0);
             x = ImGui::GetCursorPosX() + gap;
+        }
+        if (canTag)
+        {
+            ImGui::SetCursorPosX(x);
+            if (Chip("##addtag", addTag, false, false)) AskTags(v, shown->id, shown->title);
+            if (TipHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("%s", v.account == CloudSession::Account::SignedIn ? "Your own tags on this preset, only for you" : "Sign in to sample.cloud to tag presets");
+            ImGui::SameLine(0, 0);
         }
         ImGui::NewLine();
         ImGui::SetCursorPos(back);
@@ -2084,6 +2114,144 @@ void EditorUi::DrawTerms(const CloudSession::View& v)
     if (ImGui::Button("Decline") || !v.termsNeeded)
     {
         if (v.termsNeeded) m_plugin.Cloud().DeclineTerms();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+bool EditorUi::CanTag(const CloudSession::View& v) const
+{
+    // signed out, the button signs in; a server without own tags has no button
+    return v.ownTagsKnown || v.account == CloudSession::Account::SignedOut;
+}
+
+void EditorUi::AskTags(const CloudSession::View& v, const std::string& assetId, const std::string& title)
+{
+    if (v.account != CloudSession::Account::SignedIn)
+    {
+        m_plugin.Cloud().SignIn();
+        return;
+    }
+    m_tagAsk = TagAsk{assetId, title};
+    m_newTag[0] = 0;
+}
+
+void EditorUi::DrawOwnTags(const CloudSession::View& v)
+{
+    static const char* const kPopup = "Your tags";
+    const bool opening = m_tagAsk && !ImGui::IsPopupOpen(kPopup);
+    if (opening)
+    {
+        m_plugin.Cloud().ClearMarksError();
+        ImGui::OpenPopup(kPopup);
+    }
+    ImGui::SetNextWindowSize(ImVec2(440.0f * m_scale, 0));
+    if (!ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!m_tagAsk || !v.ownTagsKnown) // signed out meanwhile
+    {
+        m_tagAsk.reset();
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    const std::string id = m_tagAsk->id;
+    std::vector<std::string> pub, own;
+    for (const auto& a : v.results)
+        if (a.id == id) pub = a.tags;
+    if (const auto it = v.ownTags.find(id); it != v.ownTags.end()) own = it->second;
+    auto& cloud = m_plugin.Cloud();
+
+    ImGui::TextWrapped("%s", m_tagAsk->title.c_str());
+    if (!pub.empty())
+    {
+        std::string list;
+        for (const auto& t : pub) list += (list.empty() ? "Everyone sees: " : ", ") + t;
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+        ImGui::TextWrapped("%s", list.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::Spacing();
+    bool first = true;
+    const float maxW = ImGui::GetContentRegionAvail().x;
+    const auto chip = [&](const std::string& key, const std::string& text, bool cross, bool outlined, const char* tip) {
+        const std::string shown = Ellipsize(text, maxW - ChipWidth(std::string(), cross));
+        ChipFlow(first, ChipWidth(shown, cross));
+        first = false;
+        const bool clicked = Chip(key.c_str(), shown, cross, false, false, outlined);
+        if (TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tip);
+        return clicked;
+    };
+    for (const auto& t : own)
+        if (chip("##own-" + t, t, true, true, "Click to take this tag off")) cloud.ChangeOwnTags(id, {}, {t});
+    const float chipH = ImGui::GetTextLineHeight() + ImGui::GetStyle().FramePadding.y;
+    if (own.empty())
+    {
+        // as high as a line of chips: the first tag does not move what is under it
+        const float y = ImGui::GetCursorPosY();
+        ImGui::TextDisabled("No tags of your own on it yet.");
+        ImGui::SetCursorPosY(y + chipH + ImGui::GetStyle().ItemSpacing.y);
+    }
+    ImGui::Spacing();
+
+    // the voice: one or the other, a click on the chosen one takes it off
+    const float half = (maxW - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    for (const char* voice : {"polyphonic", "monophonic"})
+    {
+        const bool isPublic = HasTag(pub, voice), mine = HasTag(own, voice);
+        const bool lit = isPublic || mine;
+        if (lit) ImGui::PushStyleColor(ImGuiCol_Button, ColV(Th().accentFill));
+        ImGui::BeginDisabled(isPublic);
+        if (ImGui::Button(voice[0] == 'p' ? "Polyphonic" : "Monophonic", ImVec2(half, 0)))
+        {
+            if (mine)
+                cloud.ChangeOwnTags(id, {}, {voice});
+            else
+                cloud.ChangeOwnTags(id, {voice}, {});
+        }
+        ImGui::EndDisabled();
+        if (lit) ImGui::PopStyleColor();
+        if (voice[0] == 'p') ImGui::SameLine();
+    }
+    ImGui::Spacing();
+
+    const float addW = ImGui::CalcTextSize("Add").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (opening) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(maxW - addW - ImGui::GetStyle().ItemSpacing.x);
+    bool add = ImGui::InputTextWithHint("##newtag", "Add a tag: warm, dark, slow attack", m_newTag, sizeof m_newTag, ImGuiInputTextFlags_EnterReturnsTrue);
+    if (add) ImGui::SetKeyboardFocusHere(-1); // the next one can be typed at once
+    const std::string typed = CloudSession::CleanTag(m_newTag);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(typed.empty());
+    add |= ImGui::Button("Add");
+    ImGui::EndDisabled();
+    if (add && !typed.empty())
+    {
+        if (!HasTag(pub, typed) && !HasTag(own, typed)) cloud.ChangeOwnTags(id, {typed}, {});
+        m_newTag[0] = 0;
+    }
+    // tags that exist already, the most used first: the same word from many people counts
+    std::vector<std::pair<int64_t, std::string>> known;
+    for (const auto& [t, n] : v.tagCounts)
+        if (!HasTag(pub, t) && !HasTag(own, t) && CloudSession::OppositeVoice(t).empty() && (typed.empty() || Lower(t).find(typed) != std::string::npos)) known.push_back({n, t});
+    std::sort(known.begin(), known.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+    // two lines of them, always: the dialog keeps its size while one types
+    ImGui::BeginChild("##known", ImVec2(0, chipH * 2.0f + ImGui::GetStyle().ItemSpacing.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    first = true;
+    for (size_t i = 0; i < known.size() && i < 8; ++i)
+        if (chip("##known-" + known[i].second, known[i].second, false, false, "Add this tag"))
+        {
+            cloud.ChangeOwnTags(id, {known[i].second}, {});
+            m_newTag[0] = 0;
+        }
+    ImGui::EndChild();
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, ColV(v.marksError.empty() ? Th().textDim : Th().error));
+    ImGui::TextWrapped("%s", v.marksError.empty() ? "Only you see your tags. If many people add the same one, it may become public." : v.marksError.c_str());
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+    if (ImGui::Button("Done", ImVec2(maxW, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    {
+        m_tagAsk.reset();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();

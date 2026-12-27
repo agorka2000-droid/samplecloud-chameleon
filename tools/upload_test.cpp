@@ -38,6 +38,18 @@ void TestNotePhrase()
     CHECK(host::PhraseNotes("note", 60)[0].note == 60);
 }
 
+void TestOwnTags()
+{
+    CHECK(CloudSession::CleanTag("  #Mono ") == "monophonic");
+    CHECK(CloudSession::CleanTag("Slow \t  Attack ") == "slow attack");
+    CHECK(CloudSession::CleanTag(" # ").empty());
+    CHECK(CloudSession::OppositeVoice("polyphonic") == "monophonic" && CloudSession::OppositeVoice("warm").empty());
+    using Tags = std::vector<std::string>;
+    CHECK(CloudSession::WithTagChanges({"polyphonic", "warm"}, {"monophonic"}, {}) == Tags({"warm", "monophonic"}));
+    CHECK(CloudSession::WithTagChanges({"warm"}, {"warm", "dark"}, {"warm"}) == Tags({"warm", "dark"}));
+    CHECK(CloudSession::WithTagChanges({"warm"}, {}, {"warm", "gone"}).empty());
+}
+
 void TestSort()
 {
     auto preset = [](const char* title, const char* synth, const char* category, const char* author) {
@@ -321,6 +333,7 @@ int main()
     TestConfig();
     TestUpdate();
     TestSort();
+    TestOwnTags();
     TestBodyAndFiles();
     TestPhraseBook();
     TestFormHelpers();
