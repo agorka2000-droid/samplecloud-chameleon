@@ -152,6 +152,15 @@ void TestConfig()
     CHECK(r[1].name == "note" && r[1].phrase == "note" && r[1].root == 48);
     CHECK(r[2].name == "again" && r[2].phrase == "arp-chord" && r[2].root == 60);
 
+    // renders at another tempo have a list of their own; one with no usable tempo is dropped
+    const UploadConfig t = ParseUploadConfig({{"renders", json::array({{{"name", "preview"}, {"phrase", "category"}}, {{"name", "note"}, {"phrase", "note"}, {"root", 48}}})},
+                                              {"tempo_renders", json::array({{{"name", "note-tempo"}, {"phrase", "note"}, {"root", 48}, {"tempo", 87}},
+                                                                             {{"name", "no-tempo"}, {"phrase", "note"}}, {{"name", "fast"}, {"phrase", "note"}, {"tempo", 4000}}, "x"})}});
+    const auto tempos = RendersToMake(t, "bass", 36);
+    CHECK(tempos.size() == 3);
+    CHECK(tempos[0].tempo == 120.0 && tempos[1].tempo == 120.0);
+    CHECK(tempos[2].name == "note-tempo" && tempos[2].tempo == 87.0 && tempos[2].root == 48 && tempos[2].notes.size() == 1);
+
     // an empty list: still the preview
     const UploadConfig none = ParseUploadConfig({{"renders", json::array()}});
     CHECK(none.rendersGiven && RendersToMake(none, "chord", 36).size() == 1);

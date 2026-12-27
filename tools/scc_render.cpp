@@ -133,14 +133,14 @@ int main(int argc, char** argv)
     Format format = Format::Clap;
     if (args.size() < 3 || !ParseFormat(args[1], format))
     {
-        std::fprintf(stderr, "usage: scc-render <clap|vst3> <module> [--id ID] [--preset FILE] [--out WAV] [--save-state F] [--load-state F]\n");
+        std::fprintf(stderr, "usage: scc-render <clap|vst3> <module> [--id ID] [--preset FILE] [--out WAV] [--notes N] [--tempo BPM] [--save-state F] [--load-state F]\n");
         return 2;
     }
     const std::string modulePath = args[2];
     std::string id, preset, out = "scc_render.wav", saveState, loadState, phrase, savePreset, notesText, png;
     bool analyze = false;
     int rate = 48000, block = 512, root = 48;
-    double seconds = 3.0;
+    double seconds = 3.0, tempo = 120.0;
     for (size_t i = 3; i < args.size(); i += 2)
     {
         const std::string& k = args[i];
@@ -165,6 +165,7 @@ int main(int argc, char** argv)
         else if (k == "--root") root = std::stoi(v);
         else if (k == "--notes") notesText = v;
         else if (k == "--png") png = v;
+        else if (k == "--tempo") tempo = std::stod(v);
     }
     std::vector<Note> notes;
     if (!notesText.empty() && !ParseNotes(notesText, notes))
@@ -285,7 +286,7 @@ int main(int argc, char** argv)
 
     if (!notes.empty())
     {
-        const PhraseResult r = RenderNotes(*plugin, notes, rate, block, [&] { Pump(*plugin); });
+        const PhraseResult r = RenderNotes(*plugin, notes, rate, block, [&] { Pump(*plugin); }, nullptr, 2.0, tempo);
         plugin->StopProcessing();
         saveStateNow();
         plugin->Deactivate();
