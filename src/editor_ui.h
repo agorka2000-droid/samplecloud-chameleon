@@ -77,13 +77,14 @@ private:
     void DrawTags(const CloudSession::View& v);
     /// The heading of the synths, which folds and unfolds the list; folded, it names the picked one.
     void DrawSynthsHeading(const std::string& picked, int64_t count);
-    /// A row of the sidebar's lists: the name and how many presets it has (-1: not shown).
-    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected, bool lit = false);
+    /// A row of the sidebar's lists: the name and how many presets it has (-1: not shown); struck: its presets are left out.
+    bool FilterRow(const char* id, const std::string& name, int64_t count, bool selected, bool lit = false, bool struck = false, const char* tip = nullptr);
     bool m_synthsFolded = false; ///< Settings::synthsFolded
     std::string m_synthInView; ///< the picked synth the list was scrolled to
     std::vector<std::string> m_hoveredTags; ///< of the preset under the mouse, lit in the tag list
     int m_devHover = -1;
     bool m_rowHovered = false; ///< the mouse is over the last FilterRow
+    bool m_rowRightClicked = false; ///< the last FilterRow, by the right button
     void DrawResults(const CloudSession::View& v);
     /// The loaded synth, when sample.cloud has no presets for it; else null.
     const host::PluginDesc* HostedWithoutPresets() const;
@@ -196,7 +197,10 @@ private:
     bool m_heartedOnly = false;  ///< the presets list shows only the hearted ones
     bool m_hostedOnly = false;   ///< the loaded synth is picked in the list, and sample.cloud has no presets for it
     bool m_synthLoading = false; ///< LoadSynth queued a load that has not run yet
-    std::string m_devProductFilter; ///< SCC_EDITOR_SYNTH, applied once that product is installed and matched
+    std::string m_productWanted; ///< the project's synth filter (or SCC_EDITOR_SYNTH), applied once that product is installed and matched
+    void RestoreFilters(); ///< from the project, when the window opens
+    void KeepFilters();    ///< for the project and the next window
+    bool m_tableMade = false; ///< the results table took over the restored sort
     std::string m_devLoad;          ///< SCC_EDITOR_LOAD: part of a synth's name (lowercase), loaded once found
     bool m_wantsOverlay = false;
     // only the bar shows, over the synth's editor: its tooltips would cover the synth
@@ -206,9 +210,14 @@ private:
     std::string m_category;      ///< empty = any
     std::string m_author;        ///< the presets by this author (PresetAuthor); empty = any
     std::vector<std::string> m_tags; ///< presets with all of these tags
+    std::vector<std::string> m_notTags; ///< and with none of these: struck out in the filters
+    /// A click on a tag: into the filter or out of it; exclude (Alt or the right button): its presets are left out.
+    void PickTag(const std::string& tag, bool exclude);
     /// The filters in use as chips at the top of the sidebar (author, category, tags); a click
     /// takes one off.
     void DrawFilterChips(float width);
+    PresetSort m_sort = PresetSort::Default; ///< picked by a click on a column's header
+    bool m_sortDescending = false;
     CloudSession::SearchFilters m_searched;
     bool m_searchedOnce = false;
     std::chrono::steady_clock::time_point m_queryChanged{};

@@ -126,6 +126,10 @@ public:
     /// What the upload form is for: the synth and the patch's defaults. A draft for another key is not
     /// shown: the form starts again for a new sound.
     std::string UploadKey(const UploadDefaults& d) const;
+    /// The Presets page's filters as last left, saved with the project (main thread). They do not mark
+    /// it changed: looking through presets is no edit.
+    const BrowserFilters& GetBrowserFilters() const { return m_browser; }
+    void SetBrowserFilters(BrowserFilters f) { m_browser = std::move(f); }
     /// The upload form as last left, saved with the project (UploadDraft).
     UploadDraft GetUploadDraft() const;
     /// Keeps the form's draft. The project is marked changed by an edit of the draft for the same sound,
@@ -242,6 +246,30 @@ private:
     host::HostedPlugin* m_live = nullptr;
     bool m_liveStarted = false; ///< StartProcessing ran on m_live (under m_audioMutex)
 
+    // A synth loaded for a preset stays silent until the preset is in it: otherwise its start sound is
+    // heard in between. It runs meanwhile, since some synths take a state in process(), without new notes.
+    enum Quiet : int
+    {
+        kPlays,
+        kSilent,
+        kSettles ///< the preset is in: silent until m_quietUntil
+    };
+    static constexpr std::chrono::milliseconds kSettleTime{100};
+    std::atomic<int> m_quiet{kPlays};
+    /// By the clock, not by the frames played: a DAW that was stopped meanwhile plays its first note.
+    std::atomic<std::chrono::steady_clock::time_point> m_quietUntil{};
+    bool m_quietSwaps = false; ///< main thread: Swap puts the next synth in silent
+    void TestSwitch();
+    /// While it lives a synth that is swapped in stays silent; the end lets it play, whatever happened.
+    struct QuietSwaps
+    {
+        ChameleonPlugin& p;
+        explicit QuietSwaps(ChameleonPlugin& plugin) : p(plugin) { p.m_quietSwaps = true; }
+        ~QuietSwaps();
+        QuietSwaps(const QuietSwaps&) = delete;
+        QuietSwaps& operator=(const QuietSwaps&) = delete;
+    };
+
     ChameleonState m_missing; ///< a project's plugin that is not loaded: kept as it was for saving
     std::string m_missingReason;
     PresetInfo m_preset;
@@ -296,6 +324,7 @@ private:
     void FollowPreset(bool deleted, const std::string& assetId, const std::string& title, int revision);
     std::array<std::string, 4> m_uploadFrom; ///< synth id, then asset id, title and path of the preset, when the upload began
     std::unique_ptr<UploadFormFill> m_uploadFill;
+    BrowserFilters m_browser;
     mutable std::mutex m_uploadDraftMutex;
     UploadDraft m_uploadDraft;
     std::atomic<uint64_t> m_uploadDraftLoads{0};

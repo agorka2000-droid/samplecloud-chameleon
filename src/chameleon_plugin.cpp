@@ -469,6 +469,11 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
         default: break;
         }
     }
+    int quiet = m_quiet.load();
+    if (quiet == kSettles && std::chrono::steady_clock::now() >= m_quietUntil.load() && m_quiet.compare_exchange_strong(quiet, kPlays)) quiet = kPlays;
+    if (quiet != kPlays) // a note begun now would go on in the preset with a voice of the start sound
+        m_events.erase(std::remove_if(m_events.begin(), m_events.end(), [](const host::MidiEvent& e) { return (e.data[0] & 0xF0) == 0x90 && e.data[2] > 0; }),
+                       m_events.end());
     CollectParamChanges(in, frames);
     host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
     TakeMcpChanges(edits);
@@ -488,6 +493,10 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     if (!block.transport.valid || block.transport.playing) m_samplePos += frames;
 
     m_live->Process(block);
+    if (quiet != kPlays)
+    {
+        for (float* ch : block.out) std::memset(ch, 0, sizeof(float) * frames);
+    }
     MeasurePeaks(block.out, out[1] ? 2 : 1, frames);
     EmitEdits(edits, pr->out_events);
     if (pr->audio_outputs_count > 0) pr->audio_outputs[0].constant_mask = 0;
@@ -847,6 +856,7 @@ void ChameleonPlugin::Swap(std::unique_ptr<host::HostedPlugin> next)
         if (m_live && m_liveStarted) m_live->StopProcessing();
         m_live = m_hosted.get();
         m_liveStarted = false;
+        m_quiet.store(m_quietSwaps ? kSilent : kPlays);
     }
     if (old)
     {
@@ -857,6 +867,37 @@ void ChameleonPlugin::Swap(std::unique_ptr<host::HostedPlugin> next)
     MapParams(nullptr);
     if (m_editor) OpenHostedEditor();
     CheckLatency();
+}
+
+void ChameleonPlugin::TestSwitch()
+{
+    // Development aid: SCC_SWITCH_SYNTH=<CLAP id>|<module>|<preset file> loads that synth for that preset
+    // while the DAW plays, as a click on a preset of another synth does (tests).
+    static const char* const spec = std::getenv("SCC_SWITCH_SYNTH");
+    static bool done = false;
+    if (!spec || done || !m_active) return;
+    done = true;
+    const std::string s = spec;
+    const size_t a = s.find('|'), b = s.find('|', a + 1);
+    if (a == std::string::npos || b == std::string::npos) return;
+    host::PluginDesc desc;
+    desc.format = host::Format::Clap;
+    desc.id = desc.name = s.substr(0, a);
+    desc.path = s.substr(a + 1, b - a - 1);
+    PresetInfo info;
+    info.path = s.substr(b + 1);
+    info.title = "Test";
+    std::string error;
+    const QuietSwaps quiet(*this);
+    if (LoadHosted(desc, error)) ApplyPreset(info, error);
+}
+
+ChameleonPlugin::QuietSwaps::~QuietSwaps()
+{
+    p.m_quietSwaps = false;
+    p.m_quietUntil.store(std::chrono::steady_clock::now() + kSettleTime);
+    int silent = kSilent;
+    p.m_quiet.compare_exchange_strong(silent, kSettles);
 }
 
 void ChameleonPlugin::CheckLatency()
@@ -1164,6 +1205,7 @@ void ChameleonPlugin::Idle()
     TakeTouched();
     // the synth's own edits outside process (its editor while the host is stopped): ask for a flush
     if (m_hosted && m_hosted->WantsFlush()) m_hostRequests.RequestParamFlush();
+    TestSwitch();
     if (!m_cloud) return;
     while (auto news = m_cloud->TakePresetNews()) FollowPreset(news->deleted, news->assetId, news->title, news->revision);
     auto load = m_cloud->TakeLoad();
@@ -1187,6 +1229,7 @@ void ChameleonPlugin::Idle()
     const char* savedFrom = kind == host::PresetKind::VstPreset ? "vst3" : kind == host::PresetKind::ClapState ? "clap" : nullptr;
     const bool hostedFits = m_hosted && (product == products.end() || PluginIsProduct(m_hosted->Desc(), *product));
     std::string error;
+    const QuietSwaps quiet(*this);
     if (!hostedFits && product != products.end())
     {
         const auto installed = MatchInstalled({*product}, PluginRegistry::Instance().Plugins(false));
@@ -1228,11 +1271,16 @@ bool ChameleonPlugin::StateSave(const clap_ostream* stream)
         s.preset = m_preset;
         s.params = SlotMap();
         s.upload = GetUploadDraft();
+        s.browser = m_browser;
         if (!m_hosted->SaveState(s.blob)) s.blob.clear();
         bytes = SerializeChameleonState(s);
     }
     else
-        bytes = SerializeChameleonState(m_missing); // a missing plugin's state goes back as it came
+    {
+        ChameleonState s = m_missing; // a missing plugin's state goes back as it came
+        s.browser = m_browser;
+        bytes = SerializeChameleonState(s);
+    }
     size_t done = 0;
     while (done < bytes.size())
     {
@@ -1263,6 +1311,8 @@ bool ChameleonPlugin::StateLoad(const clap_istream* stream)
         m_uploadDraft = s.upload;
     }
     ++m_uploadDraftLoads;
+    // not under an open window (an undo in the DAW): the user is looking through that list
+    if (!m_editor) m_browser = s.browser;
     if (!s.hasPlugin)
     {
         UnloadHosted();

@@ -152,9 +152,17 @@ void ChipFlow(bool first, float w)
     if (ImGui::GetItemRectMax().x + gap + w <= right) ImGui::SameLine(0, gap);
 }
 
+/// A line through text drawn at pos: a tag whose presets are left out.
+void StrikeOut(const ImVec2& pos, const std::string& text)
+{
+    const float line = ImGui::GetTextLineHeight(), y = std::floor(pos.y + line * 0.56f) + 0.5f;
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x - 1.0f, y), ImVec2(pos.x + ImGui::CalcTextSize(text.c_str()).x + 1.0f, y), Col(Th().text),
+                                        std::max(1.0f, line / 12.0f));
+}
+
 /// A pill with text: a filter in use (on: in the accent, with a cross that says a click removes
 /// it) or a tag that one can filter by. True when clicked.
-bool Chip(const char* id, const std::string& text, bool cross, bool on)
+bool Chip(const char* id, const std::string& text, bool cross, bool on, bool struck = false)
 {
     const ImGuiStyle& st = ImGui::GetStyle();
     const float line = ImGui::GetTextLineHeight();
@@ -163,9 +171,11 @@ bool Chip(const char* id, const std::string& text, bool cross, bool on)
     const bool hovered = ImGui::IsItemHovered();
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (struck) on = false;
     const uint32_t fill = on ? (hovered ? Th().accentFillHover : Th().accentFill) : (hovered ? Th().headerHover : Th().header);
     dl->AddRectFilled(a, b, Col(fill), h * 0.5f);
-    dl->AddText(ImVec2(a.x + st.FramePadding.x, a.y + (h - line) * 0.5f), Col(on ? Th().accentText : Th().text), text.c_str());
+    dl->AddText(ImVec2(a.x + st.FramePadding.x, a.y + (h - line) * 0.5f), Col(struck ? Th().textDim : on ? Th().accentText : Th().text), text.c_str());
+    if (struck) StrikeOut(ImVec2(a.x + st.FramePadding.x, a.y + (h - line) * 0.5f), text);
     if (cross)
     {
         const float r = line * 0.2f;
@@ -192,6 +202,15 @@ void ToggleTag(std::vector<std::string>& tags, const std::string& t)
     else
         tags.push_back(t);
 }
+
+/// The click just handled asks to leave a tag out: with Alt (Option on a Mac).
+bool AltDown() { return ImGui::GetIO().KeyAlt; }
+
+#ifdef __APPLE__
+constexpr const char* kExcludeHint = "Option-click or right-click";
+#else
+constexpr const char* kExcludeHint = "Alt+click or right-click";
+#endif
 
 const char* FormatLabel(host::Format f) { return f == host::Format::Clap ? "CLAP" : "VST3"; }
 
@@ -297,6 +316,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     UseTheme(GetSettings().theme);
     m_synthsFolded = GetSettings().synthsFolded;
     if (std::getenv("SCC_EDITOR_SYNTHS_FOLDED")) m_synthsFolded = true;
+    RestoreFilters();
     // Development aids for screenshots from the test host: a page, a theme (not saved).
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strncmp(page, "settings", 8) == 0)
     {
@@ -309,7 +329,7 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     }
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "upload") == 0 && m_plugin.Hosted()) OpenUpload();
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
-    if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_devProductFilter = synth; // set once the synth is matched
+    if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_productWanted = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
     if (const char* sel = std::getenv("SCC_EDITOR_SELECT")) m_devSelect = std::atoi(sel);
     if (const char* hover = std::getenv("SCC_EDITOR_HOVER")) m_devHover = std::atoi(hover); // the n-th result, as if under the mouse
@@ -604,23 +624,62 @@ void EditorUi::UpdateInstalled(const CloudSession::View& v)
     if (!m_productFilter.empty() &&
         std::none_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_productFilter; }))
         m_productFilter.clear();
-    if (!m_devProductFilter.empty() &&
-        std::any_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_devProductFilter; }))
+    if (!m_productWanted.empty() &&
+        std::any_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_productWanted; }))
     {
-        m_productFilter = m_devProductFilter;
-        m_devProductFilter.clear();
+        m_productFilter = m_productWanted;
+        m_productWanted.clear();
     }
+}
+
+namespace
+{
+constexpr std::pair<PresetSort, const char*> kSortNames[] = {
+    {PresetSort::Title, "title"}, {PresetSort::Synth, "synth"}, {PresetSort::Category, "category"}, {PresetSort::Author, "author"}};
+}
+
+void EditorUi::RestoreFilters()
+{
+    const BrowserFilters& f = m_plugin.GetBrowserFilters();
+    snprintf(m_query, sizeof m_query, "%s", f.query.c_str());
+    m_category = f.category;
+    m_author = f.author;
+    m_tags = f.tags;
+    m_notTags = f.notTags;
+    m_productWanted = f.product;
+    m_heartedOnly = f.hearted;
+    for (const auto& [sort, name] : kSortNames)
+        if (f.sort == name) m_sort = sort, m_sortDescending = f.descending;
+}
+
+void EditorUi::KeepFilters()
+{
+    BrowserFilters f;
+    f.query = m_query;
+    f.category = m_category;
+    f.author = m_author;
+    f.tags = m_tags;
+    f.notTags = m_notTags;
+    f.product = m_productFilter.empty() ? m_productWanted : m_productFilter; // not matched yet: kept as it was
+    f.hearted = m_heartedOnly;
+    for (const auto& [sort, name] : kSortNames)
+        if (m_sort == sort) f.sort = name, f.descending = m_sortDescending;
+    m_plugin.SetBrowserFilters(std::move(f));
 }
 
 void EditorUi::UpdateSearch(const CloudSession::View& v)
 {
+    KeepFilters();
     if (!v.productsLoaded || v.productsLoading) return; // the fresh list says which filter the server takes
     CloudSession::SearchFilters f;
     f.q = m_query;
     f.category = m_category;
     f.author = m_author;
     f.tags = m_tags;
+    f.notTags = m_notTags;
     f.heartedOnly = m_heartedOnly;
+    f.sort = m_sort;
+    f.descending = m_sortDescending;
     for (const auto& p : m_installed)
     {
         f.installed.push_back(p.product.slug);
@@ -1268,14 +1327,30 @@ void EditorUi::DrawNothingInstalled(const CloudSession::View& v)
     }
 }
 
+void EditorUi::PickTag(const std::string& tag, bool exclude)
+{
+    if (HasTag(m_notTags, tag))
+    {
+        ToggleTag(m_notTags, tag); // either click takes it off
+        return;
+    }
+    if (!exclude)
+    {
+        ToggleTag(m_tags, tag);
+        return;
+    }
+    if (HasTag(m_tags, tag)) ToggleTag(m_tags, tag);
+    m_notTags.push_back(tag);
+}
+
 void EditorUi::DrawFilterChips(float)
 {
-    if (m_author.empty() && m_category.empty() && m_tags.empty()) return;
+    if (m_author.empty() && m_category.empty() && m_tags.empty() && m_notTags.empty()) return;
     ImGui::PushFont(m_fontLabel);
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("FILTERS");
     ImGui::PopFont();
-    if (int(!m_author.empty()) + int(!m_category.empty()) + int(m_tags.size()) > 1)
+    if (int(!m_author.empty()) + int(!m_category.empty()) + int(m_tags.size() + m_notTags.size()) > 1)
     {
         const char* clear = "Clear all";
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(clear).x - ImGui::GetStyle().FramePadding.x * 2);
@@ -1284,17 +1359,18 @@ void EditorUi::DrawFilterChips(float)
             m_author.clear();
             m_category.clear();
             m_tags.clear();
+            m_notTags.clear();
             return;
         }
     }
     const float maxW = ImGui::GetContentRegionAvail().x;
     bool first = true;
     // one chip: its text cut to the sidebar's width; true when clicked (to take it off)
-    auto chip = [&](const char* id, const std::string& text, const char* tip) {
+    auto chip = [&](const char* id, const std::string& text, const char* tip, bool struck = false) {
         const std::string shown = Ellipsize(text, maxW - ChipWidth(std::string(), true));
         ChipFlow(first, ChipWidth(shown, true));
         first = false;
-        const bool clicked = Chip(id, shown, true, true);
+        const bool clicked = Chip(id, shown, true, true, struck);
         if (TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s\nClick to take this filter off.", tip);
         return clicked;
     };
@@ -1303,9 +1379,26 @@ void EditorUi::DrawFilterChips(float)
     for (size_t i = 0; i < m_tags.size(); ++i)
     {
         const std::string id = "##f-tag" + std::to_string(i);
-        if (chip(id.c_str(), "#" + m_tags[i], ("Presets tagged " + m_tags[i]).c_str()))
+        const std::string tag = m_tags[i];
+        const bool clicked = chip(id.c_str(), "#" + tag, ("Presets tagged " + tag + "\n" + kExcludeHint + ": leave these presets out instead.").c_str());
+        const bool exclude = ImGui::IsItemClicked(ImGuiMouseButton_Right) || (clicked && AltDown());
+        if (clicked || exclude)
         {
-            m_tags.erase(m_tags.begin() + std::ptrdiff_t(i));
+            PickTag(tag, exclude);
+            break;
+        }
+    }
+    for (size_t i = 0; i < m_notTags.size(); ++i)
+    {
+        const std::string id = "##f-not" + std::to_string(i);
+        const std::string tag = m_notTags[i];
+        const bool clicked =
+            chip(id.c_str(), "#" + tag, ("Presets tagged " + tag + " are left out\n" + kExcludeHint + ": show only these presets instead.").c_str(), true);
+        const bool include = ImGui::IsItemClicked(ImGuiMouseButton_Right) || (clicked && AltDown());
+        if (clicked || include)
+        {
+            ToggleTag(m_notTags, tag);
+            if (include) m_tags.push_back(tag);
             break;
         }
     }
@@ -1474,7 +1567,7 @@ void EditorUi::DrawSynths(const CloudSession::View& v, int64_t all, const host::
     }
 }
 
-bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected, bool lit)
+bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count, bool selected, bool lit, bool struck, const char* tip)
 {
     // the name cut so that its count always shows
     const std::string n = count >= 0 ? std::to_string(count) : std::string();
@@ -1487,14 +1580,18 @@ bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count,
     const bool clicked = ImGui::Selectable((std::string("##") + id + name).c_str(), selected);
     ImGui::PopStyleVar();
     m_rowHovered = ImGui::IsItemHovered();
-    if (shown != name && TipHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", name.c_str());
+    m_rowRightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    if ((shown != name || tip) && TipHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s%s%s", shown != name ? name.c_str() : "", shown != name && tip ? "\n" : "", tip ? tip : "");
     ImGui::SameLine(left + inset);
     if (lit)
     {
         const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddRectFilled(lo, ImVec2(lo.x + 3.0f * m_scale, hi.y), ImGui::GetColorU32(ColV(Th().accent)));
     }
-    ImGui::TextColored(ColV(lit ? Th().accentText : Th().text), "%s", shown.c_str());
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::TextColored(ColV(struck ? Th().textDim : lit ? Th().accentText : Th().text), "%s", shown.c_str());
+    if (struck) StrikeOut(at, shown);
     if (!n.empty())
     {
         ImGui::SameLine();
@@ -1505,13 +1602,17 @@ bool EditorUi::FilterRow(const char* id, const std::string& name, int64_t count,
 
 void EditorUi::DrawTags(const CloudSession::View& v)
 {
-    // the ones in use first, then the most used; a click adds one to the filter or takes it off
+    // the ones in use first, then the ones left out, then the most used; a click adds one to the
+    // filter or takes it off, with Alt or the right button it leaves the tag's presets out
     std::vector<std::pair<std::string, int64_t>> tags(v.tagCounts.begin(), v.tagCounts.end());
     for (const auto& t : m_tags)
         if (std::none_of(tags.begin(), tags.end(), [&](const auto& x) { return Lower(x.first) == Lower(t); })) tags.push_back({t, v.searching ? -1 : 0});
+    for (const auto& t : m_notTags)
+        if (std::none_of(tags.begin(), tags.end(), [&](const auto& x) { return Lower(x.first) == Lower(t); })) tags.push_back({t, -1});
     std::sort(tags.begin(), tags.end(), [&](const auto& a, const auto& b) {
-        const bool onA = HasTag(m_tags, a.first), onB = HasTag(m_tags, b.first);
-        if (onA != onB) return onA;
+        const auto rank = [&](const std::string& t) { return HasTag(m_tags, t) ? 0 : HasTag(m_notTags, t) ? 1 : 2; };
+        const int rankA = rank(a.first), rankB = rank(b.first);
+        if (rankA != rankB) return rankA < rankB;
         return a.second != b.second ? a.second > b.second : Lower(a.first) < Lower(b.first);
     });
     if (tags.empty())
@@ -1520,9 +1621,18 @@ void EditorUi::DrawTags(const CloudSession::View& v)
         ImGui::TextDisabled("%s", v.searching ? "Loading..." : "None");
     }
     std::string toggled;
+    bool exclude = false;
+    const std::string leaveOut = std::string(kExcludeHint) + ": leave out the presets with this tag";
     for (const auto& [name, n] : tags)
-        if (FilterRow("t", name, v.tagCountsPartial ? -1 : n, HasTag(m_tags, name), HasTag(m_hoveredTags, name))) toggled = name;
-    if (!toggled.empty()) ToggleTag(m_tags, toggled);
+    {
+        const bool out = HasTag(m_notTags, name);
+        const bool clicked = FilterRow("t", name, v.tagCountsPartial || out ? -1 : n, HasTag(m_tags, name), HasTag(m_hoveredTags, name), out,
+                                       out ? "The presets with this tag are left out. Click to bring them back." : leaveOut.c_str());
+        if (!clicked && !m_rowRightClicked) continue;
+        toggled = name;
+        exclude = m_rowRightClicked || AltDown();
+    }
+    if (!toggled.empty()) PickTag(toggled, exclude);
 }
 
 void EditorUi::DrawCategories(const CloudSession::View& v)
@@ -1636,7 +1746,8 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     const InstalledProduct* hostedProduct = hosted ? ProductOf(m_installed, hosted->Desc()) : nullptr;
     // PadOuterX: without outer borders a table puts the first column's text right at its left edge
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable |
-                                  ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
+                                  ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_Sortable |
+                                  ImGuiTableFlags_SortTristate;
     // A strip of fixed height under the table describes the preset under the mouse (or the loaded one),
     // so nothing floats over the neighbouring rows.
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -1646,14 +1757,37 @@ void EditorUi::DrawResults(const CloudSession::View& v)
     const samplecloud::Asset* currentAsset = nullptr;
     if (!ImGui::BeginTable("##results", 5, flags, ImVec2(0, tableH))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Preset", ImGuiTableColumnFlags_WidthStretch, 3.0f);
-    ImGui::TableSetupColumn("Synth", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-    ImGui::TableSetupColumn("Author", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+    // A click on a header sorts by that column, the next one turns the order around, the third takes it
+    // off. Without words to search the list is by title already, so there Preset starts from Z.
+    const auto column = [&](const char* name, PresetSort sort, float weight) {
+        ImGuiTableColumnFlags f = ImGuiTableColumnFlags_WidthStretch;
+        if (!m_tableMade && m_sort == sort) // the sort of the last window
+            f |= ImGuiTableColumnFlags_DefaultSort | (m_sortDescending ? ImGuiTableColumnFlags_PreferSortDescending : ImGuiTableColumnFlags_None);
+        else if (sort == PresetSort::Title && m_searched.q.empty())
+            f |= ImGuiTableColumnFlags_PreferSortDescending;
+        ImGui::TableSetupColumn(name, f, weight);
+    };
+    column("Preset", PresetSort::Title, 3.0f);
+    column("Synth", PresetSort::Synth, 1.4f);
+    column("Category", PresetSort::Category, 1.4f);
+    column("Author", PresetSort::Author, 1.6f);
     // the user's own like or dislike and heart, as a reminder: rating is on the loaded preset (top bar)
-    ImGui::TableSetupColumn("##marks", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize,
+    ImGui::TableSetupColumn("##marks", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize | ImGuiTableColumnFlags_NoSort,
                             ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().ItemSpacing.x);
     ImGui::TableHeadersRow();
+    m_tableMade = true;
+    if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsDirty)
+    {
+        // the server sorts: the list here is only its first pages (UpdateSearch asks for the new order)
+        static constexpr PresetSort kColumns[] = {PresetSort::Title, PresetSort::Synth, PresetSort::Category, PresetSort::Author};
+        const ImGuiTableColumnSortSpecs* by = specs->SpecsCount > 0 && specs->Specs[0].ColumnIndex < 4 ? &specs->Specs[0] : nullptr;
+        const PresetSort sort = by ? kColumns[by->ColumnIndex] : PresetSort::Default;
+        const bool descending = by && by->SortDirection == ImGuiSortDirection_Descending;
+        if (sort != m_sort || descending != m_sortDescending) ImGui::SetScrollY(0.0f);
+        m_sort = sort;
+        m_sortDescending = descending;
+        specs->SpecsDirty = false;
+    }
     // SCC_EDITOR_SELECT=<n>: the n-th result stands for the loaded preset (screenshots)
     const std::string& current = m_devSelect >= 0 && size_t(m_devSelect) < v.results.size() ? v.results[size_t(m_devSelect)].id
                                                                                              : m_plugin.Preset().assetId;
@@ -1692,7 +1826,13 @@ void EditorUi::DrawResults(const CloudSession::View& v)
             if (!a.tags.empty() && ImGui::BeginMenu("Filter by tag"))
             {
                 for (const auto& t : a.tags)
-                    if (ImGui::MenuItem(t.c_str(), nullptr, HasTag(m_tags, t))) ToggleTag(m_tags, t);
+                    if (ImGui::MenuItem(t.c_str(), nullptr, HasTag(m_tags, t))) PickTag(t, false);
+                ImGui::EndMenu();
+            }
+            if (!a.tags.empty() && ImGui::BeginMenu("Leave out a tag"))
+            {
+                for (const auto& t : a.tags)
+                    if (ImGui::MenuItem(t.c_str())) PickTag(t, true);
                 ImGui::EndMenu();
             }
             if (const auto own = v.mine.find(a.id); own != v.mine.end())
@@ -1765,9 +1905,12 @@ void EditorUi::DrawResults(const CloudSession::View& v)
                 break;
             }
             ImGui::SetCursorPosX(x);
-            if (Chip(("##tag" + std::to_string(i)).c_str(), t, on, on)) ToggleTag(m_tags, t);
+            const bool clicked = Chip(("##tag" + std::to_string(i)).c_str(), t, on, on);
+            const bool exclude = ImGui::IsItemClicked(ImGuiMouseButton_Right) || (clicked && AltDown());
+            if (clicked || exclude) PickTag(t, exclude);
             if (TipHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip(on ? "Click to take the filter by %s off" : "Show only the presets tagged %s", t.c_str());
+                ImGui::SetTooltip(on ? "Click to take the filter by %s off\n%s: leave these presets out" : "Show only the presets tagged %s\n%s: leave them out",
+                                  t.c_str(), kExcludeHint);
             ImGui::SameLine(0, 0);
             x = ImGui::GetCursorPosX() + gap;
         }

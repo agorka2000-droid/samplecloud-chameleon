@@ -31,6 +31,21 @@ std::string Str(const nlohmann::json& j, const char* k)
     const auto it = j.find(k);
     return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
+
+bool Flag(const nlohmann::json& j, const char* k)
+{
+    const auto it = j.find(k);
+    return it != j.end() && it->is_boolean() && it->get<bool>();
+}
+
+std::vector<std::string> Strs(const nlohmann::json& j, const char* k)
+{
+    std::vector<std::string> out;
+    if (const auto it = j.find(k); it != j.end() && it->is_array())
+        for (const auto& x : *it)
+            if (x.is_string()) out.push_back(x.get<std::string>());
+    return out;
+}
 } // namespace
 
 std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
@@ -60,6 +75,9 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
         j["upload_draft"] = {{"opened_for", s.upload.openedFor}, {"title", s.upload.title},     {"description", s.upload.description},
                               {"tags", s.upload.tags},           {"category", s.upload.category}, {"license", s.upload.license},
                               {"author", s.upload.author},       {"public", s.upload.makePublic},  {"update_id", s.upload.updateId}};
+    if (const BrowserFilters& b = s.browser; b != BrowserFilters{})
+        j["browser"] = {{"query", b.query}, {"category", b.category}, {"author", b.author}, {"product", b.product}, {"tags", b.tags},
+                        {"not_tags", b.notTags}, {"hearted", b.hearted}, {"sort", b.sort}, {"descending", b.descending}};
     const std::string text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     std::vector<uint8_t> out = {'S', 'C', 'C', 'H'};
@@ -119,8 +137,19 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
         out.upload.license = Str(*p, "license");
         out.upload.author = Str(*p, "author");
         out.upload.updateId = Str(*p, "update_id");
-        const auto pub = p->find("public");
-        out.upload.makePublic = pub != p->end() && pub->is_boolean() && pub->get<bool>();
+        out.upload.makePublic = Flag(*p, "public");
+    }
+    if (const auto p = j.find("browser"); p != j.end() && p->is_object())
+    {
+        out.browser.query = Str(*p, "query");
+        out.browser.category = Str(*p, "category");
+        out.browser.author = Str(*p, "author");
+        out.browser.product = Str(*p, "product");
+        out.browser.tags = Strs(*p, "tags");
+        out.browser.notTags = Strs(*p, "not_tags");
+        out.browser.hearted = Flag(*p, "hearted");
+        out.browser.sort = Str(*p, "sort");
+        out.browser.descending = Flag(*p, "descending");
     }
     return true;
 }

@@ -10,12 +10,13 @@
 // slot a value with the first notes and reads it back after the render, through the synth.
 // --serve keeps the instance running (audio blocks in real time, the main thread pumped) for a
 // while: with SCC_MCP_PORT and SCC_MCP_TOKEN set, an MCP client can drive it meanwhile.
+// --audio-thread plays the blocks on a thread of their own, as a DAW does; the peak of it all is printed.
 // --serve-wav records it, holding A3 (220 Hz) all along: a pitch check for what the client does.
 //
 //   scc-test-host <Chameleon.clap> [--plugin <clap|vst3> <id> <module path>] [--preset <file>]
 //                 [--load <state file>] [--save <state file>] [--out <wav>] [--seconds <s>]
 //                 [--gui <seconds>] [--gui-audio] [--gui-scale <factor>] [--window-shot <bmp>] [--rate <hz>] [--block <frames>]
-//                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>] [--serve-wav <wav>]
+//                 [--params] [--set-param <slot> <0..1>] [--serve <seconds>] [--audio-thread] [--serve-wav <wav>]
 //
 // Exit code 0 when the render is not silent (or with no --out), 1 when it is, 2 on errors.
 
@@ -27,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -332,7 +334,7 @@ int main(int argc, char** argv)
         return 2;
     }
     std::string pluginFormat, pluginId, pluginPath, preset, loadFile, saveFile, outFile, windowShot, serveWav, transport;
-    bool listParams = false, guiAudio = false;
+    bool listParams = false, guiAudio = false, audioThread = false;
     int setSlot = -1;
     double setValue = 0.0;
     double seconds = 3.0, guiSeconds = 0.0, serveSeconds = 0.0, guiScale = 1.0;
@@ -362,6 +364,7 @@ int main(int argc, char** argv)
         else if (a == "--block") block = uint32_t(std::atoi(next().c_str()));
         else if (a == "--params") listParams = true;
         else if (a == "--serve") serveSeconds = std::atof(next().c_str());
+        else if (a == "--audio-thread") audioThread = true;
         else if (a == "--serve-wav") serveWav = next();
         else if (a == "--set-param")
         {
@@ -471,9 +474,9 @@ int main(int argc, char** argv)
         bool held = false;
         const auto start = std::chrono::steady_clock::now();
         uint64_t done = 0;
-        while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(serveSeconds))
-        {
-            // audio in real time, the main thread in between
+        float peak = 0.0f, last = 0.0f; // of everything, and of the last block
+        // audio in real time, the main thread in between or meanwhile
+        auto play = [&] {
             const double due = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() * rate;
             while (double(done) < due)
             {
@@ -487,6 +490,9 @@ int main(int argc, char** argv)
                     held = true;
                 }
                 plugin->process(plugin, &pr);
+                last = 0.0f;
+                for (const float x : left) last = std::max(last, std::fabs(x));
+                peak = std::max(peak, last);
                 pr.steady_time += block;
                 done += block;
                 if (!serveWav.empty())
@@ -496,11 +502,25 @@ int main(int argc, char** argv)
                         served.push_back(right[i]);
                     }
             }
+        };
+        auto running = [&] { return std::chrono::steady_clock::now() - start < std::chrono::duration<double>(serveSeconds); };
+        std::thread audio;
+        if (audioThread)
+            audio = std::thread([&] {
+                while (running())
+                {
+                    play();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            });
+        while (running())
+        {
+            if (!audioThread) play();
             PumpMessages(plugin);
-#ifdef _WIN32
-            Sleep(2);
-#endif
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
+        if (audio.joinable()) audio.join();
+        std::printf("served: peak %.2f, at the end %.2f\n", peak, last);
         plugin->stop_processing(plugin);
         plugin->deactivate(plugin);
         if (!serveWav.empty() && !WriteWav(serveWav, served, rate)) std::fprintf(stderr, "cannot write %s\n", serveWav.c_str());

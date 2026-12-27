@@ -550,6 +550,8 @@ private:
         if (self->m_ctx)
         {
             ContextScope scope(self->m_ctx);
+            // Alt may have gone down while the host had the keyboard: a click carries its state now
+            if (msg == WM_LBUTTONDOWN) ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, GetKeyState(VK_MENU) < 0);
             if (ImGui_ImplWin32_WndProcHandlerEx(hwnd, msg, wParam, lParam, ImGui::GetIO())) return 1;
         }
 

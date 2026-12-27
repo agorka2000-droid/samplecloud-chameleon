@@ -65,6 +65,19 @@ std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j);
 /// field (preset.author), else the asset's author.
 std::string PresetAuthor(const samplecloud::Asset& a);
 
+/// The column the presets are ordered by. Default: by title, or the best matches first when words are searched.
+enum class PresetSort
+{
+    Default,
+    Title,
+    Synth,
+    Category,
+    Author
+};
+/// Orders presets as the server does: by the column, then by synth and title, so that the presets of
+/// one synth stay together; presets without a value come last in both directions.
+void SortPresets(std::vector<samplecloud::Asset>& items, PresetSort by, bool descending);
+
 /// A render the server wants made for each uploaded preset (upload-config "renders"): its name, and a
 /// phrase at root, or "category": the chosen category's phrase and root. RendersToMake fills in the
 /// notes to play (phrase_book.h) and the longest tail.
@@ -205,11 +218,14 @@ public:
         std::string category;             ///< preset category ("Leads"); empty = any
         std::string author;               ///< the presets by this author (PresetAuthor); empty = any
         std::vector<std::string> tags;    ///< presets with all of these tags
+        std::vector<std::string> notTags; ///< and with none of these
         bool heartedOnly = false;         ///< only the presets the user hearted (favorites)
+        PresetSort sort = PresetSort::Default;
+        bool descending = false; ///< with a sort picked: Z to A
         bool operator==(const SearchFilters& o) const
         {
-            return q == o.q && plugins == o.plugins && installed == o.installed && category == o.category && author == o.author && tags == o.tags &&
-                   heartedOnly == o.heartedOnly;
+            return q == o.q && plugins == o.plugins && installed == o.installed && category == o.category && author == o.author && tags == o.tags && notTags == o.notTags &&
+                   heartedOnly == o.heartedOnly && sort == o.sort && descending == o.descending;
         }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
     };

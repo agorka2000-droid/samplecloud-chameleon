@@ -210,13 +210,6 @@ std::string Trimmed(std::string s)
 }
 } // namespace
 
-std::string PresetAuthor(const sc::Asset& a)
-{
-    if (const auto p = a.raw.find("preset"); p != a.raw.end() && p->is_object())
-        if (std::string own = Trimmed(JsonString(*p, "author")); !own.empty()) return own;
-    return Trimmed(a.author);
-}
-
 std::vector<PluginProduct> ParsePluginProducts(const nlohmann::json& j)
 {
     std::vector<PluginProduct> out;
@@ -512,8 +505,23 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
             for (const auto& t : filters.tags) tags += (tags.empty() ? "" : ",") + t;
             narrow.push_back({"tag", tags});
         }
+        if (!filters.notTags.empty())
+        {
+            std::string tags;
+            for (const auto& t : filters.notTags) tags += (tags.empty() ? "" : ",") + t;
+            narrow.push_back({"exclude_tag", tags});
+        }
         q.extra.insert(q.extra.end(), narrow.begin(), narrow.end());
-        q.sort = filters.q.empty() ? "title" : "";
+        switch (filters.sort)
+        {
+        case PresetSort::Default: q.sort = filters.q.empty() ? "title" : ""; break;
+        case PresetSort::Title: q.sort = "title"; break;
+        case PresetSort::Synth: q.sort = "plugin"; break;
+        case PresetSort::Category: q.sort = "preset_category"; break;
+        case PresetSort::Author: q.sort = "preset_author"; break;
+        }
+        const bool descending = filters.sort != PresetSort::Default && filters.descending;
+        if (descending) q.extra.push_back({"order", "desc"});
         q.limit = 60;
         q.cursor = cursor;
         q.includeFacets = !more; // the tags are of the presets found, the category included
@@ -531,6 +539,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 one.extra = {{"plugin", p}};
                 if (!filters.category.empty()) one.extra.push_back({"preset_category", filters.category});
                 one.extra.insert(one.extra.end(), narrow.begin(), narrow.end());
+                one.sort = filters.q.empty() ? "title" : ""; // the only orders such a server knows
                 one.includeFacets = true;
                 auto r = m_client->SearchAssets(one);
                 if (!r)
@@ -546,11 +555,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                     for (const auto& [name, count] : f->second) categoryCounts[name] += count;
                 for (auto& a : r->items) items.push_back(std::move(a));
             }
-            std::stable_sort(items.begin(), items.end(), [](const sc::Asset& a, const sc::Asset& b) {
-                return std::lexicographical_compare(a.title.begin(), a.title.end(), b.title.begin(), b.title.end(), [](char x, char y) {
-                    return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
-                });
-            });
+            SortPresets(items, filters.sort, descending);
             Update([&](View& v) {
                 if (v.filters != filters) return;
                 v.searching = false;
@@ -1368,10 +1373,10 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         if (!std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; })) continue;
         if (!installed.count(slug)) continue;
         if (!filters.author.empty() && LowerAscii(PresetAuthor(a)) != LowerAscii(filters.author)) continue;
-        if (!std::all_of(filters.tags.begin(), filters.tags.end(), [&](const std::string& t) {
-                return std::any_of(a.tags.begin(), a.tags.end(), [&](const std::string& x) { return LowerAscii(x) == LowerAscii(t); });
-            }))
-            continue;
+        const auto tagged = [&](const std::string& t) {
+            return std::any_of(a.tags.begin(), a.tags.end(), [&](const std::string& x) { return LowerAscii(x) == LowerAscii(t); });
+        };
+        if (!std::all_of(filters.tags.begin(), filters.tags.end(), tagged) || std::any_of(filters.notTags.begin(), filters.notTags.end(), tagged)) continue;
         // as in Search, the counts of a list leave out its own filter
         const bool ofSynth = plugins.count(slug) > 0;
         const bool ofCategory = filters.category.empty() || LowerAscii(category) == LowerAscii(filters.category);
@@ -1380,7 +1385,7 @@ void CloudSession::SearchHearted(const SearchFilters& filters)
         if (!ofSynth || !ofCategory) continue;
         items.push_back(std::move(a));
     }
-    std::stable_sort(items.begin(), items.end(), [](const sc::Asset& a, const sc::Asset& b) { return LowerAscii(a.title) < LowerAscii(b.title); });
+    SortPresets(items, filters.sort, filters.sort != PresetSort::Default && filters.descending);
     finish([&](View& v) {
         v.searchError.clear();
         v.searchRetryable = false;

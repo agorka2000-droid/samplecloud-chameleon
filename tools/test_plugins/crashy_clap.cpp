@@ -2,16 +2,20 @@
 // SCC_CRASHY says: create, init, activate, process, state, or throw-<one of these>. Unset: it works.
 // touch-all: it sends a gesture for each of its 300 parameters after two seconds of sound, as some
 // synths do for a preset they load; touch-one: for the last one only, as a knob turned in its editor.
+// slow-preset: four times as loud until a state is in it, which takes it 0.4 s.
 // needs-transport: silent unless the transport plays with every timeline, all at one place and moving.
 
 #include <clap/clap.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -40,6 +44,7 @@ struct Crashy
     int blocks = 0;
     uint64_t frames = 0;
     bool touched = false;
+    std::atomic<bool> hasState{false};
     double lastSeconds = -1.0;
 };
 
@@ -81,9 +86,11 @@ bool StateSave(const clap_plugin*, const clap_ostream* out)
     static const char kBlob[] = "crashy";
     return out->write(out, kBlob, sizeof(kBlob)) == sizeof(kBlob);
 }
-bool StateLoad(const clap_plugin*, const clap_istream* in)
+bool StateLoad(const clap_plugin* p, const clap_istream* in)
 {
     Break("state");
+    if (Mode() == "slow-preset") std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    Self(p)->hasState = true;
     char buf[64];
     while (in->read(in, buf, sizeof(buf)) > 0)
     {
@@ -198,7 +205,8 @@ const clap_plugin* Create(const clap_host* host)
         }
         if (pr->audio_outputs_count < 1) return CLAP_PROCESS_CONTINUE;
         float** out = pr->audio_outputs[0].data32;
-        const float gain = Mode() == "needs-transport" && !GoodTransport(*s, pr->transport) ? 0.0f : 0.25f;
+        const float loud = Mode() == "slow-preset" && !s->hasState ? 4.0f : 1.0f;
+        const float gain = loud * (Mode() == "needs-transport" && !GoodTransport(*s, pr->transport) ? 0.0f : 0.25f);
         for (uint32_t i = 0; i < pr->frames_count; ++i)
         {
             const float v = gain * float(std::sin(s->phase));

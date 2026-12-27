@@ -140,6 +140,7 @@ set(SCC_SOURCES
     src/chameleon_state.h
     src/cloud_session.cpp
     src/upload_plan.cpp
+    src/preset_sort.cpp
     src/wrapped_text.cpp
     src/wrapped_text.h
     src/phrase_book.cpp
@@ -332,7 +333,7 @@ if(SCC_BUILD_TESTS)
     set_target_properties(listen-test PROPERTIES FOLDER tools)
     add_test(NAME listen COMMAND listen-test)
 
-    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/phrase_book.cpp src/host/preview_render.cpp src/chameleon_state.cpp src/host/format.cpp)
+    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/preset_sort.cpp src/phrase_book.cpp src/host/preview_render.cpp src/chameleon_state.cpp src/host/format.cpp)
     target_include_directories(upload-test PRIVATE src)
     # sample.cloud's phrases as GET /v1/phrases sends them (SampleCloud packages/core/src/phrases.ts)
     target_compile_definitions(upload-test PRIVATE SCC_PHRASES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tools/phrases_fixture.json")
@@ -401,6 +402,12 @@ if(SCC_BUILD_TESTS AND WIN32)
     endforeach()
     add_test(NAME transport_render COMMAND scc-render clap ${SCC_CRASHY} --phrase arp-chord --out "${SCC_OUT}/crashy_transport.wav")
     set_tests_properties(transport_render PROPERTIES ENVIRONMENT "SCC_CRASHY=needs-transport" PASS_REGULAR_EXPRESSION "\"silent\": ?false")
+    # a synth loaded for a preset stays silent until the preset is in it: its loud start sound is not heard
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/crashy.clap-preset" "crashy")
+    add_test(NAME quiet_until_the_preset COMMAND scc-test-host ${SCC_CLAP} --serve 3 --audio-thread)
+    set_tests_properties(quiet_until_the_preset PROPERTIES
+        ENVIRONMENT "SCC_CRASHY=slow-preset;SCC_SWITCH_SYNTH=cloud.sample.test.crashy|${SCC_CRASHY}|${CMAKE_CURRENT_BINARY_DIR}/crashy.clap-preset"
+        PASS_REGULAR_EXPRESSION "served: peak 0.25, at the end 0.25")
     # a synth that sends a gesture for every parameter by itself: no slots for them beyond the first 128
     add_test(NAME slots_only_for_touches COMMAND scc-test-host ${SCC_CLAP} --plugin clap cloud.sample.test.crashy ${SCC_CRASHY}
         --serve 4 --save "${SCC_OUT}/chameleon_touch.state")

@@ -38,6 +38,30 @@ void TestNotePhrase()
     CHECK(host::PhraseNotes("note", 60)[0].note == 60);
 }
 
+void TestSort()
+{
+    auto preset = [](const char* title, const char* synth, const char* category, const char* author) {
+        samplecloud::Asset a;
+        a.title = title;
+        a.raw = {{"preset", {{"plugin", {{"slug", synth}, {"name", synth}}}, {"category", category}, {"author", author}}}};
+        return a;
+    };
+    const std::vector<samplecloud::Asset> all = {preset("b", "Vital", "Pads", "Zoe"), preset("a", "Vital", "Arps", ""), preset("D", "Odin 2", "Pads", "amy"),
+                                                 preset("c", "Vital", "", "Amy"), preset("e", "Odin 2", "Arps", "Zoe")};
+    auto order = [&](PresetSort by, bool descending) {
+        auto items = all;
+        SortPresets(items, by, descending);
+        std::string s;
+        for (const auto& a : items) s += a.title;
+        return s;
+    };
+    CHECK(order(PresetSort::Default, false) == "abcDe" && order(PresetSort::Title, true) == "eDcba");
+    CHECK(order(PresetSort::Synth, false) == "Deabc" && order(PresetSort::Synth, true) == "abcDe");
+    // one synth after another within a category or an author; without a value: last both ways
+    CHECK(order(PresetSort::Category, false) == "eaDbc" && order(PresetSort::Category, true) == "Dbeac");
+    CHECK(order(PresetSort::Author, false) == "Dceba" && order(PresetSort::Author, true) == "ebDca");
+}
+
 void TestUpdate()
 {
     const auto mine = ParseMyPresets({{"data", json::array({{{"id", "ast_1"}, {"title", "Night Ferry"}, {"description", nullptr}, {"status", "published"},
@@ -277,6 +301,18 @@ void TestDraftState()
 
     s.upload = {};
     CHECK(ParseChameleonState(SerializeChameleonState(s), back) && back.upload.Empty());
+
+    // the Presets page's filters too, the ones left out included
+    CHECK(back.browser == BrowserFilters{});
+    s.browser.query = "night";
+    s.browser.category = "Arps & Sequences";
+    s.browser.product = "odin-2";
+    s.browser.tags = {"warm"};
+    s.browser.notTags = {"mono", "lo-fi"};
+    s.browser.hearted = true;
+    s.browser.sort = "synth";
+    s.browser.descending = true;
+    CHECK(ParseChameleonState(SerializeChameleonState(s), back) && back.browser == s.browser);
 }
 
 int main()
@@ -284,6 +320,7 @@ int main()
     TestNotePhrase();
     TestConfig();
     TestUpdate();
+    TestSort();
     TestBodyAndFiles();
     TestPhraseBook();
     TestFormHelpers();

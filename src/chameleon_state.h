@@ -46,6 +46,25 @@ struct UploadDraft
     bool operator!=(const UploadDraft& o) const { return !(*this == o); }
 };
 
+/// What the Presets page is narrowed to and how it is sorted, kept with the project so that closing
+/// the window or the project does not lose it.
+struct BrowserFilters
+{
+    std::string query, category, author;
+    std::string product;           ///< the picked synth's product slug; empty: every installed one
+    std::vector<std::string> tags; ///< presets with all of these
+    std::vector<std::string> notTags; ///< and with none of these
+    bool hearted = false;
+    std::string sort; ///< a column: "title", "synth", "category", "author"; empty: not sorted by one
+    bool descending = false;
+    bool operator==(const BrowserFilters& o) const
+    {
+        return query == o.query && category == o.category && author == o.author && product == o.product && tags == o.tags && notTags == o.notTags &&
+               hearted == o.hearted && sort == o.sort && descending == o.descending;
+    }
+    bool operator!=(const BrowserFilters& o) const { return !(*this == o); }
+};
+
 struct ChameleonState
 {
     bool hasPlugin = false;
@@ -55,6 +74,7 @@ struct ChameleonState
     std::vector<uint8_t> blob; ///< the hosted plugin's state (HostedPlugin::SaveState)
     std::vector<int64_t> params; ///< slot -> hosted parameter id, -1 for a free slot; empty: not saved
     UploadDraft upload;
+    BrowserFilters browser;
 };
 
 std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s);

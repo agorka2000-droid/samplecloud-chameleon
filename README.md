@@ -37,6 +37,10 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   name. With a server that predates the endpoint, Chameleon uses a built-in list (Surge XT, Odin 2).
   It also searches one synth at a time there, because such a server does not take a list in
   `plugin=`.
+- **Sorting.** A click on a column's header sorts the list by it, a second click turns the order around
+  and a third takes the sort off. The server sorts (`sort=plugin`, `preset_category`, `preset_author` or
+  `title`, with `order=desc`), because the list comes in pages. Within a category or an author the
+  presets stay grouped by synth, so going down the list reloads the synth as rarely as possible.
 - **Filters.** A preset's right-click menu filters the list by its author or its category, and by
   any of its tags; a second click on a checked item takes that filter off. The strip under the list
   shows the preset's tags as chips, and a click on one filters by it. The filters in use show as
@@ -47,6 +51,14 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   Beside the categories the sidebar lists the tags of the presets found, the most used first (the
   `tag` facet; from an older server, the tags of the presets loaded so far, without counts).
   The tags of the preset under the mouse light up there.
+- **Tags left out.** Alt+click (Option on a Mac) or a right-click on a tag leaves out the presets that
+  have it (`exclude_tag`), in the tag list and on the chips under the presets; on a chip among the
+  filters it turns the filter around. A tag left out is struck through in both places, and a click
+  brings its presets back.
+- **The filters stay.** The search, the filters and the sort outlive the window and are saved with the
+  project (`browser` in the state).
+- **No start sound.** A synth that loads for a preset stays silent until the preset is in it, and a
+  tenth of a second more, since some synths take it on their audio thread.
 - **Likes, dislikes and hearts.** Only the loaded preset can be rated: the strip under the list
   shows a like, a dislike and a heart for it while it is about that preset, so a vote comes from
   someone who heard the sound. They are the site's ratings and favorites (`PUT /v1/me/ratings/asset/{id}`
