@@ -81,6 +81,25 @@ void TestParse()
     refused("too large", [](json& b) { b["files"][0]["size"] = 5000000000LL; });
     refused("no files", [](json& b) { b["files"] = json::array(); });
     refused("a kind of a later version", [](json& b) { b["kind"] = "script"; });
+    // the author's installer: one .exe on Windows, a disk image or a package on macOS, nothing else
+    const auto installer = [](size_t at, const char* os, const char* url) {
+        json j = Good();
+        j[at]["kind"] = "installer";
+        j[at]["files"] = json::array({{{"url", url}, {"size", 5}, {"sha256", std::string(64, 'b')}}});
+        return ParseSynthBuild(j, os, false);
+    };
+    const auto exe = installer(1, "windows", "https://github.com/a/b/releases/download/v1/x-setup.exe");
+    Check(exe && exe->installer && exe->files.size() == 1, "a Windows installer");
+    Check(!installer(1, "windows", "https://github.com/a/x.dmg") && !installer(1, "windows", "https://github.com/a/x.msi") &&
+              !installer(1, "windows", "https://github.com/a/x.bat") && !installer(1, "windows", "https://github.com/a/x.zip"),
+          "no other kind of file on Windows");
+    Check(!installer(1, "windows", "https://example.com/x.exe") && !installer(1, "windows", "http://127.0.0.1:8798/x.exe"), "nor from another host");
+    Check(installer(0, "macos", "https://github.com/a/x.pkg").has_value() && !installer(0, "macos", "https://github.com/a/x.exe"), "a package on macOS, no .exe");
+    refused("two installers", [](json& b) {
+        b["kind"] = "installer";
+        b["files"][0]["url"] = "https://github.com/a/x.exe";
+        b["files"][1]["url"] = "https://github.com/a/y.exe";
+    });
     json j = Good();
     j[1]["files"][0]["url"] = "http://127.0.0.1:8798/x.zip";
     Check(ParseSynthBuild(j, "windows", true).has_value(), "a development server's own file");

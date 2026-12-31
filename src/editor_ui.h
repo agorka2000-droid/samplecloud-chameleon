@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -204,7 +205,8 @@ private:
     std::vector<std::function<void()>> m_actions;
 
     // what is installed and has presets
-    std::vector<InstalledProduct> m_installed;
+    std::vector<InstalledProduct> m_installed; ///< with presets on sample.cloud: what the browser lists
+    std::set<std::string> m_installedSlugs;    ///< these and the ones without presets (the Get synths page)
     uint64_t m_registryGeneration = ~uint64_t(0);
     uint64_t m_productsSeen = ~uint64_t(0);
     uint64_t m_catalogSeen = 0; ///< CloudSession::View::catalogVersion of the last search

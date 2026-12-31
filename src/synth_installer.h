@@ -2,7 +2,8 @@
 // Installing free synths from their authors' release files. sample.cloud says which exact files
 // (GET /v1/plugin-products, "installs"); they come from the author's GitHub releases, and a file
 // whose SHA-256 differs is thrown away. Zip files go into the user's own plug-in folders, which
-// needs no administrator; a disk image or an installer is opened for the user to finish.
+// needs no administrator; a disk image or an installer is opened for the user to finish, never run
+// silently.
 
 #include "synth_build.h"
 

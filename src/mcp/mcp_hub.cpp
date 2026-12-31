@@ -2844,7 +2844,7 @@ void McpHub::SearchCloudPresets(Entry& e, const json& args, Reply reply)
             else
             {
                 const PluginProduct* p = ProductOfSynth(products, e.plugin->m_hosted->Desc());
-                if (!p)
+                if (!p || p->presetCount == 0)
                     throw std::runtime_error(e.plugin->m_hosted->Desc().name + " has no presets on sample.cloud; list_cloud_synths lists the synths that do");
                 slugs.push_back(p->slug);
                 searched = p->name;

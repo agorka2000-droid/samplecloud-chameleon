@@ -21,6 +21,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
+#include <shellapi.h>
 #else
 #include <cerrno>
 #include <csignal>
@@ -114,15 +116,47 @@ bool Unzip(const fs::path& work, const std::string& zip, const std::string& out,
 #endif
 }
 
-/// Opens the author's disk image or installer as a double click would.
-bool OpenInstaller(const fs::path& file, const std::atomic<bool>& quit)
+#ifdef _WIN32
+/// Marks a file as downloaded from url, as a browser does: Windows then checks who made it before it runs.
+bool MarkDownloaded(const fs::path& file, const std::string& url)
 {
-#ifdef __APPLE__
-    return RunTool({"/usr/bin/open", file.string()}, quit) == 0;
-#else
-    (void)file;
+    std::ofstream zone(fs::path(file) += L":Zone.Identifier", std::ios::binary | std::ios::trunc);
+    zone << "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=" << url << "\r\n";
+    zone.close();
+    return bool(zone);
+}
+#endif
+
+/// Opens the author's disk image or installer as a double click would: with no switches, so that the
+/// system asks what it always asks and the user goes through the author's steps. What went wrong, or "".
+std::string OpenInstaller(const fs::path& file, const std::string& url, const std::atomic<bool>& quit)
+{
+    const std::string failed = "Could not open the installer: " + file.u8string();
+#ifdef _WIN32
     (void)quit;
-    return false; // sample.cloud lists installers for macOS only
+    // a development server's file comes from this computer
+    if (!StartsWith(url, "http://127.0.0.1:") && !MarkDownloaded(file, url)) return failed;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const std::wstring path = file.wstring(), folder = file.parent_path().wstring();
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_NOASYNC; // this thread has no message loop; what Windows asks or warns about shows
+    info.lpVerb = L"open";
+    info.lpFile = path.c_str();
+    info.lpDirectory = folder.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    const bool opened = ShellExecuteExW(&info) != FALSE;
+    const DWORD error = opened ? 0 : GetLastError();
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (opened) return {};
+    return error == ERROR_CANCELLED ? "The installer was not started: Windows was told not to run it." : failed + " (error " + std::to_string(error) + ")";
+#elif defined(__APPLE__)
+    (void)url;
+    return RunTool({"/usr/bin/open", file.string()}, quit) == 0 ? std::string() : failed;
+#else
+    (void)url;
+    (void)quit;
+    return failed; // sample.cloud lists none for Linux
 #endif
 }
 
@@ -271,6 +305,7 @@ std::string SynthInstaller::Install(const Job& job)
     const fs::path work = fs::u8path(CloudSession::DataFolder()) / "synth-downloads" / fs::u8path(job.slug);
     std::error_code ec;
     fs::remove_all(work, ec);
+    if (ec && job.build.installer) return "Its installer is still open. Finish there, or close it and try again.";
     fs::create_directories(work / "files", ec);
     if (ec) return "Could not make the folder " + work.u8string() + ": " + ec.message();
     struct Cleanup
@@ -319,8 +354,13 @@ std::string SynthInstaller::Install(const Job& job)
     Set(job.slug, Stage::Installing);
     if (job.build.installer)
     {
-        cleanup.folder.clear(); // the open disk image is read from there; the next install clears it
-        return OpenInstaller(work / DownloadFileName(job.build.files[0].url), m_quit) ? std::string() : "Could not open the installer in " + work.u8string() + ".";
+        // what is on the disk now, not only what came over the network
+        const auto& f = job.build.files[0];
+        const fs::path file = work / DownloadFileName(f.url);
+        if (const auto hash = samplecloud::Sha256File(file); !hash || *hash != f.sha256) return "The downloaded installer changed on the disk, so it was not opened.";
+        const std::string error = OpenInstaller(file, f.url, m_quit);
+        if (error.empty()) cleanup.folder.clear(); // the open installer is read from there; the next install clears it
+        return error;
     }
     for (const auto& f : job.build.files)
         if (!Unzip(work, DownloadFileName(f.url), "files", m_quit)) return m_quit ? std::string() : "Could not unpack " + DownloadFileName(f.url) + ".";

@@ -92,7 +92,8 @@ std::optional<SynthBuild> ParseSynthBuild(const nlohmann::json& installs, const 
             if (const auto n = f.find("size"); n != f.end() && n->is_number_integer()) file.size = n->get<int64_t>();
             if (!StartsWith(file.url, "https://github.com/") && !(local && StartsWith(file.url, "http://127.0.0.1:"))) return std::nullopt;
             const std::string ext = Lower(fs::path(DownloadFileName(file.url)).extension().string());
-            if (b.installer ? ext != ".dmg" && ext != ".pkg" : ext != ".zip") return std::nullopt;
+            const bool opens = os == "windows" ? ext == ".exe" : ext == ".dmg" || ext == ".pkg";
+            if (b.installer ? !opens : ext != ".zip") return std::nullopt;
             if (!IsSha256(file.sha256) || file.size <= 0 || file.size > kMaxFileBytes) return std::nullopt;
             b.files.push_back(std::move(file));
         }

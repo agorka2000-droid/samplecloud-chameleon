@@ -42,8 +42,9 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   with their SHA-256 (`installs` in `GET /v1/plugin-products`); Chameleon downloads them from GitHub,
   refuses a file that differs, and puts the CLAP and VST3 into the user's own plug-in folders
   (`%LOCALAPPDATA%\Programs\Common`, `~/Library/Audio/Plug-Ins`), so no administrator is needed. A plug-in that is
-  there already is never replaced. Where the author has only a disk image (some on macOS),
-  Chameleon checks it and opens it, and finds the synth once the user has finished. The other synths have
+  there already is never replaced. Where the author has only an installer (an .exe, or a disk image on macOS),
+  Chameleon checks it and opens it as a double click would, never silently and marked as a download, so the system
+  asks what it always asks; it finds the synth once the user has finished. The other synths have
   a link to their sites. `synth_build.cpp` reads the list and places the files, `synth_installer.cpp` does the rest.
 - **Sorting.** A click on a column's header sorts the list by it, a second click turns the order around
   and a third takes the sort off. The server sorts (`sort=plugin`, `preset_category`, `preset_author` or

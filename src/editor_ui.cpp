@@ -647,6 +647,11 @@ void EditorUi::UpdateInstalled(const CloudSession::View& v)
     m_registryGeneration = gen;
     m_productsSeen = v.productsVersion;
     m_installed = MatchInstalled(v.products, PluginRegistry::Instance().Plugins(false));
+    m_installedSlugs.clear();
+    for (const auto& p : m_installed) m_installedSlugs.insert(p.product.slug);
+    // One that Chameleon can install but nobody made presets for yet is like any other synth
+    // sample.cloud does not know: nothing to browse.
+    m_installed.erase(std::remove_if(m_installed.begin(), m_installed.end(), [](const InstalledProduct& p) { return p.product.presetCount == 0; }), m_installed.end());
     if (!m_productFilter.empty() &&
         std::none_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& p) { return p.product.slug == m_productFilter; }))
         m_productFilter.clear();
@@ -1323,8 +1328,7 @@ void EditorUi::WatchInstallers()
     if (now - m_installerScan < std::chrono::seconds(10)) return;
     m_installerScan = now;
     for (const auto& [slug, state] : SynthInstaller::Instance().Read())
-        if (state.stage == SynthInstaller::Stage::Opened &&
-            std::none_of(m_installed.begin(), m_installed.end(), [&, id = slug](const InstalledProduct& p) { return p.product.slug == id; }))
+        if (state.stage == SynthInstaller::Stage::Opened && !m_installedSlugs.count(slug))
         {
             PluginRegistry::Instance().Scan(true);
             return;
@@ -1340,8 +1344,8 @@ void EditorUi::DrawGetSynths(const CloudSession::View& v)
     ImGui::PushFont(m_fontTitle);
     ImGui::TextUnformatted("Get synths");
     ImGui::PopFont();
-    ImGui::TextWrapped("Synths with presets on sample.cloud. The free ones below come straight from their authors' own release pages, and Chameleon checks each "
-                       "download before it installs it.");
+    ImGui::TextWrapped("Synths to play in Chameleon, the ones with the most presets on sample.cloud first. The free ones come straight from their authors' own "
+                       "release pages, and Chameleon checks each download before it installs it.");
     if (!v.productsError.empty())
     {
         ImGui::TextColored(ColV(Th().error), "%s", v.productsError.c_str());
@@ -1363,7 +1367,7 @@ void EditorUi::DrawGetSynths(const CloudSession::View& v)
         bool heading = false;
         for (const PluginProduct* p : order)
         {
-            const bool installed = std::any_of(m_installed.begin(), m_installed.end(), [&](const InstalledProduct& i) { return i.product.slug == p->slug; });
+            const bool installed = m_installedSlugs.count(p->slug) != 0;
             if (p->install.has_value() != direct || (!direct && (installed || p->website.empty()))) continue;
             if (!heading)
             {
@@ -1424,7 +1428,7 @@ void EditorUi::DrawGetSynth(const PluginProduct& p, bool installed)
         ImGui::TextColored(ColV(Th().warn), "Its installer is open. Finish there: Chameleon finds the synth by itself.");
     else
     {
-        std::string about = p.presetCount >= 0 ? std::to_string(p.presetCount) + (p.presetCount == 1 ? " preset" : " presets") : std::string();
+        std::string about = p.presetCount > 0 ? std::to_string(p.presetCount) + (p.presetCount == 1 ? " preset" : " presets") : std::string();
         if (p.install)
         {
             char size[32];
@@ -1449,7 +1453,7 @@ void EditorUi::DrawGetSynth(const PluginProduct& p, bool installed)
     }
     else if (installed)
     {
-        if (ImGui::Button("Show presets", size))
+        if (p.presetCount != 0 && ImGui::Button("Show presets", size))
         {
             m_productFilter = p.slug;
             m_hostedOnly = false;

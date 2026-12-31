@@ -22,7 +22,7 @@ struct SynthBuild
         int64_t size = 0;
     };
     std::string version, license;
-    bool installer = false; ///< one file to open; else zip files with plug-ins
+    bool installer = false; ///< one file to open (.exe; .dmg or .pkg on macOS); else zip files with plug-ins
     std::vector<File> files;
 
     int64_t Size() const;
