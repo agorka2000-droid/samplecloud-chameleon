@@ -280,6 +280,9 @@ CloudSession::~CloudSession()
     m_searchJobs.Stop();
     m_markJobs.Stop();
     m_deleteJobs.Stop();
+    m_tagJobs.Stop();
+    m_patternJobs.Stop();
+    m_genreJobs.Stop();
 }
 
 std::string CloudSession::AssetPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }
@@ -1258,6 +1261,111 @@ void CloudSession::LoadAllTags()
         for (const auto& [tag, n] : tags->items())
             if (n.is_number_integer()) all[tag] = n.get<int64_t>();
         Update([&](View& v) { v.allTags = std::move(all); });
+    });
+}
+
+void CloudSession::LoadPatterns(const PatternFilters& filters, bool more)
+{
+    std::string cursor;
+    Update([&](View& v) {
+        if (more) cursor = v.patternsCursor;
+        v.patternFilters = filters;
+        v.patternsLoading = true;
+        v.patternsError.clear();
+        v.patternsRetryable = false;
+    });
+    m_patternJobs.Post([this, filters, more, cursor] {
+        std::vector<std::pair<std::string, std::string>> q = {{"limit", "100"}};
+        const auto add = [&](const char* name, const std::string& value) {
+            if (!value.empty()) q.push_back({name, value});
+        };
+        add("q", filters.query);
+        add("role", filters.role);
+        add("genre", filters.genre);
+        add("scale", filters.scale);
+        add("voices", filters.voices);
+        add("timing", filters.timing);
+        std::string controllers;
+        for (const auto& c : filters.controllers) controllers += (controllers.empty() ? "" : ",") + c;
+        add("controller", controllers);
+        if (filters.bars > 0) add("bars", std::to_string(filters.bars));
+        if (filters.rolled) add("rolled", "true");
+        add("cursor", cursor);
+        auto r = m_client->Call("GET", "/v1/patterns", q, nullptr, sc::Client::Auth::None);
+        std::vector<std::shared_ptr<const Pattern>> found;
+        if (r)
+            if (const auto data = r->find("data"); data != r->end() && data->is_array())
+                for (const auto& one : *data)
+                    if (auto p = ParsePattern(one)) found.push_back(std::make_shared<const Pattern>(std::move(*p)));
+        Update([&](View& v) {
+            if (v.patternFilters != filters) return; // a newer request is on its way
+            v.patternsLoading = false;
+            v.patternsLoaded = true;
+            if (!r)
+            {
+                v.patternsError = Friendly(r.error());
+                v.patternsRetryable = Retryable(r.error());
+                v.patternsErrorMore = more;
+                if (more) return;
+                v.patterns = std::make_shared<std::vector<std::shared_ptr<const Pattern>>>();
+                v.patternsMore = false;
+                v.patternsTotal = -1;
+                return;
+            }
+            auto all = std::make_shared<std::vector<std::shared_ptr<const Pattern>>>();
+            if (more) *all = *v.patterns;
+            all->insert(all->end(), found.begin(), found.end());
+            v.patterns = std::move(all);
+            v.patternsCursor = JsonString(*r, "next_cursor");
+            const auto has = r->find("has_more");
+            v.patternsMore = has != r->end() && has->is_boolean() && has->get<bool>() && !v.patternsCursor.empty();
+            if (const auto total = r->find("total"); total != r->end() && total->is_number_integer()) v.patternsTotal = total->get<int64_t>();
+        });
+    });
+}
+
+void CloudSession::LoadPatternGenres()
+{
+    bool known = false;
+    Update([&](View& v) { known = !v.patternGenres->empty(); });
+    if (known) return;
+    m_genreJobs.Post([this] {
+        auto r = m_client->Call("GET", "/v1/taxonomies/genres", {}, nullptr, sc::Client::Auth::None);
+        if (!r) return;
+        std::vector<PatternGenre> all;
+        if (const auto data = r->find("data"); data != r->end() && data->is_array())
+            for (const auto& g : *data)
+            {
+                PatternGenre one{JsonString(g, "id"), JsonString(g, "label"), 0};
+                one.depth = one.id.find('/') == std::string::npos ? 0 : 1;
+                if (!one.id.empty() && !one.label.empty()) all.push_back(std::move(one));
+            }
+        // The server does not say which genres have patterns. A library of a few pages is looked
+        // through for them, as sample.cloud's own page shows only those; of a larger one all are shown.
+        std::set<std::string> used;
+        std::string cursor;
+        bool complete = false;
+        for (int page = 0; page < 3 && !m_quitting && !complete; ++page)
+        {
+            std::vector<std::pair<std::string, std::string>> q = {{"limit", "200"}};
+            if (!cursor.empty()) q.push_back({"cursor", cursor});
+            auto p = m_client->Call("GET", "/v1/patterns", q, nullptr, sc::Client::Auth::None);
+            if (!p) break;
+            if (const auto data = p->find("data"); data != p->end() && data->is_array())
+                for (const auto& one : *data)
+                    if (const auto genres = one.find("genres"); genres != one.end() && genres->is_array())
+                        for (const auto& g : *genres)
+                            if (g.is_string())
+                            {
+                                const std::string id = g.get<std::string>();
+                                used.insert(id);
+                                used.insert(id.substr(0, id.find('/')));
+                            }
+            cursor = JsonString(*p, "next_cursor");
+            complete = cursor.empty();
+        }
+        if (complete) all.erase(std::remove_if(all.begin(), all.end(), [&](const PatternGenre& g) { return !used.count(g.id); }), all.end());
+        Update([&](View& v) { v.patternGenres = std::make_shared<std::vector<PatternGenre>>(std::move(all)); });
     });
 }
 

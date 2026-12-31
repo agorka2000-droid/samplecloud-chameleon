@@ -168,6 +168,10 @@ set(SCC_SOURCES
     src/plugin_registry.h
     src/preview_job.cpp
     src/audition.cpp
+    src/pattern.cpp
+    src/pattern.h
+    src/pattern_player.cpp
+    src/pattern_player.h
     src/preview_job.h
     src/product_match.cpp
     src/product_match.h
@@ -298,7 +302,7 @@ endif()
 option(SCC_BUILD_TESTS "Build scc-test-host and register the ctests" ON)
 if(SCC_BUILD_TESTS)
     enable_testing()
-    add_executable(scc-test-host tools/scc_test_host.cpp src/chameleon_state.cpp src/host/format.cpp)
+    add_executable(scc-test-host tools/scc_test_host.cpp src/chameleon_state.cpp src/pattern.cpp src/host/format.cpp)
     target_include_directories(scc-test-host PRIVATE src)
     target_link_libraries(scc-test-host PRIVATE clap nlohmann_json::nlohmann_json)
     if(WIN32)
@@ -335,7 +339,7 @@ if(SCC_BUILD_TESTS)
     set_target_properties(listen-test PROPERTIES FOLDER tools)
     add_test(NAME listen COMMAND listen-test)
 
-    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/preset_sort.cpp src/own_tags.cpp src/phrase_book.cpp src/host/preview_render.cpp src/chameleon_state.cpp src/host/format.cpp)
+    add_executable(upload-test tools/upload_test.cpp src/upload_plan.cpp src/preset_sort.cpp src/own_tags.cpp src/phrase_book.cpp src/host/preview_render.cpp src/chameleon_state.cpp src/pattern.cpp src/host/format.cpp)
     target_include_directories(upload-test PRIVATE src)
     # sample.cloud's phrases as GET /v1/phrases sends them (SampleCloud packages/core/src/phrases.ts)
     target_compile_definitions(upload-test PRIVATE SCC_PHRASES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tools/phrases_fixture.json")
@@ -356,6 +360,13 @@ if(SCC_BUILD_TESTS)
     scc_set_warnings(audition-test)
     set_target_properties(audition-test PROPERTIES FOLDER tools)
     add_test(NAME audition COMMAND audition-test)
+
+    add_executable(pattern-test tools/pattern_test.cpp src/pattern.cpp src/pattern_player.cpp src/chameleon_state.cpp src/host/format.cpp)
+    target_include_directories(pattern-test PRIVATE src)
+    target_link_libraries(pattern-test PRIVATE nlohmann_json::nlohmann_json)
+    scc_set_warnings(pattern-test)
+    set_target_properties(pattern-test PROPERTIES FOLDER tools)
+    add_test(NAME pattern COMMAND pattern-test)
 
     add_executable(wrapped-text-test tools/wrapped_text_test.cpp src/wrapped_text.cpp)
     target_include_directories(wrapped-text-test PRIVATE src)

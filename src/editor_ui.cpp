@@ -15,6 +15,7 @@
 #include "theme.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cctype>
@@ -66,6 +67,17 @@ void DrawGear(ImDrawList* dl, ImVec2 c, float r, ImU32 col)
         dl->AddQuadFilled(at(body - r * 0.1f, -base), at(r, -tip), at(r, tip), at(body - r * 0.1f, base), col);
     }
     dl->AddCircle(c, (body + hole) * 0.5f, col, 0, body - hole);
+}
+
+/// A play triangle or a stop square in the middle of the last item.
+void DrawPlayIcon(bool stop, ImU32 col)
+{
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    const float r = (b.y - a.y) * 0.22f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (stop) dl->AddRectFilled(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, r * 0.2f);
+    else dl->AddTriangleFilled(ImVec2(c.x - r * 0.8f, c.y - r * 1.15f), ImVec2(c.x - r * 0.8f, c.y + r * 1.15f), ImVec2(c.x + r * 1.15f, c.y), col);
 }
 
 // The top of the upload progress and done cards: the same for both, a little above the middle for
@@ -349,6 +361,9 @@ EditorUi::EditorUi(ChameleonPlugin& plugin, void* nativeWindow) : m_plugin(plugi
     }
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "upload") == 0 && m_plugin.Hosted()) OpenUpload();
     if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "get") == 0) m_page = Page::GetSynths;
+    if (const char* page = std::getenv("SCC_EDITOR_PAGE"); page && std::strcmp(page, "patterns") == 0) m_page = Page::Patterns;
+    if (std::getenv("SCC_EDITOR_DRAG")) m_devDrag = true;
+    if (const char* pattern = std::getenv("SCC_EDITOR_PATTERN")) m_devPattern = std::atoi(pattern);
     if (const char* theme = std::getenv("SCC_EDITOR_THEME")) UseTheme(theme);
     if (const char* synth = std::getenv("SCC_EDITOR_SYNTH")) m_productWanted = synth; // set once the synth is matched
     if (const char* meter = std::getenv("SCC_EDITOR_METER")) m_devMeter = float(std::atof(meter));
@@ -517,6 +532,7 @@ void EditorUi::Frame()
     cloud.Read([&](const CloudSession::View& x) { v = x; });
     TrackRetry(m_searchRetry, !v.searchError.empty() && v.searchRetryable, v.searching);
     TrackRetry(m_productsRetry, !v.productsError.empty() && v.productsRetryable, v.productsLoading);
+    TrackRetry(m_patternsRetry, !v.patternsError.empty() && v.patternsRetryable, v.patternsLoading);
     TrackRetry(m_installRetry, v.installFailed && v.installRetryable, v.installing);
     TrackRetry(m_uploadConfigRetry, !v.uploadConfigError.empty() && v.uploadConfigRetryable, v.uploadConfigLoading);
     TrackRetry(m_uploadRetry, !v.uploadError.empty() && v.uploadRetryable, v.uploading);
@@ -545,6 +561,8 @@ void EditorUi::Frame()
             DrawUpload(v);
         else if (m_page == Page::GetSynths)
             DrawGetSynths(v);
+        else if (m_page == Page::Patterns)
+            DrawPatterns(v);
         else
             DrawBrowser(v);
     }
@@ -553,6 +571,7 @@ void EditorUi::Frame()
     DrawDeletePreset(v);
     DrawOwnTags(v);
     UpdateSearch(v);
+    UpdatePatterns(v);
     AutoGet(v);
     AutoApply();
     m_wantsOverlay = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
@@ -672,6 +691,8 @@ constexpr std::pair<PresetSort, const char*> kSortNames[] = {
 void EditorUi::RestoreFilters()
 {
     const BrowserFilters& f = m_plugin.GetBrowserFilters();
+    m_patternFilters = m_plugin.Patterns().filters;
+    snprintf(m_patternQuery, sizeof m_patternQuery, "%s", m_patternFilters.query.c_str());
     snprintf(m_query, sizeof m_query, "%s", f.query.c_str());
     m_category = f.category;
     m_author = f.author;
@@ -878,7 +899,10 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     const bool pluginView = m_plugin.CurrentView() == ChameleonPlugin::View::Plugin;
     const float bw = 70.0f * s, uw = 70.0f * s, gw = frameH;
     const float badgeW = McpBadgeWidth();
-    const float rightX = w - st.WindowPadding.x - (uw + 8.0f * s + bw * 2 + 4.0f * s + 8.0f * s + gw);
+    // over a narrow synth the Patterns button gives its place to the preset's name; Play stays
+    const bool patternsButton = !pluginView || w >= 760.0f * s;
+    const float pw = 74.0f * s;
+    const float rightX = w - st.WindowPadding.x - (gw + 8.0f * s + uw + 8.0f * s + bw * 2 + 4.0f * s + (patternsButton ? pw + 4.0f * s : 0.0f) + 8.0f * s + gw);
     const float leftEnd = rightX - (badgeW > 0 ? badgeW + 10.0f * s : 0.0f) - 12.0f * s;
 
     // the hosted plugin
@@ -982,6 +1006,22 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
         DrawMcpBadge(height);
     }
     ImGui::SetCursorPos(ImVec2(rightX, y));
+    {
+        const bool playing = m_plugin.PatternPlaying();
+        const auto& pattern = m_plugin.Patterns().pattern;
+        if (ToggleButton("##patternplay", playing, ImVec2(gw, gw)))
+        {
+            if (pattern) TogglePattern();
+            else OpenPatterns();
+        }
+        DrawPlayIcon(playing, Col(playing ? Th().accentText : pattern ? Th().text : Th().textDim));
+        if (TipHovered())
+        {
+            if (!pattern) ImGui::SetTooltip("Pick a pattern: it loops through the synth while you step through presets");
+            else ImGui::SetTooltip("%s the pattern: %s", playing ? "Stop" : "Play", pattern->name.c_str());
+        }
+    }
+    ImGui::SameLine(0, 8.0f * s);
     ImGui::BeginDisabled(!m_plugin.Hosted());
     if (ToggleButton("Upload", !pluginView && m_page == Page::Upload, ImVec2(uw, 0))) OpenUpload();
     ImGui::EndDisabled();
@@ -992,6 +1032,12 @@ void EditorUi::DrawBar(const CloudSession::View& v, float height)
     {
         m_page = Page::Browser;
         Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
+    }
+    if (patternsButton)
+    {
+        ImGui::SameLine(0, 4.0f * s);
+        if (ToggleButton("Patterns", !pluginView && m_page == Page::Patterns, ImVec2(pw, 0))) OpenPatterns();
+        if (TipHovered()) ImGui::SetTooltip("Loops to hear the synth with, and to drag into the DAW");
     }
     ImGui::SameLine(0, 4.0f * s);
     ImGui::BeginDisabled(!m_plugin.Hosted() || !m_plugin.Hosted()->HasEditor());
@@ -1314,6 +1360,570 @@ void EditorUi::DrawBrowser(const CloudSession::View& v)
         ImGui::EndChild();
     }
     DrawStatus(v);
+}
+
+// =====================================================================================
+// Patterns
+// =====================================================================================
+
+namespace
+{
+struct Choice
+{
+    const char *value, *label;
+};
+constexpr Choice kRoles[] = {{"", "All"}, {"chords", "Chords"}, {"bass", "Bass"}, {"arp", "Arp"}, {"melody", "Melody"}, {"drums", "Drums"}};
+constexpr Choice kScales[] = {{"", "Any scale"},     {"major", "Major"},   {"minor", "Minor"},           {"dorian", "Dorian"},
+                              {"phrygian", "Phrygian"}, {"lydian", "Lydian"}, {"mixolydian", "Mixolydian"}, {"locrian", "Locrian"}};
+constexpr Choice kVoices[] = {{"", "Mono and poly"}, {"mono", "One note at a time"}, {"poly", "Several notes at once"}};
+constexpr Choice kTimings[] = {{"", "Any timing"}, {"straight", "Straight"}, {"swing", "Swing"}, {"triplets", "Triplets"}, {"played", "Played by hand"}};
+constexpr Choice kPatternControls[] = {{"sustain", "Sustain pedal"}, {"modulation", "Mod wheel"},      {"pitch-bend", "Pitch bend"}, {"brightness", "Brightness"},
+                                       {"expression", "Expression"}, {"pressure", "Aftertouch"},       {"breath", "Breath"},         {"soft", "Soft pedal"},
+                                       {"sostenuto", "Sostenuto pedal"}};
+constexpr int kBarChoices[] = {0, 1, 2, 4, 8, 16};
+
+template <size_t N>
+const char* LabelOf(const Choice (&choices)[N], const std::string& value)
+{
+    for (const auto& c : choices)
+        if (value == c.value) return c.label;
+    return value.c_str();
+}
+
+template <size_t N>
+void ChoiceCombo(const char* id, const Choice (&choices)[N], std::string& value, float width)
+{
+    ImGui::SetNextItemWidth(width);
+    if (!ImGui::BeginCombo(id, LabelOf(choices, value))) return;
+    for (const auto& c : choices)
+        if (ImGui::Selectable(c.label, value == c.value)) value = c.value;
+    ImGui::EndCombo();
+}
+
+std::string BarsText(int bars) { return std::to_string(bars) + (bars == 1 ? " bar" : " bars"); }
+
+std::string BpmText(double bpm)
+{
+    char b[32];
+    std::snprintf(b, sizeof b, std::abs(bpm - std::round(bpm)) < 0.005 ? "%.0f" : "%.2f", bpm);
+    return b;
+}
+
+/// The names as the editor's font can draw them: it has no long dashes.
+std::string PlainDashes(std::string s)
+{
+    for (size_t i; (i = s.find("\xE2\x80\x93")) != std::string::npos;) s.replace(i, 3, "-");
+    return s;
+}
+
+/// How far a tonic moves a pattern that has no key.
+std::string ShiftText(int tonic)
+{
+    const int by = KeyShift(0, tonic);
+    return (by > 0 ? "+" : "") + std::to_string(by) + (std::abs(by) == 1 ? " semitone" : " semitones");
+}
+} // namespace
+
+void EditorUi::OpenPatterns()
+{
+    m_page = Page::Patterns;
+    Later([this] { m_plugin.SetView(ChameleonPlugin::View::Browse); });
+}
+
+std::string EditorUi::PlayedKey(const Pattern& p) const
+{
+    const PatternSettings& s = m_plugin.Patterns().settings;
+    if (p.tonic < 0) return {};
+    return KeyName(s.tonic < 0 ? p.tonic : s.tonic, p.scale);
+}
+
+void EditorUi::TogglePattern()
+{
+    m_patternError.clear();
+    if (m_plugin.PatternPlaying())
+    {
+        m_plugin.StopPattern();
+        return;
+    }
+    m_patternSince = std::chrono::steady_clock::now();
+    if (!m_plugin.PlayPattern()) m_patternError = !m_plugin.Hosted() ? "Load a synth first: a pattern plays through it." : "The DAW is not running its audio.";
+}
+
+void EditorUi::PickPattern(const std::shared_ptr<const Pattern>& p)
+{
+    m_patternError.clear();
+    const auto& now = m_plugin.Patterns().pattern;
+    const bool same = now && now->id == p->id;
+    if (same && m_plugin.PatternPlaying())
+    {
+        m_plugin.StopPattern();
+        return;
+    }
+    if (!same) m_plugin.SetPattern(p); // one that plays gives way to it
+    if (!m_plugin.PatternPlaying()) TogglePattern();
+}
+
+void EditorUi::DragPattern(const std::shared_ptr<const Pattern>& p)
+{
+    if (m_draggingOut) return;
+    m_draggingOut = true;
+    ImGui::ClearActiveID(); // the system's drag takes over: the release is no click on the row
+    Later([this, p] {
+        const PatternState& state = m_plugin.Patterns();
+        const bool picked = state.pattern && state.pattern->id == p->id;
+        const double own = state.settings.bpm > 0.0 ? state.settings.bpm : p->bpm;
+        const double bpm = picked ? m_plugin.PatternTempo() : state.settings.followDaw && m_plugin.DawTempo() > 0.0 ? m_plugin.DawTempo() : own;
+        std::string error;
+        const std::string path = WritePatternFileIn(CloudSession::DataFolder() + "/patterns", *p, state.settings.For(*p), bpm, PlayedKey(*p), error);
+        std::weak_ptr<int> alive = m_alive;
+        const auto ended = [this, alive] {
+            if (!alive.expired()) m_draggingOut = false;
+        };
+        if (!path.empty() && platform::DragFileOut(m_nativeWindow, path, ended)) return;
+        m_draggingOut = false;
+        m_patternError = error.empty() ? "Could not drag the pattern out" : error; // until the next click
+    });
+}
+
+void EditorUi::UpdatePatterns(const CloudSession::View& v)
+{
+    m_plugin.SetPatternFilters(m_patternFilters);
+    if (m_page != Page::Patterns || m_patternFilters.mine) return;
+    m_plugin.Cloud().LoadPatternGenres(); // once
+    if (m_patternsSearchedOnce && m_patternFilters == m_patternsSearched) return;
+    // typing: wait until it stops for a moment
+    if (m_patternQueryDirty && std::chrono::steady_clock::now() - m_patternQueryChanged < std::chrono::milliseconds(350)) return;
+    m_patternQueryDirty = false;
+    m_patternsSearched = m_patternFilters;
+    m_patternsSearchedOnce = true;
+    m_plugin.Cloud().LoadPatterns(m_patternFilters, false);
+    (void)v;
+}
+
+const std::vector<std::shared_ptr<const Pattern>>& EditorUi::OwnPatterns(const CloudSession::View& v)
+{
+    if (m_ownPatternsFrom != v.uploadConfig.sequences)
+    {
+        m_ownPatternsFrom = v.uploadConfig.sequences;
+        m_ownPatterns.clear();
+        for (const auto& s : *v.uploadConfig.sequences)
+            if (s.category.empty() && s.id.rfind("pat_", 0) == 0)
+                if (auto p = PatternFromNotes(s.id, s.name, s.notes, s.tempo)) m_ownPatterns.push_back(std::make_shared<const Pattern>(std::move(*p)));
+    }
+    return m_ownPatterns;
+}
+
+void EditorUi::DrawPatterns(const CloudSession::View& v)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::SetCursorPos(ImVec2(st.WindowPadding.x, ImGui::GetCursorPosY() + st.WindowPadding.y));
+    const float bodyH = std::max(60.0f, ImGui::GetContentRegionAvail().y - st.WindowPadding.y);
+    const float sideW = std::min(270.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.36f);
+    ImGui::BeginChild("##patside", ImVec2(sideW, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
+    DrawPatternFilters(v);
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("##patmain", ImVec2(0, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const float stripH = PatternStripHeight();
+    DrawPatternList(v, std::max(ImGui::GetFrameHeight() * 3.0f, ImGui::GetContentRegionAvail().y - stripH - st.ItemSpacing.y));
+    DrawPatternStrip(stripH);
+    ImGui::EndChild();
+}
+
+void EditorUi::DrawPatternFilters(const CloudSession::View& v)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    PatternFilters& f = m_patternFilters;
+    const float half = std::floor((ImGui::GetContentRegionAvail().x - st.ItemSpacing.x) * 0.5f);
+    if (ToggleButton("Library", !f.mine, ImVec2(half, 0))) f.mine = false;
+    ImGui::SameLine();
+    if (ToggleButton("My patterns", f.mine, ImVec2(half, 0)))
+    {
+        f.mine = true;
+        // one may have been made on the site since
+        if (v.account == CloudSession::Account::SignedIn && !v.uploadConfigLoading) m_plugin.Cloud().LoadUploadConfig();
+    }
+    if (f.mine)
+    {
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+        ImGui::TextWrapped("The patterns you made on sample.cloud. Here they have their notes and tempo, not yet their key and the movements of pedals and wheels.");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+        if (ImGui::Button("Open sample.cloud/midi")) Later([] { platform::OpenUrl("https://sample.cloud/midi"); });
+        return;
+    }
+
+    ImGui::Spacing();
+    const float left = ImGui::GetCursorPosX(), right = left + ImGui::GetContentRegionAvail().x;
+    const float gap = st.ItemSpacing.x * 0.5f;
+    float x = left;
+    for (const auto& r : kRoles)
+    {
+        const float w = ChipWidth(r.label, false);
+        if (x > left && x + w <= right) ImGui::SameLine(0, gap);
+        else x = left;
+        if (Chip((std::string("##role") + r.value).c_str(), r.label, false, f.role == r.value)) f.role = r.value;
+        x += w + gap;
+    }
+    ImGui::Spacing();
+    ChoiceCombo("##scale", kScales, f.scale, half);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(half);
+    if (ImGui::BeginCombo("##bars", f.bars ? ("Up to " + BarsText(f.bars)).c_str() : "Any length"))
+    {
+        for (const int b : kBarChoices)
+            if (ImGui::Selectable(b ? ("Up to " + BarsText(b)).c_str() : "Any length", f.bars == b)) f.bars = b;
+        ImGui::EndCombo();
+    }
+    ChoiceCombo("##voices", kVoices, f.voices, half);
+    ImGui::SameLine();
+    ChoiceCombo("##timing", kTimings, f.timing, half);
+    std::string moves = "Any controllers";
+    if (!f.controllers.empty())
+    {
+        moves.clear();
+        for (const auto& c : f.controllers) moves += (moves.empty() ? "" : ", ") + std::string(LabelOf(kPatternControls, c));
+    }
+    ImGui::SetNextItemWidth(half * 2 + st.ItemSpacing.x);
+    if (ImGui::BeginCombo("##controllers", moves.c_str(), ImGuiComboFlags_HeightLarge))
+    {
+        for (const auto& c : kPatternControls)
+        {
+            const auto it = std::find(f.controllers.begin(), f.controllers.end(), c.value);
+            const bool on = it != f.controllers.end();
+            if (!ImGui::Selectable(c.label, on, ImGuiSelectableFlags_DontClosePopups)) continue;
+            if (on) f.controllers.erase(it);
+            else f.controllers.push_back(c.value);
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Patterns that move all of these controllers");
+    ImGui::Checkbox("Rolled chords", &f.rolled);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Held chords struck one note after another");
+    PatternFilters none;
+    none.query = f.query;
+    if (f != none)
+    {
+        const float w = ImGui::CalcTextSize("Clear").x + st.FramePadding.x * 2;
+        ImGui::SameLine(right - w);
+        if (ImGui::Button("Clear")) f = none;
+    }
+
+    ImGui::PushFont(m_fontLabel);
+    ImGui::TextDisabled("GENRES");
+    ImGui::PopFont();
+    BeginList("##genres", ImVec2(0, std::max(ImGui::GetTextLineHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y)));
+    if (FilterRow("any", "Any", -1, f.genre.empty())) f.genre.clear();
+    bool found = f.genre.empty();
+    for (const auto& g : *v.patternGenres)
+    {
+        found |= f.genre == g.id;
+        if (FilterRow(g.id.c_str(), (g.depth ? "    " : "") + g.label, -1, f.genre == g.id)) f.genre = f.genre == g.id ? std::string() : g.id;
+    }
+    if (!found && FilterRow("gsel", f.genre, -1, true)) f.genre.clear();
+    ImGui::EndChild();
+}
+
+void EditorUi::DrawPatternList(const CloudSession::View& v, float height)
+{
+    const float bottom = ImGui::GetCursorPosY() + height;
+    const bool mine = m_patternFilters.mine;
+    if (SearchField("##pq", mine ? "Search your patterns" : "Search patterns: a name, a chord, a tag", m_patternQuery, sizeof m_patternQuery,
+                    ImGui::GetContentRegionAvail().x))
+    {
+        m_patternFilters.query = m_patternQuery;
+        m_patternQueryDirty = true;
+        m_patternQueryChanged = std::chrono::steady_clock::now();
+    }
+
+    std::vector<std::shared_ptr<const Pattern>> list;
+    bool loading = false;
+    if (mine)
+    {
+        if (v.account != CloudSession::Account::SignedIn)
+        {
+            DrawAccount(v, "see the patterns you made");
+            ImGui::SetCursorPosY(bottom + ImGui::GetStyle().ItemSpacing.y);
+            return;
+        }
+        if (!v.uploadConfigLoaded && !v.uploadConfigLoading && v.uploadConfigError.empty() && !v.uploadNeedsSignIn) m_plugin.Cloud().LoadUploadConfig();
+        const std::string q = Lower(m_patternQuery);
+        for (const auto& p : OwnPatterns(v))
+            if (q.empty() || Lower(p->name).find(q) != std::string::npos) list.push_back(p);
+        loading = v.uploadConfigLoading;
+        if (!v.uploadConfigError.empty())
+        {
+            ImGui::TextColored(ColV(Th().error), "%s", v.uploadConfigError.c_str());
+            if (v.uploadConfigRetryable)
+            {
+                ImGui::SameLine();
+                if (RetryButton("own", m_uploadConfigRetry)) m_plugin.Cloud().LoadUploadConfig();
+            }
+        }
+        else if (v.uploadNeedsSignIn)
+        {
+            ImGui::TextDisabled("This needs a new sign-in.");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Sign in again")) m_plugin.Cloud().SignInForUploads();
+        }
+        else if (list.empty() && v.uploadConfigLoaded && !loading)
+            ImGui::TextDisabled(q.empty() ? "No patterns of your own yet: make one on sample.cloud." : "No patterns found");
+    }
+    else
+    {
+        list = *v.patterns;
+        loading = v.patternsLoading;
+        if (!v.patternsError.empty())
+        {
+            ImGui::TextColored(ColV(Th().error), "%s", v.patternsError.c_str());
+            if (v.patternsRetryable)
+            {
+                ImGui::SameLine();
+                if (RetryButton("patterns", m_patternsRetry)) m_plugin.Cloud().LoadPatterns(m_patternsSearched, v.patternsErrorMore);
+            }
+        }
+        else if (list.empty() && v.patternsLoaded && !loading)
+            ImGui::TextDisabled("No patterns found");
+    }
+    if (loading && list.empty()) ImGui::TextDisabled("Loading...");
+
+    // SCC_EDITOR_PATTERN=<n>: the n-th pattern plays once there is a list and a synth (tests of the whole path)
+    if (m_devPattern >= 0 && size_t(m_devPattern) < list.size() && m_plugin.Hosted())
+    {
+        const auto p = list[size_t(m_devPattern)];
+        m_devPattern = -1;
+        Later([this, p] { PickPattern(p); });
+    }
+
+    const auto& picked = m_plugin.Patterns().pattern;
+    const float tableH = bottom - ImGui::GetCursorPosY();
+    if (!list.empty() && tableH > ImGui::GetFrameHeight() * 2.0f &&
+        ImGui::BeginTable("##patterns", 5,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable |
+                              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX,
+                          ImVec2(0, tableH)))
+    {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Pattern", ImGuiTableColumnFlags_WidthStretch, 2.6f);
+        ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+        ImGui::TableSetupColumn("BPM", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+        ImGui::TableSetupColumn("Bars", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+        ImGui::TableSetupColumn("Chords", ImGuiTableColumnFlags_WidthStretch, 2.6f);
+        ImGui::TableHeadersRow();
+        for (const auto& p : list)
+        {
+            ImGui::PushID(p->id.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            const bool on = picked && picked->id == p->id;
+            if (ImGui::Selectable("##row", on, ImGuiSelectableFlags_SpanAllColumns)) PickPattern(p);
+            const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) DragPattern(p);
+            ImGui::SameLine(0, 0);
+            const bool playing = on && m_plugin.PatternPlaying();
+            ImGui::TextColored(ColV(playing ? Th().accentText : Th().text), "%s", p->name.c_str());
+            if (!p->role.empty())
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", LabelOf(kRoles, p->role));
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(KeyName(p->tonic, p->scale).c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(BpmText(p->bpm).c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::Text("%d", p->bars);
+            ImGui::TableSetColumnIndex(4);
+            ImGui::TextDisabled("%s", PlainDashes(p->chords).c_str());
+            if (hovered && !m_draggingOut)
+            {
+                std::string tip;
+                const auto line = [&](const std::string& s) {
+                    if (!s.empty()) tip += (tip.empty() ? "" : "\n") + s;
+                };
+                line(PlainDashes(p->chords));
+                std::string about = p->timing.empty() ? std::string() : LabelOf(kTimings, p->timing);
+                if (p->swingGrid) about += " " + std::to_string(p->swingPercent) + "%";
+                if (p->rolled) about += (about.empty() ? "" : ", ") + std::string("rolled chords");
+                for (const auto& c : p->controllers) about += (about.empty() ? "" : ", ") + Lower(LabelOf(kPatternControls, c));
+                line(about);
+                line(playing ? "Click to stop. Drag it into the DAW as MIDI." : "Click to play. Drag it into the DAW as MIDI.");
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+            ImGui::PopID();
+        }
+        if (!mine && v.patternsMore)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (loading) ImGui::TextDisabled("Loading...");
+            else if (ImGui::SmallButton("Show more")) m_plugin.Cloud().LoadPatterns(m_patternsSearched, true);
+        }
+        ImGui::EndTable();
+    }
+    ImGui::SetCursorPosY(bottom + ImGui::GetStyle().ItemSpacing.y);
+}
+
+bool EditorUi::PatternStripNarrow() const { return ImGui::GetContentRegionAvail().x < 580.0f * m_scale; }
+
+float EditorUi::PatternStripHeight() const
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const int rows = PatternStripNarrow() ? 3 : 2;
+    return ImGui::GetFrameHeight() * float(rows) + 46.0f * m_scale + st.ItemSpacing.y * float(rows) + st.WindowPadding.y * 2;
+}
+
+void EditorUi::DrawPatternStrip(float height)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const bool narrow = PatternStripNarrow(); // then octave and roll have a line of their own
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ColV(Th().panel));
+    ImGui::BeginChild("##patstrip", ImVec2(0, height), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    const auto p = m_plugin.Patterns().pattern;
+    const float width = ImGui::GetContentRegionAvail().x;
+    if (!p)
+    {
+        ImGui::TextWrapped("%s", m_plugin.Hosted() ? "Click a pattern: it loops through the synth, and goes on while you step through presets."
+                                                   : "Load a synth, then click a pattern: it loops through the synth, and goes on while you step through presets.");
+        ImGui::EndChild();
+        return;
+    }
+    PatternSettings s = m_plugin.Patterns().settings;
+    const bool drums = p->role == "drums";
+    const bool playing = m_plugin.PatternPlaying();
+    const auto play = s.For(*p);
+
+    // the pattern: play, name, what plays now
+    const float h = ImGui::GetFrameHeight();
+    if (ToggleButton("##stripplay", playing, ImVec2(h, h))) TogglePattern();
+    DrawPlayIcon(playing, Col(playing ? Th().accentText : Th().text));
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    const char* dragText = "Drag to the DAW";
+    const float dragW = ImGui::CalcTextSize(dragText).x + st.FramePadding.x * 2;
+    const float textEnd = width - dragW - st.ItemSpacing.x;
+    const std::string name = Ellipsize(p->name, std::max(40.0f, textEnd - ImGui::GetCursorPosX()));
+    ImGui::TextUnformatted(name.c_str());
+    ImGui::SameLine();
+    const bool asleep = playing && !m_plugin.PatternHeard() && std::chrono::steady_clock::now() - m_patternSince > std::chrono::milliseconds(1500);
+    std::string about = !m_patternError.empty() ? m_patternError
+                        : asleep               ? std::string("Waiting for the DAW: press play in it.")
+                                               : PlainDashes(TransposedChords(*p, play.transpose));
+    if (about.empty()) about = PlayedKey(*p);
+    const float room = textEnd - ImGui::GetCursorPosX() + st.WindowPadding.x;
+    if (room > 30.0f * m_scale) ImGui::TextColored(ColV(m_patternError.empty() ? Th().textDim : Th().error), "%s", Ellipsize(about, room).c_str());
+    ImGui::SameLine(st.WindowPadding.x + width - dragW);
+    ImGui::Button(dragText, ImVec2(dragW, 0));
+    const auto dragSource = [&] {
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) DragPattern(p);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !m_draggingOut)
+            ImGui::SetTooltip("Drag it onto a track: a MIDI clip of %s at %s BPM%s", BarsText(p->bars).c_str(), BpmText(m_plugin.PatternTempo()).c_str(),
+                              PlayedKey(*p).empty() ? "" : (", " + PlayedKey(*p)).c_str());
+    };
+    dragSource();
+
+    // SCC_EDITOR_DRAG: the picked pattern once, as if dragged (without a button held nothing is dropped)
+    if (m_devDrag && playing)
+    {
+        m_devDrag = false;
+        DragPattern(p);
+    }
+
+    // its notes, as they play
+    const ImVec2 size(width, 46.0f * m_scale);
+    ImGui::InvisibleButton("##notes", size);
+    dragSource();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, b, Col(Th().bg), 4.0f * m_scale);
+    const auto notes = PlayedNotes(*p, play);
+    const float ticks = float(p->Ticks());
+    for (int bar = 1; bar < p->bars; ++bar)
+    {
+        const float x = a.x + size.x * float(bar * p->BarTicks()) / ticks;
+        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), Col(Th().border));
+    }
+    if (!notes.empty())
+    {
+        int low = 127, high = 0;
+        for (const auto& n : notes) low = std::min(low, n.note), high = std::max(high, n.note);
+        const int middle = (low + high) / 2; // a bass on two notes is a line, not two blocks
+        low = std::min(low, middle - 5), high = std::max(high, middle + 6);
+        const float pad = 3.0f * m_scale, row = (size.y - 2 * pad) / float(high - low + 1);
+        const float at = playing ? float(m_plugin.PatternPosition()) * ticks : -1.0f;
+        for (const auto& n : notes)
+        {
+            const float x0 = a.x + size.x * float(n.at) / ticks, x1 = std::max(x0 + 1.5f * m_scale, a.x + size.x * float(n.at + n.length) / ticks - 1.0f);
+            const float y = a.y + pad + row * float(high - n.note);
+            const bool sounds = at >= float(n.at) && at < float(n.at + n.length);
+            dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + std::max(1.5f * m_scale, row - 0.5f)), Col(sounds ? Th().text : Th().accent), 1.0f);
+        }
+        if (at >= 0.0f) dl->AddLine(ImVec2(a.x + size.x * at / ticks, a.y), ImVec2(a.x + size.x * at / ticks, b.y), Col(Th().text), std::max(1.0f, m_scale));
+    }
+
+    // tempo, key, octave, roll
+    const double daw = m_plugin.DawTempo();
+    const float field = 74.0f * m_scale;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("BPM");
+    ImGui::SameLine();
+    const bool follow = s.followDaw && daw > 0.0;
+    float bpm = float(m_plugin.PatternTempo());
+    ImGui::BeginDisabled(follow);
+    ImGui::SetNextItemWidth(field);
+    if (ImGui::DragFloat("##bpm", &bpm, 0.25f, 20.0f, 300.0f, "%.4g", ImGuiSliderFlags_AlwaysClamp)) s.bpm = bpm;
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(follow ? "The DAW's tempo" : "Drag to change, double-click to type. Right-click: the pattern's own tempo.");
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) s.bpm = 0.0;
+    ImGui::EndDisabled();
+    if (daw > 0.0)
+    {
+        ImGui::SameLine();
+        ImGui::Checkbox("DAW", &s.followDaw);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Play at the DAW's tempo, and in time with its song while that runs");
+    }
+    ImGui::SameLine(0, st.ItemSpacing.x * 2);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Key");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(drums);
+    const std::string written = p->tonic < 0 ? std::string("As written") : KeyName(p->tonic, p->scale) + " (as written)";
+    const auto keyText = [&](int tonic) { return p->tonic < 0 ? ShiftText(tonic) : KeyName(tonic, p->scale); };
+    ImGui::SetNextItemWidth(118.0f * m_scale);
+    if (ImGui::BeginCombo("##key", drums ? "Drums" : s.tonic < 0 ? (p->tonic < 0 ? written : KeyName(p->tonic, p->scale)).c_str() : keyText(s.tonic).c_str(),
+                          ImGuiComboFlags_HeightLargest))
+    {
+        if (ImGui::Selectable(written.c_str(), s.tonic < 0)) s.tonic = -1;
+        for (int t = 0; t < 12; ++t)
+            if (ImGui::Selectable(keyText(t).c_str(), s.tonic == t)) s.tonic = t;
+        ImGui::EndCombo();
+    }
+    if (!narrow) ImGui::SameLine(0, st.ItemSpacing.x * 2);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled(s.octave ? "Octave %+d" : "Octave", s.octave);
+    ImGui::SameLine();
+    if (ImGui::Button("-##oct", ImVec2(h, 0))) s.octave = std::max(-3, s.octave - 1);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("An octave down");
+    ImGui::SameLine(0, 2.0f * m_scale);
+    if (ImGui::Button("+##oct", ImVec2(h, 0))) s.octave = std::min(3, s.octave + 1);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("An octave up");
+    ImGui::EndDisabled();
+    if (p->rolled)
+    {
+        ImGui::SameLine(0, st.ItemSpacing.x * 2);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Roll");
+        ImGui::SameLine();
+        float roll = float(s.roll);
+        ImGui::SetNextItemWidth(std::max(50.0f * m_scale, std::min(110.0f * m_scale, ImGui::GetContentRegionAvail().x)));
+        if (ImGui::SliderFloat("##roll", &roll, 0.0f, float(kMaxRoll), roll <= 0.0f ? "off" : "x%.2f", ImGuiSliderFlags_AlwaysClamp)) s.roll = roll;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("How slowly the notes of a chord follow each other. Right-click: as written.");
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) s.roll = 1.0;
+    }
+    if (s != m_plugin.Patterns().settings) m_plugin.SetPatternSettings(s);
+    ImGui::EndChild();
 }
 
 void EditorUi::OpenGetSynths()

@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstring>
 
 namespace scc
@@ -48,6 +49,61 @@ std::vector<std::string> Strs(const nlohmann::json& j, const char* k)
 }
 } // namespace
 
+PatternPlay PatternSettings::For(const Pattern& p) const
+{
+    PatternPlay play;
+    if (p.role != "drums") play.transpose = (tonic < 0 ? 0 : KeyShift(p.tonic < 0 ? 0 : p.tonic, tonic)) + octave * 12;
+    if (p.rolled) play.roll = roll;
+    return play;
+}
+
+namespace
+{
+nlohmann::json ToJson(const PatternState& s)
+{
+    const PatternSettings& p = s.settings;
+    const PatternFilters& f = s.filters;
+    nlohmann::json j = {{"follow_daw", p.followDaw}, {"bpm", p.bpm}, {"tonic", p.tonic}, {"octave", p.octave}, {"roll", p.roll},
+                        {"filters", {{"query", f.query}, {"role", f.role}, {"genre", f.genre}, {"scale", f.scale}, {"voices", f.voices}, {"timing", f.timing},
+                                     {"controllers", f.controllers}, {"bars", f.bars}, {"rolled", f.rolled}, {"mine", f.mine}}}};
+    if (s.pattern) j["pattern"] = PatternToJson(*s.pattern);
+    return j;
+}
+
+PatternState PatternFrom(const nlohmann::json& j)
+{
+    const auto num = [](const nlohmann::json& o, const char* k, double fallback, double lo, double hi) {
+        const auto it = o.find(k);
+        return it != o.end() && it->is_number() ? std::clamp(it->get<double>(), lo, hi) : fallback;
+    };
+    PatternState s;
+    PatternSettings& p = s.settings;
+    p.followDaw = j.contains("follow_daw") ? Flag(j, "follow_daw") : true;
+    p.bpm = num(j, "bpm", 0.0, 0.0, 300.0);
+    if (p.bpm > 0.0 && p.bpm < 20.0) p.bpm = 20.0;
+    p.tonic = int(num(j, "tonic", -1, -1, 11));
+    p.octave = int(num(j, "octave", 0, -3, 3));
+    p.roll = num(j, "roll", 1.0, 0.0, kMaxRoll);
+    if (const auto it = j.find("filters"); it != j.end() && it->is_object())
+    {
+        PatternFilters& f = s.filters;
+        f.query = Str(*it, "query");
+        f.role = Str(*it, "role");
+        f.genre = Str(*it, "genre");
+        f.scale = Str(*it, "scale");
+        f.voices = Str(*it, "voices");
+        f.timing = Str(*it, "timing");
+        f.controllers = Strs(*it, "controllers");
+        f.bars = int(num(*it, "bars", 0, 0, 16));
+        f.rolled = Flag(*it, "rolled");
+        f.mine = Flag(*it, "mine");
+    }
+    if (const auto it = j.find("pattern"); it != j.end())
+        if (auto one = ParsePattern(*it)) s.pattern = std::make_shared<const Pattern>(std::move(*one));
+    return s;
+}
+} // namespace
+
 std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
 {
     nlohmann::json j = nlohmann::json::object();
@@ -79,6 +135,7 @@ std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s)
     if (const BrowserFilters& b = s.browser; b != BrowserFilters{})
         j["browser"] = {{"query", b.query}, {"category", b.category}, {"author", b.author}, {"product", b.product}, {"tags", b.tags},
                         {"not_tags", b.notTags}, {"hearted", b.hearted}, {"sort", b.sort}, {"descending", b.descending}};
+    if (s.pattern.pattern || s.pattern.settings != PatternSettings{} || s.pattern.filters != PatternFilters{}) j["pattern"] = ToJson(s.pattern);
     const std::string text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     std::vector<uint8_t> out = {'S', 'C', 'C', 'H'};
@@ -153,6 +210,7 @@ bool ParseChameleonState(const std::vector<uint8_t>& in, ChameleonState& out)
         out.browser.sort = Str(*p, "sort");
         out.browser.descending = Flag(*p, "descending");
     }
+    if (const auto p = j.find("pattern"); p != j.end() && p->is_object()) out.pattern = PatternFrom(*p);
     return true;
 }
 

@@ -17,6 +17,7 @@
 #include "chameleon_state.h"
 #include "clap_host_requests.h"
 #include "host/hosted_plugin.h"
+#include "pattern_player.h"
 
 #include <clap/clap.h>
 
@@ -116,6 +117,25 @@ public:
     bool Listening() const { return m_audition.Playing(); }
     /// Seconds played: 0 for as long as the DAW does not run the plugin.
     double ListenPosition() const { return m_audition.Position(); }
+    /// The pattern picked on the Patterns page, how it plays and the page's filters: saved with the
+    /// project, without marking it changed (as the Presets page's filters).
+    const PatternState& Patterns() const { return m_pattern; }
+    void SetPatternFilters(PatternFilters f) { m_pattern.filters = std::move(f); }
+    /// Picks a pattern; one that plays gives way to it.
+    void SetPattern(std::shared_ptr<const Pattern> p);
+    /// The tempo, key and roll, also of the pattern that plays.
+    void SetPatternSettings(const PatternSettings& s);
+    /// Loops the picked pattern through the synth until StopPattern, whatever preset or synth comes
+    /// meanwhile. False when there is no pattern or the DAW has not started the plugin.
+    bool PlayPattern();
+    void StopPattern();
+    bool PatternPlaying() const { return m_patterns.Playing(); }
+    bool PatternHeard() const { return m_patterns.Heard(); }
+    double PatternPosition() const { return m_patterns.Position(); }
+    /// The DAW's tempo; 0: it gives none (the app has no transport).
+    double DawTempo() const { return m_dawTempo; }
+    /// The tempo the picked pattern plays at and is dragged out with.
+    double PatternTempo() const;
     /// What the upload form starts with for the current sound.
     struct UploadDefaults
     {
@@ -293,6 +313,9 @@ private:
     std::vector<host::MidiEvent> m_events; ///< audio thread
     int64_t m_samplePos = 0;               ///< audio thread
     Audition m_audition;                   ///< Listen; under m_audioMutex
+    PatternPlayer m_patterns;              ///< PlayPattern; under m_audioMutex
+    std::atomic<double> m_dawTempo{0.0};   ///< audio thread
+    PatternState m_pattern;                ///< main thread
     std::vector<float> m_scratch;          ///< the right channel for a mono output
     std::atomic<float> m_outPeak[2]{};     ///< audio thread raises, TakeOutputPeaks resets
     std::atomic<bool> m_outClipped{false};

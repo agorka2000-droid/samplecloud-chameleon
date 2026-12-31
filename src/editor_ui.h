@@ -53,6 +53,7 @@ private:
         Browser,
         Settings,
         Upload, ///< the hosted synth's current sound to the user's sample.cloud profile
+        Patterns,  ///< the pattern library: loops through the synth, and out into the DAW
         GetSynths, ///< synths with presets on sample.cloud, to install or to get from their sites
     };
     /// The sections of the Settings page, in its sidebar.
@@ -137,6 +138,23 @@ private:
     void SubmitUpload(const CloudSession::View& v);
     void DrawNothingInstalled(const CloudSession::View& v);
     void OpenGetSynths();
+    void OpenPatterns();
+    void DrawPatterns(const CloudSession::View& v);
+    void DrawPatternFilters(const CloudSession::View& v);
+    void DrawPatternList(const CloudSession::View& v, float height);
+    /// The picked pattern under the list: play, its notes, tempo, key and roll, and out to the DAW.
+    void DrawPatternStrip(float height);
+    float PatternStripHeight() const;
+    bool PatternStripNarrow() const;
+    /// A click on a row: plays it, or stops it when it is the one that plays.
+    void PickPattern(const std::shared_ptr<const Pattern>& p);
+    void TogglePattern();
+    /// Out of the window as a .mid in the key and tempo it plays with.
+    void DragPattern(const std::shared_ptr<const Pattern>& p);
+    void UpdatePatterns(const CloudSession::View& v);
+    /// The user's own, made of the upload config's sequences.
+    const std::vector<std::shared_ptr<const Pattern>>& OwnPatterns(const CloudSession::View& v);
+    std::string PlayedKey(const Pattern& p) const;
     void DrawGetSynths(const CloudSession::View& v);
     void DrawGetSynth(const PluginProduct& p, bool installed); ///< one card of that page
     /// While an author's installer is open: scans now and then, until its synth is found.
@@ -248,6 +266,23 @@ private:
     std::chrono::steady_clock::time_point m_autoApplyAt{}; ///< unset until the first frame
     bool m_autoApplyDone = false;
     RetryWait m_searchRetry, m_productsRetry, m_installRetry, m_uploadConfigRetry, m_uploadRetry;
+
+    // Page::Patterns
+    PatternFilters m_patternFilters;
+    PatternFilters m_patternsSearched;
+    bool m_patternsSearchedOnce = false;
+    char m_patternQuery[128] = {};
+    bool m_patternQueryDirty = false;
+    std::chrono::steady_clock::time_point m_patternQueryChanged{};
+    std::shared_ptr<const std::vector<UploadSequence>> m_ownPatternsFrom; ///< what m_ownPatterns was made of
+    std::vector<std::shared_ptr<const Pattern>> m_ownPatterns;
+    std::string m_patternError; ///< why it does not play or could not be dragged
+    std::chrono::steady_clock::time_point m_patternSince{}; ///< when Play was pressed
+    bool m_draggingOut = false;
+    std::shared_ptr<int> m_alive = std::make_shared<int>(0); ///< a drag can end after the window closed
+    int m_devPattern = -1; ///< SCC_EDITOR_PATTERN
+    bool m_devDrag = false; ///< SCC_EDITOR_DRAG
+    RetryWait m_patternsRetry;
 
     /// The upload form (Page::Upload).
     struct UploadForm

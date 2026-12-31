@@ -4,12 +4,15 @@
 //
 // Layout: "SCCH", u32 version, u32 JSON size, JSON (UTF-8), u32 blob size, blob; integers little
 // endian. JSON: {"plugin": {format, id, name, vendor, version, path}, "preset": {asset_id, title,
-// product, path, revision}, "params": [the hosted parameter id of each slot, or -1]}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
+// product, path, revision}, "params": [the hosted parameter id of each slot, or -1], "pattern":
+// {the pattern, how it plays, the page's filters}}. Tests (and scripts) may add "apply_preset_file": a preset file to apply after the
 // plugin is loaded instead of a blob.
 
 #include "host/hosted_plugin.h"
+#include "pattern.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -66,6 +69,46 @@ struct BrowserFilters
     bool operator!=(const BrowserFilters& o) const { return !(*this == o); }
 };
 
+/// The Patterns page: what is picked there and how it plays, kept with the project like the filters.
+struct PatternFilters
+{
+    std::string query;
+    std::string role, genre, scale; ///< empty: any; genre: a path ("electronic/house")
+    std::string voices;             ///< "mono", "poly"; empty: any
+    std::string timing;             ///< "straight", "swing", "triplets", "played"; empty: any
+    std::vector<std::string> controllers; ///< patterns that move all of these
+    int bars = 0;        ///< at most; 0: any
+    bool rolled = false; ///< only rolled chords
+    bool mine = false;   ///< the user's own instead of the library
+    bool operator==(const PatternFilters& o) const
+    {
+        return query == o.query && role == o.role && genre == o.genre && scale == o.scale && voices == o.voices && timing == o.timing &&
+               controllers == o.controllers && bars == o.bars && rolled == o.rolled && mine == o.mine;
+    }
+    bool operator!=(const PatternFilters& o) const { return !(*this == o); }
+};
+struct PatternSettings
+{
+    bool followDaw = true; ///< the DAW's tempo, when it gives one
+    double bpm = 0.0;      ///< without it; 0: the pattern's own
+    int tonic = -1;        ///< the key to play in, 0 = C; -1: as written. A pattern without a key: semitones up from it
+    int octave = 0;
+    double roll = 1.0; ///< PatternPlay::roll
+    /// How a pattern is played with them; drums stay as they are.
+    PatternPlay For(const Pattern& p) const;
+    bool operator==(const PatternSettings& o) const
+    {
+        return followDaw == o.followDaw && bpm == o.bpm && tonic == o.tonic && octave == o.octave && roll == o.roll;
+    }
+    bool operator!=(const PatternSettings& o) const { return !(*this == o); }
+};
+struct PatternState
+{
+    std::shared_ptr<const Pattern> pattern; ///< null: none picked yet
+    PatternSettings settings;
+    PatternFilters filters;
+};
+
 struct ChameleonState
 {
     bool hasPlugin = false;
@@ -76,6 +119,7 @@ struct ChameleonState
     std::vector<int64_t> params; ///< slot -> hosted parameter id, -1 for a free slot; empty: not saved
     UploadDraft upload;
     BrowserFilters browser;
+    PatternState pattern;
 };
 
 std::vector<uint8_t> SerializeChameleonState(const ChameleonState& s);

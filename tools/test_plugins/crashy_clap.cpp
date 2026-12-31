@@ -3,6 +3,7 @@
 // touch-all: it sends a gesture for each of its 300 parameters after two seconds of sound, as some
 // synths do for a preset they load; touch-one: for the last one only, as a knob turned in its editor.
 // slow-preset: four times as loud until a state is in it, which takes it 0.4 s.
+// log-notes: prints every note and MIDI message it gets, with the time in seconds.
 // needs-transport: silent unless the transport plays with every timeline, all at one place and moving.
 
 #include <clap/clap.h>
@@ -91,6 +92,7 @@ bool StateLoad(const clap_plugin* p, const clap_istream* in)
     Break("state");
     if (Mode() == "slow-preset") std::this_thread::sleep_for(std::chrono::milliseconds(400));
     Self(p)->hasState = true;
+    if (Mode() == "log-notes") std::printf("%.4f preset\n", double(Self(p)->frames) / Self(p)->rate);
     char buf[64];
     while (in->read(in, buf, sizeof(buf)) > 0)
     {
@@ -110,6 +112,27 @@ bool GoodTransport(Crashy& s, const clap_event_transport* t)
     s.lastSeconds = seconds;
     const double bar = double(t->bar_start) / double(CLAP_BEATTIME_FACTOR);
     return moved && std::fabs(beats - seconds * t->tempo / 60.0) < 0.001 && beats >= bar - 0.001 && beats < bar + 4.001;
+}
+
+void LogNotes(const Crashy& s, const clap_input_events* in)
+{
+    for (uint32_t i = 0, n = in ? in->size(in) : 0; i < n; ++i)
+    {
+        const clap_event_header* h = in->get(in, i);
+        const double at = (double(s.frames) + h->time) / s.rate;
+        if (h->type == CLAP_EVENT_MIDI)
+        {
+            const auto* m = reinterpret_cast<const clap_event_midi*>(h);
+            std::printf("%.4f midi %02x %d %d\n", at, m->data[0], m->data[1], m->data[2]);
+        }
+        else if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF)
+        {
+            const auto* e = reinterpret_cast<const clap_event_note*>(h);
+            std::printf("%.4f %s %d\n", at, h->type == CLAP_EVENT_NOTE_ON ? "on" : "off", e->key);
+        }
+        else if (h->type == CLAP_EVENT_NOTE_CHOKE || h->type == CLAP_EVENT_NOTE_EXPRESSION)
+            std::printf("%.4f other %d\n", at, h->type);
+    }
 }
 
 constexpr uint32_t kParamCount = 300;
@@ -195,6 +218,7 @@ const clap_plugin* Create(const clap_host* host)
     self->plugin.process = [](const clap_plugin* p, const clap_process* pr) -> clap_process_status {
         Crashy* s = Self(p);
         if (++s->blocks == 20) Break("process"); // after a little sound
+        if (Mode() == "log-notes") LogNotes(*s, pr->in_events), std::fflush(stdout);
         s->frames += pr->frames_count;
         if (!s->touched && double(s->frames) > 2.0 * s->rate)
         {

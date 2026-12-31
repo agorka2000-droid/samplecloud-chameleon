@@ -21,6 +21,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
+#include <utility>
 
 namespace scc
 {
@@ -432,6 +434,7 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     {
         m_live->StartProcessing();
         m_liveStarted = true;
+        m_patterns.Resync(); // another synth, or one that was restarted: it holds none of the notes
     }
 
     host::ProcessBlock block;
@@ -481,6 +484,18 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     if (quiet != kPlays) // a note begun now would go on in the preset with a voice of the start sound
         m_events.erase(std::remove_if(m_events.begin(), m_events.end(), [](const host::MidiEvent& e) { return (e.data[0] & 0xF0) == 0x90 && e.data[2] > 0; }),
                        m_events.end());
+    bool hasTempo = false;
+    if (pr->transport)
+    {
+        ReadTransport(pr->transport, m_sampleRate, m_samplePos, block.transport);
+        m_samplePos = block.transport.samplePos;
+        hasTempo = (pr->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && pr->transport->tempo > 0.0;
+    }
+    m_dawTempo.store(hasTempo ? block.transport.tempo : 0.0, std::memory_order_relaxed);
+    block.transport.samplePos = m_samplePos;
+    if (!block.transport.valid || block.transport.playing) m_samplePos += frames;
+    m_patterns.Fill(m_events, frames, m_sampleRate, block.transport, hasTempo, quiet != kPlays);
+    if (auditioning) block.transport = auditionTransport; // the synth plays it as the offline render does
     CollectParamChanges(in, frames);
     host::EditSink edits{m_editStore.data(), uint32_t(m_editStore.size()), 0};
     TakeMcpChanges(edits);
@@ -490,15 +505,6 @@ clap_process_status ChameleonPlugin::Process(const clap_process* pr)
     std::stable_sort(m_events.begin(), m_events.end(), [](const host::MidiEvent& a, const host::MidiEvent& b) { return a.time < b.time; });
     block.events = m_events.data();
     block.eventCount = uint32_t(m_events.size());
-
-    if (pr->transport)
-    {
-        ReadTransport(pr->transport, m_sampleRate, m_samplePos, block.transport);
-        m_samplePos = block.transport.samplePos;
-    }
-    block.transport.samplePos = m_samplePos;
-    if (!block.transport.valid || block.transport.playing) m_samplePos += frames;
-    if (auditioning) block.transport = auditionTransport; // the synth plays it as the offline render does
 
     m_live->Process(block);
     if (quiet != kPlays)
@@ -944,6 +950,7 @@ bool ChameleonPlugin::ApplyPreset(const PresetInfo& preset, std::string& error)
         return false;
     }
     m_preset = preset;
+    m_patterns.Resync(); // the new sound may have cut the notes that sounded
     // a synth may say "corrupted" in a box of its own and still report success
     if (const std::string& said = m_hosted->LoadMessage(); !said.empty())
         SetStatus(m_hosted->Desc().name + " on " + preset.title + ": " + said, true);
@@ -1011,6 +1018,10 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
         error = "An upload is being prepared already";
         return false;
     }
+    // A pattern may hold a wheel or a pedal, which some synths save with the sound: back at rest first.
+    // A DAW that does not run the plugin now never gets to it, so not for long.
+    StopPattern();
+    for (int i = 0; i < 20 && m_patterns.LettingGo(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     std::string ext;
     if (!m_hosted->SavePreset(form.preset, ext))
     {
@@ -1067,6 +1078,7 @@ bool ChameleonPlugin::StartUpload(PresetUpload form, const std::vector<UploadRen
 bool ChameleonPlugin::Listen(const UploadRender& preview)
 {
     if (!m_hosted || !m_active) return false;
+    StopPattern();
     Audition::Take take(preview.notes, preview.tempo, preview.tailMax); // freed after the lock, as the old one
     std::lock_guard<std::mutex> lock(m_audioMutex);
     m_audition.Start(take);
@@ -1078,6 +1090,51 @@ void ChameleonPlugin::StopListening()
     if (!m_audition.Playing()) return;
     std::lock_guard<std::mutex> lock(m_audioMutex);
     m_audition.Stop();
+}
+
+void ChameleonPlugin::SetPattern(std::shared_ptr<const Pattern> p)
+{
+    m_pattern.pattern = std::move(p);
+    if (!m_patterns.Playing()) return;
+    if (m_pattern.pattern) PlayPattern();
+    else StopPattern();
+}
+
+void ChameleonPlugin::SetPatternSettings(const PatternSettings& s)
+{
+    const PatternSettings old = std::exchange(m_pattern.settings, s);
+    if (!m_pattern.pattern) return;
+    m_patterns.SetTempo(s.bpm > 0.0 ? s.bpm : m_pattern.pattern->bpm, s.followDaw);
+    if (!m_patterns.Playing() || (old.tonic == s.tonic && old.octave == s.octave && old.roll == s.roll)) return;
+    PatternPlayer::Loop loop(*m_pattern.pattern, s.For(*m_pattern.pattern)); // the one before is freed after the lock
+    std::lock_guard<std::mutex> lock(m_audioMutex);
+    m_patterns.Change(loop);
+}
+
+bool ChameleonPlugin::PlayPattern()
+{
+    if (!m_pattern.pattern || !m_hosted || !m_active) return false;
+    StopListening();
+    const PatternSettings& s = m_pattern.settings;
+    m_patterns.SetTempo(s.bpm > 0.0 ? s.bpm : m_pattern.pattern->bpm, s.followDaw);
+    PatternPlayer::Loop loop(*m_pattern.pattern, s.For(*m_pattern.pattern));
+    std::lock_guard<std::mutex> lock(m_audioMutex);
+    m_patterns.Play(loop);
+    return true;
+}
+
+void ChameleonPlugin::StopPattern()
+{
+    if (!m_patterns.Playing()) return;
+    std::lock_guard<std::mutex> lock(m_audioMutex);
+    m_patterns.Stop();
+}
+
+double ChameleonPlugin::PatternTempo() const
+{
+    const PatternSettings& s = m_pattern.settings;
+    if (const double daw = m_dawTempo; s.followDaw && daw > 0.0) return daw;
+    return s.bpm > 0.0 ? s.bpm : m_pattern.pattern ? m_pattern.pattern->bpm : 120.0;
 }
 
 void ChameleonPlugin::FollowPreset(bool deleted, const std::string& assetId, const std::string& title, int revision)
@@ -1298,6 +1355,7 @@ bool ChameleonPlugin::StateSave(const clap_ostream* stream)
         s.params = SlotMap();
         s.upload = GetUploadDraft();
         s.browser = m_browser;
+        s.pattern = m_pattern;
         if (!m_hosted->SaveState(s.blob)) s.blob.clear();
         bytes = SerializeChameleonState(s);
     }
@@ -1305,6 +1363,7 @@ bool ChameleonPlugin::StateSave(const clap_ostream* stream)
     {
         ChameleonState s = m_missing; // a missing plugin's state goes back as it came
         s.browser = m_browser;
+        s.pattern = m_pattern;
         bytes = SerializeChameleonState(s);
     }
     size_t done = 0;
@@ -1338,7 +1397,12 @@ bool ChameleonPlugin::StateLoad(const clap_istream* stream)
     }
     ++m_uploadDraftLoads;
     // not under an open window (an undo in the DAW): the user is looking through that list
-    if (!m_editor) m_browser = s.browser;
+    if (!m_editor)
+    {
+        StopPattern();
+        m_browser = s.browser;
+        m_pattern = s.pattern;
+    }
     if (!s.hasPlugin)
     {
         UnloadHosted();
@@ -1491,6 +1555,7 @@ bool ChameleonPlugin::GuiCreate(const char* api, bool isFloating)
 
 void ChameleonPlugin::GuiDestroy()
 {
+    StopPattern(); // its Stop button goes with the window
     CloseHostedEditor();
     m_editor.reset();
 }
@@ -1576,6 +1641,7 @@ bool ChameleonPlugin::GuiShow()
 
 bool ChameleonPlugin::GuiHide()
 {
+    StopPattern();
     if (!m_editor) return false;
     m_editor->Show(false);
     return true;

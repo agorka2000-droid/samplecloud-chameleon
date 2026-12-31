@@ -7,6 +7,7 @@
 // All instances in a process share one samplecloud::Client. Chameleon uses the OAuth client and the
 // credential store of SampleCloud Player, so signing in to one signs in to both.
 
+#include "chameleon_state.h"
 #include "phrase_book.h"
 #include "synth_build.h"
 
@@ -103,6 +104,13 @@ struct UploadSequence
     double tempo = 120.0;
     double seconds = 0.0; ///< when its last note ends
     std::vector<host::Note> notes;
+};
+
+/// A genre of sample.cloud, to filter patterns by.
+struct PatternGenre
+{
+    std::string id, label; ///< "hip-hop/trap", "Trap"
+    int depth = 0;         ///< 1: under the last one of depth 0
 };
 
 /// What the preset upload form offers (GET /v1/me/presets/upload-config).
@@ -323,6 +331,19 @@ public:
         bool searchRetryable = false;
         bool searchErrorMore = false; ///< the failed request was "show more", not a new search
 
+        // the pattern library (LoadPatterns); the user's own patterns come with uploadConfig.sequences
+        PatternFilters patternFilters;
+        bool patternsLoading = false;
+        bool patternsLoaded = false; ///< an answer came for patternFilters
+        std::shared_ptr<const std::vector<std::shared_ptr<const Pattern>>> patterns = std::make_shared<std::vector<std::shared_ptr<const Pattern>>>();
+        bool patternsMore = false;
+        std::string patternsCursor;
+        int64_t patternsTotal = -1;
+        std::string patternsError;
+        bool patternsRetryable = false;
+        bool patternsErrorMore = false; ///< the failed request was "show more"
+        std::shared_ptr<const std::vector<PatternGenre>> patternGenres = std::make_shared<std::vector<PatternGenre>>(); ///< the ones with patterns
+
         // the user's own marks on presets: hearts (favorites) and likes or dislikes (ratings)
         bool marksLoaded = false;
         std::set<std::string> hearted;     ///< asset ids
@@ -431,6 +452,11 @@ public:
     /// Fills View::allTags, once: the tags to offer, so that nobody makes up another word for one of them.
     void LoadAllTags();
 
+    /// Patterns of the library that match the filters (mine is not one of the server's); more: the next page.
+    void LoadPatterns(const PatternFilters& filters, bool more);
+    /// Fills View::patternGenres, once.
+    void LoadPatternGenres();
+
     /// Main thread: a downloaded preset to apply.
     std::optional<PresetFile> TakeLoad();
 
@@ -496,7 +522,7 @@ private:
     std::atomic<bool> m_legacyServer{false}; ///< the server predates GET /v1/plugin-products and plugin=a,b
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs, m_deleteJobs, m_tagJobs;
+    LatestJobThread m_accountJobs, m_productJobs, m_searchJobs, m_installJobs, m_uploadJobs, m_markJobs, m_deleteJobs, m_tagJobs, m_patternJobs, m_genreJobs;
 };
 
 } // namespace scc

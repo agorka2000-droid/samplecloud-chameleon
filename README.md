@@ -17,8 +17,9 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
 
 ```
  DAW ──► Chameleon (CLAP / VST3) ──► hosted synth (CLAP or VST3, in process)
-            │  top bar: synth ▾  ◀ ▶ preset   [Upload] [Presets] [Synth] [Settings]
+            │  top bar: synth ▾  ◀ ▶ preset   [Play] [Upload] [Presets] [Patterns] [Synth] [Settings]
             │  Presets: synths you have × categories × search  (GET /v1/assets?kind=preset&plugin=…)
+            │  Patterns: MIDI loops that play through the synth, to drag into the DAW (GET /v1/patterns)
             │  Synth:   the hosted synth's own editor, in a child window under the bar
             │  Upload:  the synth's current sound to your sample.cloud profile (POST /v1/me/presets/uploads)
             └─ project state: which synth, which preset, the synth's own state
@@ -46,6 +47,17 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   Chameleon checks it and opens it as a double click would, never silently and marked as a download, so the system
   asks what it always asks; it finds the synth once the user has finished. The other synths have
   a link to their sites. `synth_build.cpp` reads the list and places the files, `synth_installer.cpp` does the rest.
+- **Patterns.** The MIDI patterns of [sample.cloud/midi](https://sample.cloud/midi) by role, genre, scale, length,
+  voices, timing and the controllers they move. A click loops one through the loaded synth, and it goes on while you
+  step through presets or synths; Play in the top bar stops and starts it from every page. It plays at the DAW's
+  tempo, and in time with its song while that runs, or at its own tempo or one you set; in its key or another; a
+  rolled chord as fast as you like. Drag a row, or the pattern under the list, onto a track: a `.mid` of exactly its
+  bars, in that key and tempo (written to `%LOCALAPPDATA%\sample.cloud\chameleon\patterns`; macOS:
+  `~/Library/Application Support/sample.cloud/chameleon/patterns`). The picked pattern is saved with the project.
+  Stopping it, another preset or closing the window lets go of each of its notes and puts the controllers it moved
+  back to rest, or to where your own wheel or pedal is; the keyboard plays along untouched. `pattern.cpp` has the
+  rules, the same as sample.cloud's, and `pattern_player.cpp` the loop. The user's own patterns come with the upload
+  config, as notes and tempo only.
 - **Sorting.** A click on a column's header sorts the list by it, a second click turns the order around
   and a third takes the sort off. The server sorts (`sort=plugin`, `preset_category`, `preset_author` or
   `title`, with `order=desc`), because the list comes in pages. Within a category or an author the
@@ -341,7 +353,7 @@ then reads it back through the synth after the render.
 
 `ctest -C Release` in `build` runs these with Surge XT and Odin 2 when they are installed, the unit
 tests (`listen-test` checks the `listen` tool's default render and compare, audio, request, retries and summary
-with a fake transport, no network; `audition-test` what Listen plays; `upload-test` the upload-config's `renders`, `sequences` and `phrases` (and that sample.cloud's phrases, `tools/phrases_fixture.json`, are Chameleon's own note for note), which renders an upload makes, the
+with a fake transport, no network; `audition-test` what Listen plays; `pattern-test` what a pattern plays, its loop, tempo and clean stop, and its `.mid`; `upload-test` the upload-config's `renders`, `sequences` and `phrases` (and that sample.cloud's phrases, `tools/phrases_fixture.json`, are Chameleon's own note for note), which renders an upload makes, the
 upload request and which bytes go to each file; `preview-job-test` renders a preview and a note from Surge XT, each
 from a fresh instance), and the crash guard: `scc-crashy.clap`, a test synth that crashes or throws where `SCC_CRASHY`
 says (`create`, `init`, `activate`, `process`, `state`, `throw-process`), must be stopped with the host
@@ -405,7 +417,7 @@ python tools\mcp_client.py 8799 $env:SCC_MCP_TOKEN out calls.json   # calls.json
 Development switches: `SCC_EDITOR_VIEW=plugin` opens the synth's editor, and
 `SCC_EDITOR_PAGE=settings` opens the settings page (`settings:folders`, `settings:presets`,
 `settings:ai` or `settings:account` opens that section; `upload` opens the upload form for the
-loaded synth). `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
+loaded synth, `patterns` the Patterns page, where `SCC_EDITOR_PATTERN=n` plays the n-th one). `SCC_EDITOR_SCREENSHOT=file.bmp` saves an
 ImGui frame (`SCC_EDITOR_SCREENSHOT_FRAME` picks which one). `SCC_EDITOR_SYNTH=<slug>` picks a synth
 in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a preset (`surge`),
 `SCC_EDITOR_MENU=1` opens the synth menu, and `SCC_EDITOR_GET=n` gets the n-th search result.
@@ -424,6 +436,7 @@ in the sidebar (`odin-2`), `SCC_EDITOR_LOAD=<name>` loads a synth without a pres
 | `src/preview_job.*`, `src/host/preview_render.*` | the renders of an uploaded preset (its preview, a long note...): a fresh synth instance plays each phrase |
 | `src/upload_plan.cpp` | the upload-config, which renders an upload makes, the upload request and its files (no network; `upload-test`) |
 | `src/audition.*` | Listen in the upload form: the preview's notes played into the hosted synth, block by block (`audition-test`) |
+| `src/pattern.*`, `src/pattern_player.*` | MIDI patterns: reading them, keys and rolls, the `.mid` to drag; the loop through the hosted synth (`pattern-test`) |
 | `src/phrase_book.*` | the phrases as sample.cloud sends them (upload-config, `GET /v1/phrases`): their notes at a root, Chameleon's own copy as the fallback |
 | `src/editor_ui.*`, `src/win32/`, `src/mac/` | the ImGui editor and its Win32 / Direct3D 11 and Cocoa / Metal windows |
 | `src/mcp/`, `src/host/sound_analysis.*` | the MCP server and its tools; the analysis and pictures of a render |

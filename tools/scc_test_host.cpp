@@ -321,6 +321,24 @@ void FitWindow(HWND hwnd, uint32_t w, uint32_t h)
 }
 #endif
 
+
+/// The transport of a DAW at 120 BPM that gives only what letters say (--transport), sec from the song's start.
+clap_event_transport FakeTransport(const std::string& transport, double sec)
+{
+    clap_event_transport tr{};
+    tr.header = {sizeof(tr), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
+    auto has = [&](char c, uint32_t flag) {
+        if (transport.find(c) == std::string::npos) return false;
+        tr.flags |= flag;
+        return true;
+    };
+    has('p', CLAP_TRANSPORT_IS_PLAYING);
+    if (has('t', CLAP_TRANSPORT_HAS_TEMPO)) tr.tempo = 120.0;
+    if (has('b', CLAP_TRANSPORT_HAS_BEATS_TIMELINE)) tr.song_pos_beats = clap_beattime(sec * 2.0 * double(CLAP_BEATTIME_FACTOR));
+    if (has('s', CLAP_TRANSPORT_HAS_SECONDS_TIMELINE)) tr.song_pos_seconds = clap_sectime(sec * double(CLAP_SECTIME_FACTOR));
+    if (has('m', CLAP_TRANSPORT_HAS_TIME_SIGNATURE)) tr.tsig_num = tr.tsig_denom = 4;
+    return tr;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -577,19 +595,7 @@ int main(int argc, char** argv)
                 for (int k : keys) events.notes.push_back(Note(CLAP_EVENT_NOTE_OFF, k, 0.0));
                 off = true;
             }
-            clap_event_transport tr{};
-            tr.header = {sizeof(tr), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
-            auto has = [&](char c, uint32_t flag) {
-                if (transport.find(c) == std::string::npos) return false;
-                tr.flags |= flag;
-                return true;
-            };
-            const double sec = double(pos) / rate;
-            has('p', CLAP_TRANSPORT_IS_PLAYING);
-            if (has('t', CLAP_TRANSPORT_HAS_TEMPO)) tr.tempo = 120.0;
-            if (has('b', CLAP_TRANSPORT_HAS_BEATS_TIMELINE)) tr.song_pos_beats = clap_beattime(sec * 2.0 * double(CLAP_BEATTIME_FACTOR));
-            if (has('s', CLAP_TRANSPORT_HAS_SECONDS_TIMELINE)) tr.song_pos_seconds = clap_sectime(sec * double(CLAP_SECTIME_FACTOR));
-            if (has('m', CLAP_TRANSPORT_HAS_TIME_SIGNATURE)) tr.tsig_num = tr.tsig_denom = 4;
+            const clap_event_transport tr = FakeTransport(transport, double(pos) / rate);
             pr.transport = transport.empty() ? nullptr : &tr;
             plugin->process(plugin, &pr);
             pr.steady_time += block;
@@ -668,19 +674,24 @@ int main(int argc, char** argv)
             }
             for (int i = 0; guiAudio && i < 2; ++i)
             {
+                const clap_event_transport tr = FakeTransport(transport, double(pr.steady_time) / rate);
+                pr.transport = transport.empty() ? nullptr : &tr;
                 plugin->process(plugin, &pr);
                 pr.steady_time += block;
             }
             PumpFor(plugin, 0.02);
         }
-        if (guiAudio)
-        {
-            plugin->stop_processing(plugin);
-            plugin->deactivate(plugin);
-        }
         if (!windowShot.empty() && IsWindow(hwnd)) SaveWindowShot(hwnd, windowShot);
         gui->hide(plugin);
         gui->destroy(plugin);
+        if (guiAudio)
+        {
+            // the DAW plays on without the window
+            pr.transport = nullptr;
+            for (int i = 0; i < 8; ++i, pr.steady_time += block) plugin->process(plugin, &pr);
+            plugin->stop_processing(plugin);
+            plugin->deactivate(plugin);
+        }
         if (IsWindow(hwnd)) DestroyWindow(hwnd);
     }
 #endif

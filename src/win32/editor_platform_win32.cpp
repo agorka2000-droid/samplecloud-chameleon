@@ -13,6 +13,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <ole2.h>
 #include <wincodec.h>
 
 namespace fs = std::filesystem;
@@ -239,6 +240,123 @@ void StopTimer(int id)
     if (!id) return;
     KillTimer(nullptr, UINT_PTR(id));
     Timers().erase(UINT_PTR(id));
+}
+
+namespace
+{
+/// The source side of an OLE drag: drop when the left button comes up, cancel on Escape.
+class DropSource final : public IDropSource
+{
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override
+    {
+        if (!out) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropSource)
+        {
+            *out = static_cast<IDropSource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG n = --m_refs;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override
+    {
+        if (escape) return DRAGDROP_S_CANCEL;
+        if (!(keys & MK_LBUTTON)) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+
+private:
+    ULONG m_refs = 1;
+};
+} // namespace
+
+bool DragFileOut(void* nativeView, const std::string& utf8Path, std::function<void()> ended)
+{
+    HWND hwnd = static_cast<HWND>(nativeView);
+    // let go already: OLE would drop the file at once, on whatever is under the pointer
+    if (!(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000))
+    {
+        if (ended) ended();
+        return true;
+    }
+    const HRESULT ole = OleInitialize(nullptr); // the host's UI thread has it mostly; S_FALSE then
+    const bool undoOle = SUCCEEDED(ole);
+    bool started = false;
+    IShellItem* item = nullptr;
+    IDataObject* data = nullptr;
+    // the shell's own data object for the file: what Explorer gives (CF_HDROP and the rest), so
+    // every program that takes files from Explorer takes this one
+    std::wstring wpath = Utf8ToWide(utf8Path);
+    for (auto& c : wpath)
+        if (c == L'/') c = L'\\';
+    if (SUCCEEDED(SHCreateItemFromParsingName(wpath.c_str(), nullptr, IID_PPV_ARGS(&item))) &&
+        SUCCEEDED(item->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data))))
+    {
+        // a picture under the pointer, as from Explorer
+        IDragSourceHelper* helper = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper))))
+        {
+            POINT pt{};
+            GetCursorPos(&pt);
+            SHDRAGIMAGE img{};
+            img.sizeDragImage = {48, 48};
+            img.ptOffset = {24, 24};
+            SHFILEINFOW fi{};
+            if (SHGetFileInfoW(wpath.c_str(), 0, &fi, sizeof fi, SHGFI_ICON | SHGFI_LARGEICON) && fi.hIcon)
+            {
+                HDC screen = GetDC(nullptr);
+                HDC dc = CreateCompatibleDC(screen);
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = 48;
+                bi.bmiHeader.biHeight = -48;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                void* bits = nullptr;
+                HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+                if (bmp)
+                {
+                    HGDIOBJ old = SelectObject(dc, bmp);
+                    DrawIconEx(dc, 8, 8, fi.hIcon, 32, 32, 0, nullptr, DI_NORMAL);
+                    SelectObject(dc, old);
+                    img.hbmpDragImage = bmp;
+                    img.crColorKey = CLR_NONE;
+                    if (FAILED(helper->InitializeFromBitmap(&img, data))) DeleteObject(bmp); // the helper owns it otherwise
+                }
+                DeleteDC(dc);
+                ReleaseDC(nullptr, screen);
+                DestroyIcon(fi.hIcon);
+            }
+            helper->Release();
+        }
+        auto* source = new DropSource();
+        DWORD effect = 0;
+        const HRESULT hr = DoDragDrop(data, source, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+        source->Release();
+        started = SUCCEEDED(hr);
+    }
+    if (data) data->Release();
+    if (item) item->Release();
+    if (undoOle) OleUninitialize();
+    if (started)
+    {
+        // the button came up in another window: the editor's mouse handling lets go of it too
+        POINT pt{};
+        GetCursorPos(&pt);
+        if (hwnd) ScreenToClient(hwnd, &pt), PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(short(pt.x), short(pt.y)));
+        if (ended) ended();
+    }
+    return started;
 }
 
 } // namespace scc::platform
