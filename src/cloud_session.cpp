@@ -163,8 +163,18 @@ std::vector<PluginProduct> BuiltInProducts()
     return {surge, odin};
 }
 
+void ForgetPatterns(CloudSession::View& v)
+{
+    v.patterns = std::make_shared<std::vector<std::shared_ptr<const Pattern>>>();
+    v.patternsLoaded = v.patternsMore = false;
+    v.patternsTotal = -1;
+    v.patternsError.clear();
+}
+
 void ForgetMarks(CloudSession::View& v)
 {
+    if (v.patternFilters.mine) ForgetPatterns(v);
+    v.ownGenres = nullptr;
     v.marksLoaded = false;
     v.hearted.clear();
     v.mineLoaded = false;
@@ -1264,11 +1274,30 @@ void CloudSession::LoadAllTags()
     });
 }
 
+/// A genre with patterns, and the one it stands under.
+static void AddGenre(std::set<std::string>& used, const std::string& id)
+{
+    used.insert(id);
+    used.insert(id.substr(0, id.find('/')));
+}
+
+/// The genres a list of patterns says there are any of, whatever its filters; null from an older server.
+static std::shared_ptr<const std::set<std::string>> UsedGenres(const nlohmann::json& list)
+{
+    const auto genres = list.find("genres");
+    if (genres == list.end() || !genres->is_array()) return nullptr;
+    auto used = std::make_shared<std::set<std::string>>();
+    for (const auto& g : *genres)
+        if (const std::string id = JsonString(g, "genre"); !id.empty()) AddGenre(*used, id);
+    return used;
+}
+
 void CloudSession::LoadPatterns(const PatternFilters& filters, bool more)
 {
     std::string cursor;
     Update([&](View& v) {
         if (more) cursor = v.patternsCursor;
+        if (v.patternFilters.mine != filters.mine) ForgetPatterns(v); // not the library's under the user's own
         v.patternFilters = filters;
         v.patternsLoading = true;
         v.patternsError.clear();
@@ -1291,7 +1320,12 @@ void CloudSession::LoadPatterns(const PatternFilters& filters, bool more)
         if (filters.bars > 0) add("bars", std::to_string(filters.bars));
         if (filters.rolled) add("rolled", "true");
         add("cursor", cursor);
-        auto r = m_client->Call("GET", "/v1/patterns", q, nullptr, sc::Client::Auth::None);
+        int status = 0;
+        auto r = m_client->Call("GET", filters.mine ? "/v1/me/patterns" : "/v1/patterns", q, nullptr,
+                                filters.mine ? sc::Client::Auth::Required : sc::Client::Auth::None, {}, &status);
+        if (!r && filters.mine) HandleSignedOutError(r.error());
+        const bool legacy = !r && filters.mine && status == 404; // a server without that address
+        auto genres = r ? UsedGenres(*r) : nullptr;
         std::vector<std::shared_ptr<const Pattern>> found;
         if (r)
             if (const auto data = r->find("data"); data != r->end() && data->is_array())
@@ -1301,6 +1335,9 @@ void CloudSession::LoadPatterns(const PatternFilters& filters, bool more)
             if (v.patternFilters != filters) return; // a newer request is on its way
             v.patternsLoading = false;
             v.patternsLoaded = true;
+            if (filters.mine && (r || legacy)) v.ownPatternsLegacy = legacy;
+            if (legacy) return;
+            if (genres) (filters.mine ? v.ownGenres : v.libraryGenres) = genres;
             if (!r)
             {
                 v.patternsError = Friendly(r.error());
@@ -1340,32 +1377,34 @@ void CloudSession::LoadPatternGenres()
                 one.depth = one.id.find('/') == std::string::npos ? 0 : 1;
                 if (!one.id.empty() && !one.label.empty()) all.push_back(std::move(one));
             }
-        // The server does not say which genres have patterns. A library of a few pages is looked
-        // through for them, as sample.cloud's own page shows only those; of a larger one all are shown.
+        if (all.empty()) return;
+        Update([&](View& v) { v.patternGenres = std::make_shared<std::vector<PatternGenre>>(std::move(all)); });
+
+        // Which of them have patterns every list says itself (LoadPatterns). A server from before that:
+        // a library of a few pages is looked through for them, of a larger one all genres are shown.
         std::set<std::string> used;
         std::string cursor;
-        bool complete = false;
-        for (int page = 0; page < 3 && !m_quitting && !complete; ++page)
+        for (int page = 0; page < 4 && !m_quitting; ++page)
         {
-            std::vector<std::pair<std::string, std::string>> q = {{"limit", "200"}};
+            std::vector<std::pair<std::string, std::string>> q = {{"limit", page ? "200" : "1"}};
             if (!cursor.empty()) q.push_back({"cursor", cursor});
             auto p = m_client->Call("GET", "/v1/patterns", q, nullptr, sc::Client::Auth::None);
-            if (!p) break;
+            if (!p) return;
+            if (auto said = UsedGenres(*p))
+            {
+                Update([&](View& v) { v.libraryGenres = std::move(said); });
+                return;
+            }
             if (const auto data = p->find("data"); data != p->end() && data->is_array())
                 for (const auto& one : *data)
                     if (const auto genres = one.find("genres"); genres != one.end() && genres->is_array())
                         for (const auto& g : *genres)
-                            if (g.is_string())
-                            {
-                                const std::string id = g.get<std::string>();
-                                used.insert(id);
-                                used.insert(id.substr(0, id.find('/')));
-                            }
+                            if (g.is_string()) AddGenre(used, g.get<std::string>());
             cursor = JsonString(*p, "next_cursor");
-            complete = cursor.empty();
+            if (!cursor.empty()) continue;
+            Update([&](View& v) { v.libraryGenres = std::make_shared<std::set<std::string>>(std::move(used)); });
+            return;
         }
-        if (complete) all.erase(std::remove_if(all.begin(), all.end(), [&](const PatternGenre& g) { return !used.count(g.id); }), all.end());
-        Update([&](View& v) { v.patternGenres = std::make_shared<std::vector<PatternGenre>>(std::move(all)); });
     });
 }
 

@@ -1488,16 +1488,22 @@ void EditorUi::DragPattern(const std::shared_ptr<const Pattern>& p)
 void EditorUi::UpdatePatterns(const CloudSession::View& v)
 {
     m_plugin.SetPatternFilters(m_patternFilters);
-    if (m_page != Page::Patterns || m_patternFilters.mine) return;
-    m_plugin.Cloud().LoadPatternGenres(); // once
-    if (m_patternsSearchedOnce && m_patternFilters == m_patternsSearched) return;
+    const bool mine = m_patternFilters.mine;
+    if (mine && v.account != CloudSession::Account::SignedIn)
+    {
+        m_patternsSearchedOnce = false; // signed in again, perhaps as somebody else
+        return;
+    }
+    if (m_page != Page::Patterns) return;
+    if (m_patternsSearchedOnce && (m_patternFilters == m_patternsSearched || (mine && m_patternsSearched.mine && v.ownPatternsLegacy))) return;
     // typing: wait until it stops for a moment
     if (m_patternQueryDirty && std::chrono::steady_clock::now() - m_patternQueryChanged < std::chrono::milliseconds(350)) return;
     m_patternQueryDirty = false;
     m_patternsSearched = m_patternFilters;
     m_patternsSearchedOnce = true;
+    m_plugin.Cloud().LoadPatternGenres(); // once
     m_plugin.Cloud().LoadPatterns(m_patternFilters, false);
-    (void)v;
+    m_patternsToTop = true;
 }
 
 const std::vector<std::shared_ptr<const Pattern>>& EditorUi::OwnPatterns(const CloudSession::View& v)
@@ -1540,10 +1546,10 @@ void EditorUi::DrawPatternFilters(const CloudSession::View& v)
     if (ToggleButton("My patterns", f.mine, ImVec2(half, 0)))
     {
         f.mine = true;
-        // one may have been made on the site since
-        if (v.account == CloudSession::Account::SignedIn && !v.uploadConfigLoading) m_plugin.Cloud().LoadUploadConfig();
+        m_patternsSearchedOnce = false; // one may have been added on the site since
+        if (v.ownPatternsLegacy && v.account == CloudSession::Account::SignedIn && !v.uploadConfigLoading) m_plugin.Cloud().LoadUploadConfig();
     }
-    if (f.mine)
+    if (f.mine && v.ownPatternsLegacy)
     {
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
@@ -1603,6 +1609,7 @@ void EditorUi::DrawPatternFilters(const CloudSession::View& v)
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Held chords struck one note after another");
     PatternFilters none;
     none.query = f.query;
+    none.mine = f.mine;
     if (f != none)
     {
         const float w = ImGui::CalcTextSize("Clear").x + st.FramePadding.x * 2;
@@ -1616,8 +1623,10 @@ void EditorUi::DrawPatternFilters(const CloudSession::View& v)
     BeginList("##genres", ImVec2(0, std::max(ImGui::GetTextLineHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y)));
     if (FilterRow("any", "Any", -1, f.genre.empty())) f.genre.clear();
     bool found = f.genre.empty();
+    const auto& used = f.mine ? v.ownGenres : v.libraryGenres;
     for (const auto& g : *v.patternGenres)
     {
+        if (used && !used->count(g.id) && f.genre != g.id) continue;
         found |= f.genre == g.id;
         if (FilterRow(g.id.c_str(), (g.depth ? "    " : "") + g.label, -1, f.genre == g.id)) f.genre = f.genre == g.id ? std::string() : g.id;
     }
@@ -1639,14 +1648,14 @@ void EditorUi::DrawPatternList(const CloudSession::View& v, float height)
 
     std::vector<std::shared_ptr<const Pattern>> list;
     bool loading = false;
-    if (mine)
+    if (mine && v.account != CloudSession::Account::SignedIn)
     {
-        if (v.account != CloudSession::Account::SignedIn)
-        {
-            DrawAccount(v, "see the patterns you made");
-            ImGui::SetCursorPosY(bottom + ImGui::GetStyle().ItemSpacing.y);
-            return;
-        }
+        DrawAccount(v, "see your own patterns");
+        ImGui::SetCursorPosY(bottom + ImGui::GetStyle().ItemSpacing.y);
+        return;
+    }
+    if (mine && v.ownPatternsLegacy)
+    {
         if (!v.uploadConfigLoaded && !v.uploadConfigLoading && v.uploadConfigError.empty() && !v.uploadNeedsSignIn) m_plugin.Cloud().LoadUploadConfig();
         const std::string q = Lower(m_patternQuery);
         for (const auto& p : OwnPatterns(v))
@@ -1672,8 +1681,9 @@ void EditorUi::DrawPatternList(const CloudSession::View& v, float height)
     }
     else
     {
-        list = *v.patterns;
-        loading = v.patternsLoading;
+        const bool these = v.patternFilters.mine == mine; // else the request for them is about to go
+        if (these) list = *v.patterns;
+        loading = v.patternsLoading || !these;
         if (!v.patternsError.empty())
         {
             ImGui::TextColored(ColV(Th().error), "%s", v.patternsError.c_str());
@@ -1684,7 +1694,16 @@ void EditorUi::DrawPatternList(const CloudSession::View& v, float height)
             }
         }
         else if (list.empty() && v.patternsLoaded && !loading)
-            ImGui::TextDisabled("No patterns found");
+        {
+            PatternFilters none;
+            none.mine = true;
+            if (v.patternFilters != none) ImGui::TextDisabled("No patterns found");
+            else
+            {
+                ImGui::TextDisabled("No patterns of your own yet: upload .mid files on sample.cloud. Only you see them.");
+                if (ImGui::Button("Open sample.cloud/midi")) Later([] { platform::OpenUrl("https://sample.cloud/midi"); });
+            }
+        }
     }
     if (loading && list.empty()) ImGui::TextDisabled("Loading...");
 
@@ -1705,6 +1724,7 @@ void EditorUi::DrawPatternList(const CloudSession::View& v, float height)
                           ImVec2(0, tableH)))
     {
         ImGui::TableSetupScrollFreeze(0, 1);
+        if (std::exchange(m_patternsToTop, false)) ImGui::SetScrollY(0.0f); // another list
         ImGui::TableSetupColumn("Pattern", ImGuiTableColumnFlags_WidthStretch, 2.6f);
         ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 1.1f);
         ImGui::TableSetupColumn("BPM", ImGuiTableColumnFlags_WidthStretch, 0.7f);
@@ -1753,7 +1773,7 @@ void EditorUi::DrawPatternList(const CloudSession::View& v, float height)
             }
             ImGui::PopID();
         }
-        if (!mine && v.patternsMore)
+        if (v.patternsMore && !(mine && v.ownPatternsLegacy))
         {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);

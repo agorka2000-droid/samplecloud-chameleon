@@ -271,6 +271,7 @@ private:
     PatternFilters m_patternFilters;
     PatternFilters m_patternsSearched;
     bool m_patternsSearchedOnce = false;
+    bool m_patternsToTop = false; ///< a new list was asked for: it is shown from its start
     char m_patternQuery[128] = {};
     bool m_patternQueryDirty = false;
     std::chrono::steady_clock::time_point m_patternQueryChanged{};

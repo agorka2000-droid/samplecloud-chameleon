@@ -56,8 +56,10 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   `~/Library/Application Support/sample.cloud/chameleon/patterns`). The picked pattern is saved with the project.
   Stopping it, another preset or closing the window lets go of each of its notes and puts the controllers it moved
   back to rest, or to where your own wheel or pedal is; the keyboard plays along untouched. `pattern.cpp` has the
-  rules, the same as sample.cloud's, and `pattern_player.cpp` the loop. The user's own patterns come with the upload
-  config, as notes and tempo only.
+  rules, the same as sample.cloud's, and `pattern_player.cpp` the loop. The user's own patterns
+  (`GET /v1/me/patterns`) have the same filters; from a server without that address they come with the upload config,
+  as notes and tempo only. Both lists say which genres have patterns (`genres`); an older server's library is looked
+  through for them.
 - **Sorting.** A click on a column's header sorts the list by it, a second click turns the order around
   and a third takes the sort off. The server sorts (`sort=plugin`, `preset_category`, `preset_author` or
   `title`, with `order=desc`), because the list comes in pages. Within a category or an author the

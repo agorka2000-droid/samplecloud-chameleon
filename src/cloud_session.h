@@ -331,7 +331,7 @@ public:
         bool searchRetryable = false;
         bool searchErrorMore = false; ///< the failed request was "show more", not a new search
 
-        // the pattern library (LoadPatterns); the user's own patterns come with uploadConfig.sequences
+        // patterns (LoadPatterns): the library's, or the user's own with patternFilters.mine
         PatternFilters patternFilters;
         bool patternsLoading = false;
         bool patternsLoaded = false; ///< an answer came for patternFilters
@@ -342,7 +342,9 @@ public:
         std::string patternsError;
         bool patternsRetryable = false;
         bool patternsErrorMore = false; ///< the failed request was "show more"
-        std::shared_ptr<const std::vector<PatternGenre>> patternGenres = std::make_shared<std::vector<PatternGenre>>(); ///< the ones with patterns
+        std::shared_ptr<const std::vector<PatternGenre>> patternGenres = std::make_shared<std::vector<PatternGenre>>(); ///< all there are
+        std::shared_ptr<const std::set<std::string>> libraryGenres, ownGenres; ///< ids of the ones with patterns; null: not known
+        bool ownPatternsLegacy = false; ///< the server has no /v1/me/patterns: the user's own are uploadConfig.sequences, notes only
 
         // the user's own marks on presets: hearts (favorites) and likes or dislikes (ratings)
         bool marksLoaded = false;
@@ -452,9 +454,9 @@ public:
     /// Fills View::allTags, once: the tags to offer, so that nobody makes up another word for one of them.
     void LoadAllTags();
 
-    /// Patterns of the library that match the filters (mine is not one of the server's); more: the next page.
+    /// Patterns that match the filters, of the library or the user's own; more: the next page.
     void LoadPatterns(const PatternFilters& filters, bool more);
-    /// Fills View::patternGenres, once.
+    /// Fills View::patternGenres and libraryGenres, once.
     void LoadPatternGenres();
 
     /// Main thread: a downloaded preset to apply.
