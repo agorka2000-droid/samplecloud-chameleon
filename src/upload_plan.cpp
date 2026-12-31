@@ -141,6 +141,16 @@ UploadConfig ParseUploadConfig(const nlohmann::json& j)
         for (const auto& x : *it)
             if (x.is_object() && !JsonString(x, "name").empty())
                 c.renders.push_back({JsonString(x, "name"), JsonString(x, "phrase"), JsonInt(x, "root", 48)});
+        // renders at a tempo of their own: apart from the others, as a Chameleon that did not know
+        // the tempo would have played them at 120
+        if (const auto t = j.find("tempo_renders"); t != j.end() && t->is_array())
+            for (const auto& x : *t)
+            {
+                if (!x.is_object() || JsonString(x, "name").empty()) continue;
+                UploadRender r{JsonString(x, "name"), JsonString(x, "phrase"), JsonInt(x, "root", 48)};
+                r.tempo = JsonNumber(x, "tempo", 0.0);
+                if (r.tempo >= 20.0 && r.tempo <= 400.0) c.renders.push_back(std::move(r));
+            }
     }
     c.phrases = ParsePhraseBook(j);
     c.sequencesUrl = JsonString(j, "sequences_url");
@@ -230,7 +240,8 @@ std::vector<UploadConfig::Render> RendersToMake(const UploadConfig& config, cons
         if (std::any_of(out.begin(), out.end(), [&](const UploadConfig::Render& o) { return o.name == r.name; })) continue;
         if (r.phrase == "category") out.push_back(make(r.name, preview, categoryRoot));
         else if (KnowsPhrase(book, r.phrase)) out.push_back(make(r.name, r.phrase, r.root));
-        // a phrase neither sent nor known: skipped, the server makes do without it
+        else continue; // a phrase neither sent nor known: skipped, the server makes do without it
+        out.back().tempo = r.tempo;
     }
     return out;
 }

@@ -82,7 +82,8 @@ void SortPresets(std::vector<samplecloud::Asset>& items, PresetSort by, bool des
 
 /// A render the server wants made for each uploaded preset (upload-config "renders"): its name, and a
 /// phrase at root, or "category": the chosen category's phrase and root. RendersToMake fills in the
-/// notes to play (phrase_book.h), the longest tail and the tempo.
+/// notes to play (phrase_book.h) and the longest tail. tempo: what the synth hears from the
+/// transport, 120 unless the server asks for another ("tempo_renders").
 struct UploadRender
 {
     std::string name, phrase;

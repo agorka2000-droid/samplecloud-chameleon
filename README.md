@@ -143,7 +143,9 @@ tested with Surge XT 1.3.4 and Odin 2 2.4.1, in both formats, on Windows.
   `preset-load`). Another instance of the synth applies that file, which proves it brings the
   sound back, and plays the catalog's preview phrase on a thread of its own (the category picks the
   phrase and note; float WAV), then whatever else the server asks for in the upload-config's
-  `renders` (today `note`: one long note at C3, the timbre the catalog compares on its own), each
+  `renders` (one long note at C3, a chord that ends with it, the same note again) and `tempo_renders`
+  (that note at another tempo): from them sample.cloud tells mono from poly and what follows the
+  tempo, whatever the preview plays. Each is played
   from a fresh instance, as the server renders them. The notes of each phrase come from the server
   too (the upload-config's `phrases`), so a phrase changes or a new one comes without a Chameleon
   release; Chameleon's own copy plays only when the server sent none (an older server). Renders
